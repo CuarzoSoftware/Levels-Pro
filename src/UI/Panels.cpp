@@ -1,5 +1,8 @@
 #include <UI/Panels.h>
 #include <CZ/AK/Nodes/AKNode.h>
+#include <CZ/Core/Events/CZPointerButtonEvent.h>
+#include <CZ/Core/Events/CZPointerScrollEvent.h>
+#include <linux/input-event-codes.h>
 #include <algorithm>
 #include <cmath>
 
@@ -109,11 +112,15 @@ LibraryView::LibraryView(Session &session, AKNode *parent) noexcept : AKSolidCol
     for (AKNode *node : std::initializer_list<AKNode*> { &m_title, &m_scope, &m_trackName })
         node->setInputRegion(&NoInput);
 
-    QuickHelp::Set(this, "Library", "The sounds for the selected track. Audio tracks have none yet: this is where instruments and samples will be chosen.");
+    QuickHelp::Set(this, "Library", "The sounds for the selected track: for a software instrument track, click a category, then a sound to load it. Audio tracks have none.");
     QuickHelp::Set(&m_search, "Search Sounds", "Type to find a sound by its name.");
+    m_search.onTextChanged.subscribe(this, [this](const std::string &text){
+        m_browser.query = text;
+        m_browser.redraw();
+    });
 
     m_session.project.onChanged.subscribe(this, [this](uint32_t changes){
-        if (changes & (Project::Selection | Project::Structure))
+        if (changes & (Project::Selection | Project::Structure | Project::Plugins))
             sync();
     });
 
@@ -128,25 +135,165 @@ void LibraryView::sync() noexcept
     if (t)
         m_icon.setColor(ColorsFull[t->color % ColorCount]);
 
+    if (t)
+        m_icon.setKind(TrackIcon::KindOf(*t));
+
     m_trackName.setText(t ? t->name : "No track selected");
-    m_browser.emptyText = t ? "No sounds for audio tracks" : "Select a track to choose its sound";
+    m_browser.emptyText = t ? (t->instrumentTrack() ? "" : "No sounds for audio tracks") : "Select a track to choose its sound";
+
+    // The category of the track's sound comes up
+    if (t && t->instrumentTrack())
+        if (const Patch *patch { FindPatch(t->instrument.patch) }; patch && t->instrument.type != Instrument::Type::Clap)
+            m_browser.category = patch->category;
+
     m_browser.redraw();
+}
+
+LibraryView::Browser::Browser(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+{
+    QuickHelp::SetDynamic(this, [this]() -> HelpText {
+        if (!emptyText.empty())
+            return { "Library", emptyText + "." };
+
+        return pointerPos().x() < size().width() * 0.5f ? HelpText { "Categories", "Click a category to list its sounds." }
+                                                         : HelpText { "Sounds", "Click a sound to load it on the selected track. Its name becomes the track's, unless you renamed it." };
+    });
+}
+
+std::vector<std::string> LibraryView::Browser::categories() const
+{
+    std::vector<std::string> list;
+
+    for (const Patch &p : BuiltinPatches())
+        if (std::find(list.begin(), list.end(), p.category) == list.end())
+            list.push_back(p.category);
+
+    return list;
+}
+
+static std::string LowerCase(std::string s)
+{
+    for (char &c : s)
+        c = char(std::tolower(static_cast<unsigned char>(c)));
+
+    return s;
+}
+
+std::vector<const Patch*> LibraryView::Browser::sounds() const
+{
+    std::vector<const Patch*> list;
+    const std::string q { LowerCase(query) };
+
+    // Searching lists the matches of every category
+    for (const Patch &p : BuiltinPatches())
+        if (q.empty() ? p.category == category : LowerCase(p.name).find(q) != std::string::npos || LowerCase(p.category).find(q) != std::string::npos)
+            list.push_back(&p);
+
+    return list;
 }
 
 void LibraryView::Browser::draw(SkCanvas &c, const SkSize &s)
 {
     // Two columns, as in Logic: categories on the left, the sounds of the chosen one on the right
-    FillRect(c, SkRect::MakeXYWH(std::round(s.width() * 0.5f), 0.f, 1.f, s.height()), HeaderSeparator);
+    const float half { std::round(s.width() * 0.5f) };
+    FillRect(c, SkRect::MakeXYWH(half, 0.f, 1.f, s.height()), HeaderSeparator);
     const SkFont font { Font(12.f) };
-    const auto lines { Wrap(emptyText, font, s.width() - 40.f) };
-    float y { s.height() * 0.38f - float(lines.size()) * 8.f };
 
-    for (const auto &line : lines)
+    if (!emptyText.empty())
     {
-        FillRect(c, SkRect::MakeXYWH(s.width() * 0.5f - TextWidth(line, font) * 0.5f - 10.f, y - 13.f, TextWidth(line, font) + 20.f, 18.f), PanelBackground);
-        DrawText(c, line, s.width() * 0.5f, y, font, TextTertiary, Align::Center);
-        y += 16.f;
+        const auto lines { Wrap(emptyText, font, s.width() - 40.f) };
+        float y { s.height() * 0.38f - float(lines.size()) * 8.f };
+
+        for (const auto &line : lines)
+        {
+            FillRect(c, SkRect::MakeXYWH(s.width() * 0.5f - TextWidth(line, font) * 0.5f - 10.f, y - 13.f, TextWidth(line, font) + 20.f, 18.f), PanelBackground);
+            DrawText(c, line, s.width() * 0.5f, y, font, TextTertiary, Align::Center);
+            y += 16.f;
+        }
+
+        return;
     }
+
+    const Track *t { m_session.project.selectedTrack() };
+    const std::string current { t && t->instrument.type != Instrument::Type::Clap ? t->instrument.patch : "" };
+    constexpr SkColor Chosen { 0xFF2F5FA8 }, ChosenDim { 0xFF4A4A4A };
+    float y { 4.f };
+
+    for (const std::string &cat : categories())
+    {
+        const SkRect row { SkRect::MakeXYWH(4.f, y, half - 8.f, RowHeight) };
+
+        if (cat == category && query.empty())
+            FillRRect(c, row, 4.f, ChosenDim);
+
+        DrawText(c, Elide(cat, font, row.width() - 24.f), row.left() + 8.f, CenterBaseline(font, row.top(), row.height()), font, query.empty() ? Text : TextTertiary);
+        DrawText(c, "›", row.right() - 8.f, CenterBaseline(font, row.top(), row.height()), font, TextTertiary, Align::Right);
+        y += RowHeight;
+    }
+
+    c.save();
+    c.clipRect(SkRect::MakeLTRB(half + 1.f, 0.f, s.width(), s.height()));
+    const auto list { sounds() };
+    const float content { 8.f + float(list.size()) * RowHeight };
+    m_scroll = std::clamp(m_scroll, 0.f, std::max(0.f, content - s.height()));
+    y = 4.f - m_scroll;
+
+    for (const Patch *p : list)
+    {
+        const SkRect row { SkRect::MakeXYWH(half + 5.f, y, s.width() - half - 9.f, RowHeight) };
+
+        if (p->name == current)
+            FillRRect(c, row, 4.f, Chosen);
+
+        DrawText(c, Elide(p->name, font, row.width() - 16.f), row.left() + 8.f, CenterBaseline(font, row.top(), row.height()), font, Text);
+        y += RowHeight;
+    }
+
+    if (list.empty())
+        DrawText(c, query.empty() ? "Choose a category" : "No sound matches", half + (s.width() - half) * 0.5f, 30.f, font, TextTertiary, Align::Center);
+
+    c.restore();
+}
+
+void LibraryView::Browser::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+
+    if (!e.pressed || e.button != BTN_LEFT || !emptyText.empty())
+        return;
+
+    const SkPoint p { pointerPos() };
+    const float half { std::round(size().width() * 0.5f) };
+
+    if (p.x() < half)
+    {
+        const auto list { categories() };
+        const int row { int((p.y() - 4.f) / RowHeight) };
+
+        if (row >= 0 && row < int(list.size()))
+        {
+            category = list[size_t(row)];
+            m_scroll = 0.f;
+            redraw();
+        }
+
+        return;
+    }
+
+    const auto list { sounds() };
+    const int row { int((p.y() + m_scroll - 4.f) / RowHeight) };
+    const Track *t { m_session.project.selectedTrack() };
+
+    if (row >= 0 && row < int(list.size()) && t && t->instrumentTrack())
+        m_session.project.setPatch(t->id, *list[size_t(row)]);
+}
+
+void LibraryView::Browser::pointerScrollEvent(const CZPointerScrollEvent &e)
+{
+    Canvas::pointerScrollEvent(e);
+    const float speed { e.source == CZPointerScrollEvent::Wheel || e.source == CZPointerScrollEvent::WheelLegacy ? 4.f : 1.5f };
+    m_scroll = std::max(0.f, m_scroll + (e.hasY ? e.axes.y() * speed : 0.f));
+    redraw();
 }
 
 /* ----------------------------------------- QuickHelpView --------------------------------------- */

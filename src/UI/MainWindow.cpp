@@ -1,6 +1,7 @@
 #include <UI/MainWindow.h>
 #include <UI/RecentProjects.h>
 #include <Audio/Bounce.h>
+#include <Audio/MidiFile.h>
 #include <CZ/AK/AKApp.h>
 #include <CZ/AK/AKScene.h>
 #include <CZ/AK/AKTheme.h>
@@ -28,6 +29,16 @@ static const std::vector<FileDialog::Filter> ProjectFilters { { "Levels Pro Proj
 static const std::vector<FileDialog::Filter> AudioFilters {
     { "Audio Files", { "*.wav", "*.wave", "*.aif", "*.aiff", "*.aifc", "*.flac", "*.mp3", "*.ogg", "*.oga", "*.opus", "*.m4a", "*.aac", "*.wma", "*.caf" } },
     { "All Files", { "*" } } };
+static const std::vector<FileDialog::Filter> MidiFilters {
+    { "MIDI Files", { "*.mid", "*.midi", "*.smf", "*.kar" } },
+    { "All Files", { "*" } } };
+
+static bool IsMidiFile(const fs::path &path)
+{
+    std::string ext { path.extension().string() };
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c){ return std::tolower(c); });
+    return ext == ".mid" || ext == ".midi" || ext == ".smf" || ext == ".kar";
+}
 
 /* ------------------------------------------- Splitter ------------------------------------------ */
 
@@ -82,7 +93,7 @@ static std::vector<Toolbar::Item> ToolbarItems()
 {
     return {
         { "import", "Import", "Imports audio files on the selected track, at the playhead. (⇧⌘I)" },
-        { "new-track", "New Track", "Adds an audio track below the selected one. (⌥⌘A)" },
+        { "new-track", "New Track", "Opens the Create New Track dialog: a software instrument or an audio track. (⌥⌘N)" },
         {},
         { "split", "Split", "Cuts the selected regions (or those of the selected track) at the playhead. (⌘T)" },
         { "repeat", "Repeat", "Places a copy of the selected regions right after them. (⌘R)" },
@@ -151,13 +162,16 @@ MainWindow::MainWindow() noexcept :
     m_menuAnchor.layout().setWidth(1.f);
     m_menuAnchor.layout().setHeight(1.f);
 
-    m_splitter.onBegin = [this]{ m_splitStartHeight = m_mixer.layout().height().value; };
+    // It resizes the pane shown below the Tracks area: the Mixer or the Piano Roll
+    m_splitter.onBegin = [this]{ m_splitStartHeight = m_mixer.visible() ? m_mixer.layout().height().value : m_pianoRoll.layout().height().value; };
     m_splitter.onDrag = [this](float dy){
-        const float min { m_mixer.minHeight() };
+        const bool mixer { m_mixer.visible() };
+        const float min { mixer ? m_mixer.minHeight() : 200.f };
         const float max { std::max(min, SkIntToScalar(m_content.worldRect().height()) - 160.f) };
-        m_mixer.layout().setHeight(std::clamp(m_splitStartHeight - dy, min, max));
+        (mixer ? static_cast<AKNode&>(m_mixer) : static_cast<AKNode&>(m_pianoRoll)).layout().setHeight(std::clamp(m_splitStartHeight - dy, min, max));
     };
 
+    setEditorShown(false);
     setMixerShown(false);
     setPanels(false, false, false, false);
 
@@ -165,9 +179,13 @@ MainWindow::MainWindow() noexcept :
 
     session.request = [this](const std::string &what, const CZInputEvent *event){
         if (what == "track-menu")
-            showMenu({ "new-track", "rename-track", "delete-track", "-", "mute", "solo", "-", "import" }, event);
+            showMenu({ "new-track", "new-audio-track", "new-instrument-track", "-", "rename-track", "delete-track", "-", "mute", "solo", "-", "import" }, event);
         else if (what == "region-menu")
-            showMenu({ "cut", "copy", "paste", "delete", "-", "split", "repeat", "loop", "-", "cycle-regions" }, event);
+            showMenu({ "open-piano-roll", "-", "cut", "copy", "paste", "delete", "-", "split", "repeat", "loop", "-", "cycle-regions" }, event);
+        else if (what == "instrument-menu")
+            showInstrumentMenu(event);
+        else if (what == "instrument-open")
+            openInstrumentWindow(session.instrumentTarget.trackId);
         else if (what == "plugin-menu")
             showMenu({ "plugin-open", "plugin-bypass", "-", "plugin-remove" }, event);
         else if (what == "io-menu")
@@ -175,10 +193,19 @@ MainWindow::MainWindow() noexcept :
         else if (what == "send-menu")
             showSendMenu(event);
         else if (what == "workspace-menu")
-            showMenu({ "paste", "select-all", "-", "import", "new-track" }, event);
+        {
+            const Track *t { session.project.track(session.workspaceTarget.trackId) };
+
+            if (t && t->instrumentTrack())
+                showMenu({ "create-midi-region", "-", "paste", "select-all", "-", "new-track" }, event);
+            else
+                showMenu({ "paste", "select-all", "-", "import", "new-track" }, event);
+        }
         else
             command(what);
     };
+
+    session.showMenu = [this](const std::vector<MenuItem> &items, const CZInputEvent *event){ showItems(items, event); };
 
     session.project.onChanged.subscribe(this, [this](uint32_t changes){
         updateTitle();
@@ -265,6 +292,10 @@ void MainWindow::addCommands()
 {
     auto &p { session.project };
     const auto hasRegions { [this]{ return session.project.hasSelectedRegions(); } };
+
+    // Editing commands act on the Piano Roll's notes when it was the last clicked, on regions otherwise
+    const auto roll { [this]{ return session.focus == Session::Focus::PianoRoll && m_pianoRoll.visible(); } };
+    const auto hasNotes { [this]{ return m_pianoRoll.hasSelectedNotes(); } };
     const auto hasTrack { [this]{ return session.project.selectedTrack() != nullptr; } };
 
     /* File */
@@ -273,25 +304,34 @@ void MainWindow::addCommands()
     add("save", "Save", "⌘S", KEY_S, Cmd, [this]{ save(); });
     add("save-as", "Save As…", "⇧⌘S", KEY_S, Cmd | ShiftKey, [this]{ saveAs(); });
     add("import", "Import Audio File…", "⇧⌘I", KEY_I, Cmd | ShiftKey, [this]{ chooseImport(); });
+    add("import-midi", "Import MIDI File…", "", 0, None, [this]{ chooseMidiImport(); });
     add("bounce", "Bounce Project…", "⌘B", KEY_B, Cmd, [this]{ bounce(); }, [this]{ return session.project.length() > 0 && !m_worker.busy(); });
     add("close", "Close", "⌘W", KEY_W, Cmd, [this]{ close(); });
 
     /* Edit */
     add("undo", "Undo", "⌘Z", KEY_Z, Cmd, [&p]{ p.undo(); }, [&p]{ return p.canUndo(); });
     add("redo", "Redo", "⇧⌘Z", KEY_Z, Cmd | ShiftKey, [&p]{ p.redo(); }, [&p]{ return p.canRedo(); });
-    add("cut", "Cut", "⌘X", KEY_X, Cmd, [&p]{ p.cutSelectedRegions(); }, hasRegions);
-    add("copy", "Copy", "⌘C", KEY_C, Cmd, [&p]{ p.copySelectedRegions(); }, hasRegions);
-    add("paste", "Paste", "⌘V", KEY_V, Cmd, [this]{ session.project.pasteAt(session.playhead()); },
-        [this]{ return session.project.canPaste() && session.project.selectedAudioTrack(); });
-    add("delete", "Delete", "⌫", KEY_BACKSPACE, None, [&p]{ p.deleteSelectedRegions(); }, hasRegions);
-    add("select-all", "Select All", "⌘A", KEY_A, Cmd, [&p]{ p.selectAllRegions(); });
+    add("cut", "Cut", "⌘X", KEY_X, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.cutNotes() : p.cutSelectedRegions(); },
+        [roll, hasRegions, hasNotes]{ return roll() ? hasNotes() : hasRegions(); });
+    add("copy", "Copy", "⌘C", KEY_C, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.copyNotes() : p.copySelectedRegions(); },
+        [roll, hasRegions, hasNotes]{ return roll() ? hasNotes() : hasRegions(); });
+    add("paste", "Paste", "⌘V", KEY_V, Cmd, [this, roll]{ roll() ? m_pianoRoll.pasteNotes() : session.project.pasteAt(session.playhead()); },
+        [this, roll]{ return roll() ? m_pianoRoll.canPaste() && !m_pianoRoll.regions().empty()
+                                    : session.project.canPaste() && session.project.selectedAudioTrack(); });
+    add("delete", "Delete", "⌫", KEY_BACKSPACE, None, [this, &p, roll]{ roll() ? m_pianoRoll.deleteSelected() : p.deleteSelectedRegions(); },
+        [roll, hasRegions, hasNotes]{ return roll() ? hasNotes() : hasRegions(); });
+    add("select-all", "Select All", "⌘A", KEY_A, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.selectAll() : p.selectAllRegions(); });
     add("split", "Split at Playhead", "⌘T", KEY_T, Cmd, [this]{ session.project.splitAt(session.playhead()); });
     add("repeat", "Repeat", "⌘R", KEY_R, Cmd, [&p]{ p.repeatSelectedRegions(); }, hasRegions);
     add("loop", "Loop", "L", KEY_L, None, [&p]{ p.toggleLoopSelectedRegions(); }, hasRegions);
     add("cycle-regions", "Set Cycle by Regions", "⌘L", KEY_L, Cmd, [&p]{ p.setCycleBySelection(); }, hasRegions);
 
     /* Track */
-    add("new-track", "New Audio Track", "⌥⌘A", KEY_A, Cmd | AltKey, [this]{ addTrack(); });
+    add("new-track", "New Tracks…", "⌥⌘N", KEY_N, Cmd | AltKey, [this]{ openNewTrackDialog(); });
+    add("new-audio-track", "New Audio Track", "⌥⌘A", KEY_A, Cmd | AltKey, [this]{ addTrack(); });
+    add("new-instrument-track", "New Software Instrument Track", "⌥⌘S", KEY_S, Cmd | AltKey, [this]{
+        session.project.addTrack({}, Track::Kind::Instrument);
+    });
     add("rename-track", "Rename Track", "⇧Return", KEY_ENTER, ShiftKey, [this]{ m_tracks.renameSelectedTrack(); }, hasTrack);
     add("delete-track", "Delete Track", "⌘⌫", KEY_BACKSPACE, Cmd, [&p]{ p.removeTrack(p.selectedTrackId()); }, hasTrack);
     add("mute", "Mute Track", "M", KEY_M, None, [&p]{ if (auto *t { p.selectedTrack() }) p.setTrackMute(t->id, !t->mute); }, hasTrack);
@@ -300,6 +340,35 @@ void MainWindow::addCommands()
         if (const int i { p.trackIndex(p.selectedTrackId()) }; i > 0) p.selectTrack(p.tracks()[i - 1].id); });
     add("track-down", "Select Next Track", "Down", KEY_DOWN, None, [&p]{
         if (const int i { p.trackIndex(p.selectedTrackId()) }; i + 1 < int(p.tracks().size())) p.selectTrack(p.tracks()[i + 1].id); });
+
+    /* MIDI: regions, the Piano Roll, Musical Typing */
+    add("create-midi-region", "Create MIDI Region", "", 0, None, [this]{
+        // A bar long, at the start of the bar right-clicked
+        auto &p { session.project };
+        const double bar { p.framesPerBar() };
+        const int64_t at { int64_t(std::floor(double(session.workspaceTarget.frame) / bar) * bar) };
+        p.addMidiRegion(session.workspaceTarget.trackId, at, int64_t(std::llround(bar)));
+    }, [this]{
+        const Track *t { session.project.track(session.workspaceTarget.trackId) };
+        return t && t->instrumentTrack();
+    });
+    add("open-piano-roll", "Open in Piano Roll", "", 0, None, [this]{
+        setEditorShown(true);
+        m_pianoRoll.reveal();
+    }, [this]{
+        for (const Region *r : session.project.selectedRegions())
+            if (r->midi)
+                return true;
+        return false;
+    });
+    add("toggle-editor", "Show Editor", "E", KEY_E, None, [this]{ setEditorShown(!m_pianoRoll.visible()); });
+    add("musical-typing", "Show Musical Typing", "⌘K", KEY_K, Cmd, [this]{ toggleMusicalTyping(); });
+    add("quantize", "Quantize Notes", "Q", KEY_Q, None, [this]{ m_pianoRoll.quantizeNotes(); },
+        [this, roll]{ return roll() && !m_pianoRoll.regions().empty() && m_pianoRoll.quantize > 0; });
+    add("transpose-up", "Transpose Up a Semitone", "⌥↑", KEY_UP, AltKey, [this]{ m_pianoRoll.transpose(1); }, [roll, hasNotes]{ return roll() && hasNotes(); });
+    add("transpose-down", "Transpose Down a Semitone", "⌥↓", KEY_DOWN, AltKey, [this]{ m_pianoRoll.transpose(-1); }, [roll, hasNotes]{ return roll() && hasNotes(); });
+    add("octave-up", "Transpose Up an Octave", "⇧⌥↑", KEY_UP, ShiftKey | AltKey, [this]{ m_pianoRoll.transpose(12); }, [roll, hasNotes]{ return roll() && hasNotes(); });
+    add("octave-down", "Transpose Down an Octave", "⇧⌥↓", KEY_DOWN, ShiftKey | AltKey, [this]{ m_pianoRoll.transpose(-12); }, [roll, hasNotes]{ return roll() && hasNotes(); });
 
     /* Transport */
     add("play", "Play or Stop", "Space", KEY_SPACE, None, [this]{ session.togglePlay(); });
@@ -375,6 +444,10 @@ void MainWindow::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
 {
     MToplevel::keyboardKeyEvent(e);
 
+    // While Musical Typing is shown, the keys it plays are its own (as in Logic)
+    if (m_typing && m_typing->key(e.code, e.isPressed))
+        return;
+
     if (!e.isPressed)
         return;
 
@@ -411,6 +484,153 @@ void MainWindow::addTrack()
     session.project.addTrack();
 }
 
+void MainWindow::openNewTrackDialog()
+{
+    if (!m_newTrack)
+    {
+        m_newTrack = std::make_unique<NewTrackDialog>();
+        m_newTrack->setParentToplevel(this);
+    }
+
+    m_newTrack->open(m_plugins, [this](const NewTrackChoice &choice){
+        later([this, choice]{ createTracks(choice); });
+    });
+}
+
+void MainWindow::createTracks(const NewTrackChoice &choice)
+{
+    auto &p { session.project };
+
+    for (int i = 0; i < choice.count; i++)
+    {
+        if (!choice.instrument)
+        {
+            const uint64_t id { p.addTrack().id };
+            p.setTrackStereo(id, choice.stereo);
+            continue;
+        }
+
+        const uint64_t id { p.addTrack({}, Track::Kind::Instrument, choice.patch.empty() ? "Electric Piano" : choice.patch).id };
+
+        if (choice.clap)
+        {
+            std::string error;
+
+            if (!p.setClapInstrument(id, *choice.clap, error))
+            {
+                alert("“" + choice.clap->name + "” couldn’t be loaded.", error);
+                break;
+            }
+        }
+    }
+
+    if (choice.instrument && choice.openLibrary)
+        setPanels(true, m_inspectorShown, m_quickHelpShown, m_toolbarShown);
+}
+
+void MainWindow::toggleMusicalTyping()
+{
+    if (!m_typing)
+    {
+        m_typing = std::make_unique<MusicalTyping>(session);
+        m_typing->setParentToplevel(this);
+    }
+
+    if (m_typing->mapped())
+    {
+        session.stopNotes();
+        m_typing->setMapped(false);
+    }
+    else
+        m_typing->setMapped(true);
+
+    updateMenuBar();
+}
+
+void MainWindow::showInstrumentMenu(const CZInputEvent *event)
+{
+    auto &p { session.project };
+    const uint64_t trackId { session.instrumentTarget.trackId };
+    const Track *t { p.track(trackId) };
+
+    if (!t || !t->instrumentTrack())
+        return;
+
+    const InstrumentSlot &slot { t->instrument };
+    std::vector<MenuItem> items;
+    items.push_back({ "Open", [this, trackId]{ openInstrumentWindow(trackId); }, slot.instance != nullptr });
+    items.push_back({});
+
+    // Levels Pro's own sounds, by category (as the Library lists them), then the CLAP instruments
+    std::string category;
+
+    for (const Patch &patch : BuiltinPatches())
+    {
+        if (patch.category != category)
+        {
+            category = patch.category;
+            items.push_back({ category, {}, false });
+        }
+
+        items.push_back({ "    " + patch.name, [this, trackId, &patch]{ session.project.setPatch(trackId, patch); }, true,
+                          slot.type != Instrument::Type::Clap && slot.patch == patch.name });
+    }
+
+    bool clapHeader { false };
+
+    for (const PluginInfo &info : m_plugins)
+    {
+        if (!info.instrument())
+            continue;
+
+        if (!clapHeader)
+        {
+            items.push_back({});
+            items.push_back({ "CLAP Instruments", {}, false });
+            clapHeader = true;
+        }
+
+        items.push_back({ "    " + info.name, [this, trackId, info]{
+            std::string error;
+
+            if (!session.project.setClapInstrument(trackId, info, error))
+                alert("“" + info.name + "” couldn’t be loaded.", error);
+            else
+                openInstrumentWindow(trackId);
+        }, true, slot.type == Instrument::Type::Clap && slot.clapId == info.id });
+    }
+
+    items.push_back({});
+    items.push_back({ "No Instrument", [this, trackId]{ session.project.removeInstrument(trackId); }, slot.instance != nullptr });
+    showItems(items, event);
+}
+
+void MainWindow::openInstrumentWindow(uint64_t trackId)
+{
+    const Track *t { session.project.track(trackId) };
+
+    if (!t || !t->instrumentTrack())
+        return;
+
+    if (!t->instrument.instance)
+    {
+        if (t->instrument.type == Instrument::Type::Clap && !t->instrument.clapId.empty())
+            alert("“" + t->instrument.name + "” is missing.", "The instrument couldn’t be loaded from " + t->instrument.path + ". Its settings are kept in the project.");
+
+        return;
+    }
+
+    auto &window { m_instrumentWindows[trackId] };
+
+    if (!window)
+    {
+        window = std::make_unique<PluginWindow>(session, trackId, 0);
+        window->setParentToplevel(this);
+    }
+
+    window->setMapped(true);
+}
+
 void MainWindow::nudgeZoom(double factor)
 {
     // Around the playhead if it's in view, the middle of the workspace otherwise
@@ -442,11 +662,13 @@ void MainWindow::buildMenuBar()
     }
 
     const std::vector<std::pair<std::string, std::vector<std::string>>> menus {
-        { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "bounce", "-", "close" } },
-        { "Edit", { "undo", "redo", "-", "cut", "copy", "paste", "delete", "select-all", "-", "split", "repeat", "loop" } },
-        { "Track", { "new-track", "rename-track", "delete-track", "-", "mute", "solo", "-", "track-plugin", "-", "track-up", "track-down" } },
+        { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "close" } },
+        { "Edit", { "undo", "redo", "-", "cut", "copy", "paste", "delete", "select-all", "-", "split", "repeat", "loop", "-",
+                    "quantize", "transpose-up", "transpose-down", "octave-up", "octave-down" } },
+        { "Track", { "new-track", "new-audio-track", "new-instrument-track", "-", "rename-track", "delete-track", "-", "mute", "solo", "-",
+                     "track-plugin", "-", "track-up", "track-down" } },
         { "Navigate", { "play", "return", "rewind", "forward", "-", "cycle", "cycle-regions" } },
-        { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "-", "toggle-mixer", "show-plugins", "-", "zoom-in", "zoom-out", "-", "snap" } } };
+        { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "-", "toggle-mixer", "toggle-editor", "show-plugins", "musical-typing", "-", "zoom-in", "zoom-out", "-", "snap" } } };
 
     for (const auto &[title, ids] : menus)
     {
@@ -557,6 +779,10 @@ void MainWindow::updateMenuBar()
 
         if (id == "toggle-mixer")
             action->setTitle(m_mixer.visible() ? "Hide Mixer" : "Show Mixer");
+        else if (id == "toggle-editor")
+            action->setTitle(m_pianoRoll.visible() ? "Hide Editor" : "Show Editor");
+        else if (id == "musical-typing")
+            action->setTitle(m_typing && m_typing->mapped() ? "Hide Musical Typing" : "Show Musical Typing");
         else if (id == "toggle-library")
             action->setTitle(m_libraryShown ? "Hide Library" : "Show Library");
         else if (id == "toggle-inspector")
@@ -604,7 +830,7 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
         }
 
         auto run { item.run };
-        m_menu.addAction(item.title, [this, run]{ later(run); }, item.enabled).setChecked(item.checked);
+        m_menu.addAction(item.title, [this, run]{ if (run) later(run); }, item.enabled && item.run).setChecked(item.checked);
     }
 
     // Where: a point at the pointer, or the node's rect (it opens below it). In the window's
@@ -705,7 +931,7 @@ void MainWindow::showIOMenu(const CZInputEvent *event)
     showItems(items, event);
 }
 
-std::vector<MainWindow::MenuItem> MainWindow::busItems(int current, int exclude, std::function<void(int)> choose)
+std::vector<MenuItem> MainWindow::busItems(int current, int exclude, std::function<void(int)> choose)
 {
     Project &p { session.project };
 
@@ -830,9 +1056,27 @@ void MainWindow::updateToolbar()
 
 void MainWindow::setMixerShown(bool shown)
 {
+    // One pane at a time below the Tracks area, as in Logic: the Mixer or an editor
+    if (shown && m_pianoRoll.visible())
+        m_pianoRoll.setVisible(false);
+
     m_mixer.setVisible(shown);
-    m_splitter.setVisible(shown);
+    m_splitter.setVisible(shown || m_pianoRoll.visible());
     m_controlBar.setMixerShown(shown);
+    m_controlBar.setEditorShown(m_pianoRoll.visible());
+    updateMenuBar();
+}
+
+void MainWindow::setEditorShown(bool shown)
+{
+    if (shown && m_mixer.visible())
+        m_mixer.setVisible(false);
+
+    m_pianoRoll.setVisible(shown);
+    m_splitter.setVisible(shown || m_mixer.visible());
+    m_controlBar.setMixerShown(m_mixer.visible());
+    m_controlBar.setEditorShown(shown);
+    session.focus = shown ? Session::Focus::PianoRoll : Session::Focus::Tracks;
     updateMenuBar();
 }
 
@@ -1010,15 +1254,56 @@ void MainWindow::chooseImport()
 {
     m_fileDialog.parentWindow = m_export.parentWindow();
     m_fileDialog.open("Import Audio File", "Import", AudioFilters, true, [this](const std::vector<fs::path> &files){
-        if (files.empty())
+        auto audio { files };
+        importMidiFiles(audio, session.playhead());
+
+        if (audio.empty())
             return;
 
         // On the selected track, at the playhead (on a new track if there's none, or an aux is selected)
-        if (!session.project.selectedAudioTrack())
+        if (const Track *t { session.project.selectedTrack() }; !t || t->kind != Track::Kind::Audio)
             session.project.addTrack();
 
-        importFiles(files, session.project.selectedTrackId(), session.playhead());
+        importFiles(audio, session.project.selectedTrackId(), session.playhead());
     });
+}
+
+void MainWindow::chooseMidiImport()
+{
+    m_fileDialog.parentWindow = m_export.parentWindow();
+    m_fileDialog.open("Import MIDI File", "Import", MidiFilters, true, [this](const std::vector<fs::path> &files){
+        // Whatever the extension: a file chosen here is read as MIDI
+        auto midi { files };
+        importMidiFiles(midi, session.playhead(), true);
+    });
+}
+
+void MainWindow::importMidiFiles(std::vector<fs::path> &files, int64_t frame, bool all)
+{
+    std::string errors;
+    int made { 0 };
+
+    for (auto it = files.begin(); it != files.end();)
+    {
+        if (!all && !IsMidiFile(*it))
+        {
+            ++it;
+            continue;
+        }
+
+        MidiFileData data;
+        std::string error;
+
+        if (ReadMidiFile(*it, data, error))
+            made += session.project.importMidi(data, frame);
+        else
+            errors += (errors.empty() ? "" : "\n") + it->filename().string() + ": " + error;
+
+        it = files.erase(it);
+    }
+
+    if (!errors.empty())
+        alert(made ? "Some MIDI files couldn’t be imported." : "The MIDI file couldn’t be imported.", errors);
 }
 
 void MainWindow::importFiles(const std::vector<fs::path> &files, uint64_t trackId, int64_t frame)
@@ -1054,7 +1339,7 @@ void MainWindow::importFiles(const std::vector<fs::path> &files, uint64_t trackI
 
             // Without a track (or if it's gone meanwhile, or it's an aux): a new one for each file, all at the same place
             const Track *target { p.track(trackId) };
-            const bool onTrack { target && !target->aux() };
+            const bool onTrack { target && target->kind == Track::Kind::Audio };
 
             if (!onTrack)
                 track = p.addTrack(source->name).id;
@@ -1213,6 +1498,11 @@ void MainWindow::togglePluginWindows()
 
 void MainWindow::closeOrphanPluginWindows()
 {
+    std::erase_if(m_instrumentWindows, [this](const auto &entry){
+        const Track *t { session.project.track(entry.first) };
+        return !t || !t->instrumentTrack() || !t->instrument.instance;
+    });
+
     std::erase_if(m_pluginWindows, [this](const auto &entry){
         const PluginSlot *slot { session.project.plugin(entry.second->trackId(), entry.first) };
         return !slot || !slot->instance;
@@ -1307,10 +1597,19 @@ void MainWindow::handleDrop(MDNDOffer &offer, const SkPoint &pos)
     {
         const int index { m_tracks.workspace().trackAt(local.y()) };
         const uint64_t track { index >= 0 && index < int(p.tracks().size()) ? p.tracks()[index].id : 0 };
-        importFiles(files, track, session.snapFrame(session.xToFrame(local.x())));
+        const int64_t frame { session.snapFrame(session.xToFrame(local.x())) };
+        importMidiFiles(files, frame);
+
+        if (!files.empty())
+            importFiles(files, track, frame);
     }
     else
-        importFiles(files, p.selectedTrackId(), session.playhead());
+    {
+        importMidiFiles(files, session.playhead());
+
+        if (!files.empty())
+            importFiles(files, p.selectedTrackId(), session.playhead());
+    }
 }
 
 }

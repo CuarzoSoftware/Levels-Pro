@@ -131,7 +131,11 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     m_separator.layout().setHeight(1.f);
 
     QuickHelp::Set(this, "Track Header", "Click to select the track. Right-click for its menu. Drag its bottom edge to make it taller or shorter.");
-    QuickHelp::Set(&m_icon, "Track Icon", "Audio track. Its color is the color of its regions.");
+    QuickHelp::SetDynamic(&m_icon, [this]() -> HelpText {
+        const Track *t { m_session.project.track(m_id) };
+        return { "Track Icon", t && t->instrumentTrack() ? "Software instrument track: its MIDI regions play its instrument. Its color is the color of its regions."
+                                                         : "Audio track. Its color is the color of its regions." };
+    });
     QuickHelp::Set(&m_name, "Track Name", "Double-click to rename the track (or Shift-Return).");
     QuickHelp::Set(&m_mute, "Mute", "Silences the track. (M)");
     QuickHelp::Set(&m_solo, "Solo", "Plays only the soloed tracks. (S)");
@@ -179,6 +183,7 @@ void TrackHeader::sync() noexcept
     setColor(CZAdaptiveColor(selected ? HeaderSelected : Header));
     m_number.setText(std::to_string(m_session.project.trackIndex(m_id) + 1));
     m_icon.setColor(ColorsFull[t->color % ColorCount]);
+    m_icon.setKind(TrackIcon::KindOf(*t));
 
     if (!m_renaming)
         m_name.setText(t->name);
@@ -500,6 +505,9 @@ Workspace::Workspace(Session &session, AKNode *parent) noexcept : Canvas(parent)
         switch (hit.part)
         {
         case Part::Body:
+            if (const Region *r { m_session.project.findRegion(hit.regionId) }; r && r->midi)
+                return { "MIDI Region", "Notes played by the track's instrument. Double-click to edit them in the Piano Roll (E). Drag to move it, Option-drag to copy it; drag its edges to resize it. Right-click for its menu." };
+
             return { "Region", "Click to select it (Shift adds it to the selection). Drag to move it, also to other tracks; Option-drag to copy it. Right-click for its menu." };
         case Part::Left:
             return { "Region Start", "Drag to trim the start of the region." };
@@ -512,7 +520,12 @@ Workspace::Workspace(Session &session, AKNode *parent) noexcept : Canvas(parent)
         }
 
         if (hit.track >= 0 && hit.track < int(m_session.project.tracks().size()))
+        {
+            if (m_session.project.tracks()[size_t(hit.track)].instrumentTrack())
+                return { "Workspace", "Double-click to create an empty MIDI region here, a bar long. Right-click to create one, or to paste." };
+
             return { "Workspace", "Click to deselect the regions. Drop audio files here to import them on this track. Right-click to paste or import." };
+        }
 
         return { "Workspace", "Drop audio files below the last track to import each one on a new track." };
     });
@@ -526,9 +539,16 @@ int Workspace::trackAt(float y) const noexcept
     return m_session.project.trackIndexAt(double(y) + m_session.scrollY);
 }
 
-void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, float laneY, float laneHeight, float width, bool repetition)
+void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, float laneY, float laneHeight, float width,
+                           bool repetition, int64_t position, int64_t length, bool content)
 {
-    const double x0d { m_session.frameToX(r.position) }, x1d { m_session.frameToX(r.end()) };
+    if (position < 0)
+        position = r.position;
+
+    if (length < 0)
+        length = r.length;
+
+    const double x0d { m_session.frameToX(position) }, x1d { m_session.frameToX(position + length) };
 
     if (x1d < 0.0 || x0d > width)
         return;
@@ -559,7 +579,9 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
     const float mid { (waveTop + waveBottom) * 0.5f }, amp { (waveBottom - waveTop) * 0.5f };
     const int first { int(std::floor(std::max(x0d, 0.0))) }, last { int(std::ceil(std::min(x1d, double(width)))) };
 
-    if (r.source && amp > 2.f && last > first)
+    if (r.midi && content && waveBottom - waveTop > 4.f && last > first)
+        drawNotes(c, r, x0d, x1d, waveTop, waveBottom, muted || repetition ? Mix(pale, fill.getColor(), 0.55f) : pale);
+    else if (r.source && content && amp > 2.f && last > first)
     {
         const double framesPerPx { double(m_session.project.sampleRate()) / m_session.pxPerSecond };
         std::vector<SkPoint> top, bottom;
@@ -628,6 +650,51 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
     c.drawRRect(SkRRect::MakeRectXY(rect.makeInset(0.5f, 0.5f), 4.f, 4.f), border);
 }
 
+void Workspace::drawNotes(SkCanvas &c, const Region &r, double x0, double x1, float top, float bottom, SkColor color)
+{
+    if (r.notes.empty())
+        return;
+
+    // The pitches the region uses fill its height (a narrow range isn't stretched past a few rows each)
+    int lo { 127 }, hi { 0 };
+
+    for (const Note &n : r.notes)
+    {
+        lo = std::min(lo, int(n.pitch));
+        hi = std::max(hi, int(n.pitch));
+    }
+
+    const int span { std::max(hi - lo + 1, 12) };
+    const int below { (span - (hi - lo + 1)) / 2 };
+    lo -= below;
+    const float row { (bottom - top) / float(span) };
+    const float thick { std::clamp(row * 0.8f, 1.5f, 4.f) };
+    const Project &p { m_session.project };
+    const double pxPerFrame { m_session.pxPerSecond / double(p.sampleRate()) };
+    const double width { size().width() };
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setColor(color);
+
+    for (const Note &n : r.notes)
+    {
+        // Frames from the region's start: what's before or after it isn't played, nor drawn
+        const int64_t start { p.ticksToFrames(n.start) - r.offset }, end { p.ticksToFrames(n.end()) - r.offset };
+
+        if (end <= 0 || start >= int64_t(double(x1 - x0) / pxPerFrame) + 1 || start < 0)
+            continue;
+
+        const double nx0 { x0 + double(start) * pxPerFrame }, nx1 { std::min(x1, x0 + double(end) * pxPerFrame) };
+
+        if (nx1 < 0.0 || nx0 > width)
+            continue;
+
+        const float y { bottom - (float(n.pitch - lo) + 0.5f) * row };
+        const SkRect rect { SkRect::MakeLTRB(float(std::max(nx0, -4.0)), y - thick * 0.5f, float(std::max(nx1, nx0 + 1.5)), y + thick * 0.5f) };
+        c.drawRRect(SkRRect::MakeRectXY(rect, thick * 0.3f, thick * 0.3f), paint);
+    }
+}
+
 void Workspace::draw(SkCanvas &c, const SkSize &s)
 {
     const Project &p { m_session.project };
@@ -693,23 +760,16 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
             // Zoomed far out they're thinner than a pixel: one block for all of them
             if (double(r.length) / p.sampleRate() * m_session.pxPerSecond < 1.0)
             {
-                Region block { r };
-                block.source = nullptr;
-                block.position = firstFrame;
-                block.length = lastFrame - firstFrame;
-
-                if (block.length > 0)
-                    drawRegion(c, tracks[i], block, y, h, s.width(), true);
+                if (lastFrame > firstFrame)
+                    drawRegion(c, tracks[i], r, y, h, s.width(), true, firstFrame, lastFrame - firstFrame, false);
 
                 continue;
             }
 
             for (int64_t n = std::max<int64_t>(1, (firstFrame - r.position) / r.length); r.position + n * r.length < lastFrame; n++)
             {
-                Region copy { r };
-                copy.position = r.position + n * r.length;
-                copy.length = std::min(r.length, loopEnd - copy.position);
-                drawRegion(c, tracks[i], copy, y, h, s.width(), true);
+                const int64_t at { r.position + n * r.length };
+                drawRegion(c, tracks[i], r, y, h, s.width(), true, at, std::min(r.length, loopEnd - at));
             }
         }
     }
@@ -792,8 +852,14 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &e)
     if (hit.track >= 0 && hit.track < int(project.tracks().size()))
         project.selectTrack(project.tracks()[size_t(hit.track)].id);
 
+    const bool twice { e.button == BTN_LEFT && doubleClick() };
+    const Track *laneTrack { hit.track >= 0 && hit.track < int(project.tracks().size()) ? &project.tracks()[size_t(hit.track)] : nullptr };
+    m_session.focus = Session::Focus::Tracks;
+
     if (e.button == BTN_RIGHT)
     {
+        m_session.workspaceTarget = { laneTrack ? laneTrack->id : 0, std::max<int64_t>(0, m_session.xToFrame(p.x())) };
+
         if (hit.regionId)
         {
             if (const Region *r { project.findRegion(hit.regionId) }; r && !r->selected)
@@ -813,10 +879,28 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &e)
     if (!hit.regionId)
     {
         project.clearRegionSelection();
+
+        // A double click on a software instrument track's lane: an empty MIDI region, a bar long, there
+        if (twice && laneTrack && laneTrack->instrumentTrack())
+        {
+            const double bar { project.framesPerBar() };
+            const int64_t at { int64_t(std::floor(double(std::max<int64_t>(0, m_session.xToFrame(p.x()))) / bar) * bar) };
+            project.addMidiRegion(laneTrack->id, at, int64_t(std::llround(bar)));
+        }
+
         return;
     }
 
     const Region *r { project.findRegion(hit.regionId) };
+
+    // A double click on a MIDI region opens it in the Piano Roll
+    if (twice && r && r->midi && hit.part == Part::Body)
+    {
+        project.selectRegion(hit.regionId);
+        m_session.ask("open-piano-roll", &e);
+        return;
+    }
+
     m_pressWasSelected = r && r->selected;
 
     if (Shift())
@@ -925,15 +1009,16 @@ void Workspace::updateDrag() noexcept
         }
         else if (m_drag == Drag::TrimLeft)
         {
-            // Not before the source's first frame, not past the region's end
-            const int64_t start { std::clamp(m_session.snapFrame(grabbed->position + delta), std::max<int64_t>(0, grabbed->position - grabbed->offset), end - minLength) };
+            // Not before the source's first frame (a MIDI region has none: it grows), not past the region's end
+            const int64_t first { r->midi ? 0 : std::max<int64_t>(0, grabbed->position - grabbed->offset) };
+            const int64_t start { std::clamp(m_session.snapFrame(grabbed->position + delta), first, end - minLength) };
             r->position = start;
             r->offset = grabbed->offset + (start - grabbed->position);
             r->length = end - start;
         }
         else
         {
-            const int64_t maxEnd { grabbed->position + r->source->frames - grabbed->offset };
+            const int64_t maxEnd { r->midi || !r->source ? INT64_MAX / 4 : grabbed->position + r->source->frames - grabbed->offset };
             r->length = std::clamp(m_session.snapFrame(end + delta), grabbed->position + minLength, maxEnd) - grabbed->position;
         }
     }

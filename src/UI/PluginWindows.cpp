@@ -227,7 +227,7 @@ void PluginPicker::filter() noexcept
 
 /* ------------------------------------------ ParamList ------------------------------------------ */
 
-ParamList::ParamList(std::shared_ptr<PluginInstance> plugin, AKNode *parent) noexcept : Canvas(parent), m_plugin(std::move(plugin))
+ParamList::ParamList(std::shared_ptr<ParamSource> plugin, AKNode *parent) noexcept : Canvas(parent), m_plugin(std::move(plugin))
 {
     layout().setFlex(1.f);
     layout().setMinHeight(0.f);
@@ -456,8 +456,14 @@ void ParamList::pointerScrollEvent(const CZPointerScrollEvent &e)
 
 /* ----------------------------------------- PluginWindow ---------------------------------------- */
 
-static std::shared_ptr<PluginInstance> InstanceOf(Session &session, uint64_t trackId, uint64_t slotId) noexcept
+static std::shared_ptr<ParamSource> InstanceOf(Session &session, uint64_t trackId, uint64_t slotId) noexcept
 {
+    if (slotId == 0)
+    {
+        const Track *t { session.project.track(trackId) };
+        return t && t->instrumentTrack() ? t->instrument.instance : nullptr;
+    }
+
     const PluginSlot *slot { session.project.plugin(trackId, slotId) };
     return slot ? slot->instance : nullptr;
 }
@@ -519,14 +525,35 @@ PluginWindow::PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) 
 
 void PluginWindow::sync() noexcept
 {
-    const PluginSlot *slot { m_session.project.plugin(m_trackId, m_slotId) };
-
-    if (!slot)
-        return;
-
     const Track *track { m_session.project.track(m_trackId) };
-    setWindowTitle(slot->name + " - " + (m_trackId == 0 ? "Stereo Out" : track ? track->name : ""));
-    m_bypass.setOn(slot->bypass);
+
+    if (m_slotId == 0)
+    {
+        // An instrument: its patch may have been changed (a new instance)
+        if (!track || !track->instrumentTrack())
+            return;
+
+        if (auto now { InstanceOf(m_session, m_trackId, 0) }; now != m_plugin)
+        {
+            m_plugin = now;
+            m_generation = m_plugin ? m_plugin->paramsGeneration() : 0;
+            m_list.setSource(m_plugin);
+        }
+
+        const InstrumentSlot &slot { track->instrument };
+        setWindowTitle((slot.patch.empty() ? slot.name : slot.name + ": " + slot.patch) + " - " + track->name);
+        m_bypass.setVisible(false);
+    }
+    else
+    {
+        const PluginSlot *slot { m_session.project.plugin(m_trackId, m_slotId) };
+
+        if (!slot)
+            return;
+
+        setWindowTitle(slot->name + " - " + (m_trackId == 0 ? "Stereo Out" : track ? track->name : ""));
+        m_bypass.setOn(slot->bypass);
+    }
 
     size_t shown { 0 };
 

@@ -19,7 +19,7 @@ namespace LV
 class Button final : public Canvas
 {
 public:
-    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar };
+    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Editors, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar };
 
     Button(const std::string &label, CZ::AKNode *parent = nullptr) noexcept;
     Button(Icon icon, CZ::AKNode *parent = nullptr) noexcept;
@@ -185,18 +185,25 @@ private:
     float m_start { 0.f };
 };
 
-/// The rounded tile with a waveform that stands for an audio track, in the track's color.
+struct Track;
+
+/// The rounded tile that stands for a track, in its color: a waveform (audio), a keyboard (a
+/// software instrument) or a drum (a drum kit).
 class TrackIcon final : public Canvas
 {
 public:
+    enum class Kind { Audio, Keyboard, Drums };
     explicit TrackIcon(CZ::AKNode *parent = nullptr) noexcept;
     void setColor(SkColor color) noexcept;
+    void setKind(Kind kind) noexcept;
+    static Kind KindOf(const Track &track) noexcept;
 
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
 
 private:
     SkColor m_color { Theme::ColorsFull[0] };
+    Kind m_kind { Kind::Audio };
 };
 
 /// Where a level in dBFS falls on a meter (0: its bottom, -60 dB or less; 1: its top, 0 dB).

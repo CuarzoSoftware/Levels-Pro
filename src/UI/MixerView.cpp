@@ -405,6 +405,10 @@ IOSlot::IOSlot(Session &session, uint64_t trackId, bool input, AKNode *parent) n
 
         const Track *t { m_session.project.track(m_id) };
 
+        if (m_input && t && t->instrumentTrack())
+            return { t->instrument.instance ? t->instrument.name + (t->instrument.patch.empty() ? "" : ": " + t->instrument.patch) : "Instrument",
+                     "The software instrument that plays the track's MIDI regions. Click to open its controls; click its arrow (or right-click) to choose another sound or a CLAP instrument." };
+
         if (m_input && t && pointerPos().x() < FormatWidth)
             return { "Format", std::string("The channel is ") + (t->stereo ? "stereo" : "mono") +
                 ". Click to make it " + (t->stereo ? "mono (both sides of what it plays are summed)." : "stereo.") };
@@ -431,6 +435,33 @@ void IOSlot::draw(SkCanvas &c, const SkSize &s)
             return;
 
         text = "Output 1-2";
+    }
+    else if (const Track *t { project.track(m_id) }; t && m_input && t->instrumentTrack())
+    {
+        // A software instrument track: its instrument, as a plug-in slot, with the arrow of its menu
+        const InstrumentSlot &slot { t->instrument };
+        const SkRect rect { SkRect::MakeWH(s.width(), s.height() - 1.f) };
+        const bool missing { !slot.instance && slot.type == Instrument::Type::Clap && !slot.clapId.empty() };
+
+        if (slot.instance || missing)
+            DrawPlate(c, rect, missing ? InsertMissing : InsertOn);
+        else
+            FillRRect(c, rect, 3.f, InsertEmpty);
+
+        const SkFont font { Font(9.5f, Weight::Medium) };
+        const std::string name { slot.instance || missing ? (slot.patch.empty() ? slot.name : slot.patch) : "" };
+        DrawText(c, Elide(name, font, s.width() - 18.f), (s.width() - 8.f) * 0.5f, CenterBaseline(font, 0.f, rect.height()), font, Text, Align::Center);
+
+        SkPaint pen;
+        pen.setAntiAlias(true);
+        pen.setStyle(SkPaint::kStroke_Style);
+        pen.setStrokeWidth(1.2f);
+        pen.setStrokeCap(SkPaint::kRound_Cap);
+        pen.setColor(TextSecondary);
+        const float ax { s.width() - 6.5f }, ay { rect.height() * 0.5f };
+        c.drawLine(ax - 2.5f, ay - 1.2f, ax, ay + 1.3f, pen);
+        c.drawLine(ax, ay + 1.3f, ax + 2.5f, ay - 1.2f, pen);
+        return;
     }
     else if (const Track *t { project.track(m_id) })
     {
@@ -495,6 +526,22 @@ void IOSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
         return;
 
     project.selectTrack(m_id);
+
+    if (m_input && t->instrumentTrack())
+    {
+        // The name opens the instrument's window; the arrow (or a right click, or an empty slot) its menu
+        m_session.instrumentTarget = { m_id };
+
+        if (e.button == BTN_LEFT && t->instrument.instance && pointerPos().x() < size().width() - 14.f)
+            m_session.ask("instrument-open", &e);
+        else
+        {
+            m_session.menuBelow = worldRect();
+            m_session.ask("instrument-menu", &e);
+        }
+
+        return;
+    }
 
     if (m_input && e.button == BTN_LEFT && pointerPos().x() < FormatWidth)
     {
@@ -765,6 +812,7 @@ void ChannelStrip::sync() noexcept
     const bool selected { project.selectedTrackId() == m_id };
     setColor(CZAdaptiveColor(selected && !m_inInspector ? StripSelected : Strip));
     m_icon.setColor(ColorsFull[t->color % ColorCount]);
+    m_icon.setKind(TrackIcon::KindOf(*t));
     m_pan.setValue(t->pan);
     m_fader.setValue(DbToFader(t->gainDb));
     m_gainBox.setText(FormatDb(t->gainDb), Text);

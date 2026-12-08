@@ -14,7 +14,9 @@ instances share it.
 | Region | Click | Selects it (and its track). Shift-click adds or removes |
 | Region | Drag | Moves the selected regions, to other tracks too |
 | Region | ⌥-drag | Copies them |
-| Region edges | Drag | Trims the start or the end (never past the audio it has) |
+| Region edges | Drag | Trims the start or the end (an audio region never past the audio it has; a MIDI region freely) |
+| MIDI region | Double click | Opens it in the Piano Roll |
+| Instrument track's lane | Double click on empty space | Creates a one bar MIDI region |
 | Region, right edge of its name strip | Drag | Loops it up to where it's dragged (the Loop pointer shows) |
 | Region, workspace, header | Right click | Context menu |
 | Workspace | Click on empty space | Deselects; selects that lane's track |
@@ -29,6 +31,7 @@ instances share it.
 | Tracks area | Two finger scroll | Scrolls, with inertia |
 | Tracks area | Pinch, or Ctrl + scroll | Zooms the timeline around the pointer |
 | Window | Drop audio files | Imports them where they're dropped (below the last track: new tracks) |
+| Window | Drop MIDI files | Imports them as new instrument tracks, where they're dropped |
 | Window | Drop a `.levels` file | Opens it |
 
 Moves, trims and the playhead **snap** to the grid shown at the current zoom (bars, beats or
@@ -43,6 +46,8 @@ divisions) while Snap is on.
 | , and . | Rewind / forward one bar |
 | C | Cycle on and off |
 | X | Show or hide the Mixer |
+| E | Show or hide the Piano Roll (in the Mixer's place) |
+| ⌘K | Show or hide Musical Typing |
 | Y | Show or hide the Library |
 | I | Show or hide the Inspector |
 | ? | Show or hide Quick Help |
@@ -51,7 +56,8 @@ divisions) while Snap is on.
 | M / S | Mute / solo the selected track |
 | ↑ / ↓ | Select the previous / next track |
 | ⇧Return | Rename the selected track |
-| ⌥⌘A | New audio track |
+| ⌥⌘N | New track (the Create New Track dialog) |
+| ⌥⌘A / ⌥⌘S | New audio track / new software instrument track |
 | ⌘⌫ | Delete the selected track |
 | ⌫ or Delete | Delete the selected regions |
 | ⌘T | Split at the playhead (the selected regions, or those of the selected track) |
@@ -59,12 +65,14 @@ divisions) while Snap is on.
 | L | Loop the selected regions (again: stop looping them) |
 | ⌘L | Set the cycle to the selected regions and turn it on |
 | ⌘X ⌘C ⌘V | Cut, copy, paste at the playhead on the selected track |
-| ⌘A | Select all regions |
+| ⌘A | Select all regions (the notes, when the Piano Roll has the focus) |
+| Q | Quantize the Piano Roll's selected notes |
+| ⌥↑ / ⌥↓, ⇧⌥↑ / ⇧⌥↓ | Transpose the selected notes a semitone, an octave |
 | ⌘Z / ⇧⌘Z | Undo / redo |
 | ⌘← / ⌘→ | Zoom out / in |
 | ⌘G | Snap on and off |
 | ⌘N ⌘O ⌘S ⇧⌘S | New, open, save, save as |
-| ⇧⌘I | Import audio files |
+| ⇧⌘I | Import audio files (MIDI files among them become instrument tracks) |
 | ⌘B | Bounce the project (or the cycle range, if it's on) to a WAVE file |
 | ⌘W | Close |
 

@@ -58,7 +58,11 @@ core_sources = files(
     'src/Audio/AudioFile.cpp',
     'src/Audio/Source.cpp',
     'src/Audio/Engine.cpp',
+    'src/Audio/Instrument.cpp',
+    'src/Audio/Synth.cpp',
+    'src/Audio/Drums.cpp',
     'src/Audio/Bounce.cpp',
+    'src/Audio/MidiFile.cpp',
     'src/Model/Project.cpp',
     'src/Plugins/ClapHost.cpp',
 )

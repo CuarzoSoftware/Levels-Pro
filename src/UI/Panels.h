@@ -25,7 +25,8 @@ namespace LV
  * [ Search Sounds        ]
  * [ categories | sounds  ]
  *
- * Empty for now: there are no sounds to choose (audio tracks have no patches yet).
+ * For a software instrument track, the sounds of the built-in instruments: a click on one loads it
+ * on the track (as Logic's patches). Audio tracks have none.
  */
 class LibraryView final : public CZ::AKSolidColor
 {
@@ -34,14 +35,22 @@ public:
     void sync() noexcept;
 
 private:
-    /// The browser's two columns, empty, with what they'd hold
+    /// The browser's two columns: categories on the left, the sounds of the chosen one on the right
     class Browser final : public Canvas
     {
     public:
-        explicit Browser(CZ::AKNode *parent) noexcept : Canvas(parent) {}
-        std::string emptyText;
+        static constexpr float RowHeight { 24.f };
+        Browser(Session &session, CZ::AKNode *parent) noexcept;
+        std::string emptyText, query, category;
     protected:
         void draw(SkCanvas &c, const SkSize &size) override;
+        void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+        void pointerScrollEvent(const CZ::CZPointerScrollEvent &e) override;
+    private:
+        std::vector<std::string> categories() const;
+        std::vector<const Patch*> sounds() const;
+        Session &m_session;
+        float m_scroll { 0.f };
     };
 
     Session &m_session;
@@ -54,7 +63,7 @@ private:
     CZ::AKContainer m_searchBox { YGFlexDirectionRow, false, this };
     CZ::AKTextInput m_search { "Search Sounds", &m_searchBox };
     CZ::AKSolidColor m_line { Theme::Divider, this };
-    Browser m_browser { this };
+    Browser m_browser { m_session, this };
     EdgeGrip m_grip { EdgeGrip::Horizontal, this }; // Its right edge: the width
     float m_gripStart { 0.f };
 };

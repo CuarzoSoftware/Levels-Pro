@@ -4,7 +4,10 @@
 #include <UI/ControlBar.h>
 #include <UI/FileDialog.h>
 #include <UI/MixerView.h>
+#include <UI/MusicalTyping.h>
+#include <UI/NewTrackDialog.h>
 #include <UI/Panels.h>
+#include <UI/PianoRoll.h>
 #include <UI/WindowExport.h>
 #include <UI/PluginWindows.h>
 #include <UI/Session.h>
@@ -54,7 +57,7 @@ private:
  * [ control bar: mixer | transport | LCD | master volume              ]
  * [ Tracks area                                                       ]
  * [ ================== (drag to resize) ============================= ]
- * [ Mixer                                                             ]
+ * [ Mixer, or the Piano Roll (one of them at a time, as in Logic)      ]
  *
  * It also owns what isn't a view: the commands (each with its shortcut, used by the keyboard, the
  * global menu bar and the context menus), the file dialogs and the loading of files.
@@ -74,6 +77,8 @@ public:
     /// Adds audio files as regions, one after another, on the track @p trackId (0: a new track for
     /// each file) starting at @p frame.
     void importFiles(const std::vector<std::filesystem::path> &files, uint64_t trackId, int64_t frame);
+    /// Standard MIDI Files (those of @p files, all with @p all) as new instrument tracks at @p frame. The rest are left in @p files.
+    void importMidiFiles(std::vector<std::filesystem::path> &files, int64_t frame, bool all = false);
 
     /// Runs a command by its id ("save", "split"…). Returns false if there's no such command or it's disabled.
     bool command(const std::string &id);
@@ -98,14 +103,7 @@ private:
     void updateMenuBar();
     void showMenu(const std::vector<std::string> &ids, const CZ::CZInputEvent *event);
 
-    /// A menu of anything (empty title: a divider).
-    struct MenuItem
-    {
-        std::string title;
-        std::function<void()> run;
-        bool enabled { true }, checked { false };
-    };
-    /// At the pointer, or below session.menuBelow (then cleared).
+    /// A menu of anything (MenuItem, Session.h). At the pointer, or below session.menuBelow (then cleared).
     void showItems(const std::vector<MenuItem> &items, const CZ::CZInputEvent *event);
 
     /// The input or output menu of session.ioTarget's slot.
@@ -118,12 +116,20 @@ private:
     std::vector<MenuItem> busItems(int current, int exclude, std::function<void(int)> choose);
     void updateTitle();
     void setMixerShown(bool shown);
+    void setEditorShown(bool shown);
     void setPanels(bool library, bool inspector, bool quickHelp, bool toolbar);
     void updateToolbar();
     bool m_libraryShown { false }, m_inspectorShown { false }, m_quickHelpShown { false }, m_toolbarShown { false };
     void alert(const std::string &title, const std::string &message);
     void later(std::function<void()> fn) { m_later.emplace_back(std::move(fn)); }
     void addTrack();
+    void openNewTrackDialog();
+    void createTracks(const NewTrackChoice &choice);
+    void toggleMusicalTyping();
+
+    /// The menu of session.instrumentTarget's instrument slot: its window, the patches, the CLAP instruments.
+    void showInstrumentMenu(const CZ::CZInputEvent *event);
+    void openInstrumentWindow(uint64_t trackId);
     void nudgeZoom(double factor);
 
     /// Runs @p then right away, or after asking what to do with the unsaved changes (not if cancelled).
@@ -133,6 +139,7 @@ private:
     void save(std::function<void()> then = {});
     void saveAs(std::function<void()> then = {});
     void chooseImport();
+    void chooseMidiImport();
     void bounce();
     void close();
     void handleDrop(CZ::MDNDOffer &offer, const SkPoint &pos);
@@ -164,6 +171,7 @@ private:
     TracksArea m_tracks { session, &m_content };
     Splitter m_splitter { &m_content };
     MixerView m_mixer { session, &m_content };
+    PianoRoll m_pianoRoll { session, &m_content };
     CZ::AKContainer m_menuAnchor { YGFlexDirectionRow, false, this };
 
     std::map<std::string, Command> m_commands;
@@ -179,6 +187,9 @@ private:
     bool m_scanning { true };
     std::unique_ptr<PluginPicker> m_picker;
     std::map<uint64_t, std::unique_ptr<PluginWindow>> m_pluginWindows; ///< By slot
+    std::map<uint64_t, std::unique_ptr<PluginWindow>> m_instrumentWindows; ///< By track
+    std::unique_ptr<NewTrackDialog> m_newTrack;
+    std::unique_ptr<MusicalTyping> m_typing;
     std::string m_status; ///< What the worker is doing, shown in the title
     float m_splitStartHeight { 0.f };
     std::vector<std::function<void()>> m_later; ///< Run on the next tick (what can't run inside a dialog's button)

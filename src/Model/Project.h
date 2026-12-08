@@ -13,13 +13,24 @@
 namespace LV
 {
 
+struct MidiFileData;
+
 inline constexpr float DefaultTrackHeight { 64.f }, MinTrackHeight { 48.f }, MaxTrackHeight { 400.f };
 
-/// A piece of a Source placed on a track. Times in frames at the project's rate.
+/**
+ * @brief A region: a piece of a Source on an audio track, or notes on a software instrument track
+ *        (a MIDI region). Times in frames at the project's rate.
+ *
+ * A MIDI region plays its content (its notes, placed in ticks from the content's start) from
+ * @p offset on, like an audio region plays its source: trimming its start hides notes instead of
+ * moving them.
+ */
 struct Region
 {
     uint64_t id { 0 };
-    std::shared_ptr<const Source> source;
+    std::shared_ptr<const Source> source; ///< Null in MIDI regions
+    bool midi { false };
+    std::vector<Note> notes;              ///< MIDI regions: sorted by start
     std::string name;
     int64_t position { 0 }; ///< Where it starts on the timeline
     int64_t offset { 0 };   ///< Where it starts inside the source
@@ -42,6 +53,18 @@ struct PluginSlot
     std::shared_ptr<PluginInstance> instance; ///< Null if the plug-in is missing
 };
 
+/// What plays a software instrument track: a built-in instrument (with the patch it started
+/// from) or a CLAP one.
+struct InstrumentSlot
+{
+    Instrument::Type type { Instrument::Type::Synth };
+    std::string clapId, path;     ///< CLAP instruments
+    std::string name;             ///< What it's called ("Levels Synth", the plug-in's name)
+    std::string patch;            ///< Built-in ones: the patch chosen last ("Electric Piano")
+    std::vector<uint8_t> state;   ///< As read from a project file, until it's loaded (and kept if it can't be)
+    std::shared_ptr<Instrument> instance; ///< Null: no instrument (or a missing plug-in)
+};
+
 /// A send: a copy of a channel's audio to a bus, at its own level (like Logic's Sends).
 struct Send
 {
@@ -54,12 +77,13 @@ struct Send
 };
 
 /**
- * @brief A channel: an audio track (a lane of regions in the Tracks area) or an aux (a channel
- *        of the Mixer playing a bus, like Logic's).
+ * @brief A channel: an audio track (a lane of regions in the Tracks area), a software instrument
+ *        track (a lane of MIDI regions, played by its instrument) or an aux (a channel of the
+ *        Mixer playing a bus, like Logic's).
  */
 struct Track
 {
-    enum class Kind : uint8_t { Audio, Aux };
+    enum class Kind : uint8_t { Audio, Aux, Instrument };
 
     uint64_t id { 0 };
     Kind kind { Kind::Audio };
@@ -75,10 +99,15 @@ struct Track
     std::vector<Region> regions; ///< Sorted by position
     std::vector<PluginSlot> plugins; ///< Inserts, in the order the audio goes through them
     std::vector<Send> sends;
+    InstrumentSlot instrument; ///< Software instrument tracks
     std::shared_ptr<ChannelParams> params { std::make_shared<ChannelParams>() };
 
     Region *region(uint64_t regionId) noexcept;
     bool aux() const noexcept { return kind == Kind::Aux; }
+    bool instrumentTrack() const noexcept { return kind == Kind::Instrument; }
+
+    /// Whether a region can go on it: audio ones on audio tracks, MIDI ones on instrument tracks.
+    bool takes(const Region &r) const noexcept { return kind == Kind::Instrument ? r.midi : kind == Kind::Audio && !r.midi; }
 };
 
 /// What undo and redo restore, and what a project file holds.
@@ -116,7 +145,8 @@ public:
         Layout    = 1 << 7, ///< Track heights
         Plugins   = 1 << 8, ///< Inserts added, removed or bypassed
         Routing   = 1 << 9, ///< Formats, inputs and outputs
-        Everything = 0x3FF
+        Notes     = 1 << 10, ///< Notes of MIDI regions added, removed, moved or changed (or selected)
+        Everything = 0x7FF
     };
 
     Project() noexcept;
@@ -133,7 +163,7 @@ public:
     Track *track(uint64_t id) noexcept;
     const Track *track(uint64_t id) const noexcept { return const_cast<Project*>(this)->track(id); }
 
-    /// The selected channel if it's an audio track (an aux can be selected too, in the Mixer).
+    /// The selected channel if it's an audio or instrument track (an aux can be selected too, in the Mixer).
     Track *selectedAudioTrack() noexcept;
     int trackIndex(uint64_t id) const noexcept;
     Track *selectedTrack() noexcept { return track(m_selectedTrack); }
@@ -144,6 +174,11 @@ public:
     double tempo() const noexcept { return m_state.tempo; }
     void setTempo(double bpm) noexcept;
     void setSignature(int num, int den) noexcept;
+
+    /// MIDI time: frames in a tick at the tempo, and the conversions.
+    double framesPerTick() const noexcept { return m_state.sampleRate * 60.0 / (m_state.tempo * double(Ppq)); }
+    int64_t ticksToFrames(int64_t ticks) const noexcept { return int64_t(std::llround(double(ticks) * framesPerTick())); }
+    int64_t framesToTicks(int64_t frames) const noexcept { return int64_t(std::llround(double(frames) / framesPerTick())); }
 
     /// Frames in a beat (the signature's denominator) and in a bar.
     double framesPerBeat() const noexcept { return m_state.sampleRate * 60.0 / m_state.tempo * 4.0 / m_state.sigDen; }
@@ -165,7 +200,8 @@ public:
 
     /* ----------------------------------------- Tracks ------------------------------------------ */
 
-    Track &addTrack(const std::string &name = {});
+    /// An audio track, or a software instrument track playing the built-in @p patch (default: Electric Piano).
+    Track &addTrack(const std::string &name = {}, Track::Kind kind = Track::Kind::Audio, const std::string &patch = {});
     void removeTrack(uint64_t id);
     void renameTrack(uint64_t id, const std::string &name);
     void moveTrack(uint64_t id, int toIndex);
@@ -240,7 +276,38 @@ public:
     /// The plug-ins of the last file opened that couldn't be loaded ("name: why"). Cleared by reading it.
     std::vector<std::string> takePluginErrors() noexcept { return std::move(m_pluginErrors); }
 
+    /* --------------------------------------- Instruments --------------------------------------- */
+
+    /// Plays a software instrument track with a built-in instrument set to @p patch. The track takes
+    /// the patch's name if it still had its instrument's (like Logic, choosing from the Library).
+    void setPatch(uint64_t trackId, const Patch &patch);
+
+    /// Plays a software instrument track with a CLAP instrument. False (and @p error) if it can't be loaded.
+    bool setClapInstrument(uint64_t trackId, const PluginInfo &info, std::string &error);
+
+    /// Leaves the track without an instrument (silent).
+    void removeInstrument(uint64_t trackId);
+
+    /// The selected track if it's a software instrument track.
+    Track *selectedInstrumentTrack() noexcept;
+
     /* ----------------------------------------- Regions ----------------------------------------- */
+
+    /// An empty MIDI region (or with @p notes) on a software instrument track. Its id, 0 if it isn't one.
+    uint64_t addMidiRegion(uint64_t trackId, int64_t position, int64_t length, std::vector<Note> notes = {}, const std::string &name = {});
+
+    /**
+     * @brief A Standard MIDI File's tracks as new instrument tracks, each with a region at @p frame
+     *        that lasts to the end of the bar of its last note, playing the closest built-in sound.
+     *        An empty project takes the file's tempo and time signature (like Logic). One undo step.
+     * @return The tracks made.
+     */
+    int importMidi(const MidiFileData &data, int64_t frame);
+
+    /// The notes of MIDI regions were edited in place (the Piano Roll calls pushUndo() first): they're
+    /// played as they are now, and sorted again by time unless @p sort is false (while a drag goes
+    /// on: it knows the notes by their index). @p selectionOnly: only which notes are selected changed.
+    void commitNotes(bool selectionOnly = false, bool sort = true);
 
     /// Adds the whole @p source at @p position. What it covers on the track is cut away.
     uint64_t addRegion(uint64_t trackId, std::shared_ptr<const Source> source, int64_t position);
@@ -338,9 +405,11 @@ private:
     std::filesystem::path m_path;
     bool m_dirty { false };
     std::vector<ProjectState> m_undo, m_redo;
+    int m_undoHeld { 0 }; ///< importMidi(): one step for many changes
     std::vector<Region> m_clipboard;
     std::vector<std::string> m_pluginErrors;
     void loadPlugins(std::vector<PluginSlot> &slots);
+    void loadInstrument(Track &track);
 };
 
 }

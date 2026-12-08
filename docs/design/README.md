@@ -13,6 +13,7 @@ here.
 | [tracks-area.md](tracks-area.md) | Track headers, ruler, grid, regions, playhead, cycle |
 | [mixer.md](mixer.md) | Channel strips: pan, fader, meter, mute and solo |
 | [plugins.md](plugins.md) | CLAP effects: insert slots, the picker, the parameter window |
+| [midi.md](midi.md) | Instrument tracks, the New Track dialog, the Piano Roll, Musical Typing, MIDI files |
 | [interaction.md](interaction.md) | Pointer gestures, key commands, menus |
 | [../architecture.md](../architecture.md) | Code layout, the audio engine, the project file |
 
@@ -44,7 +45,8 @@ Logic puts everything in one window: the control bar on top, the Tracks area as 
 the Mixer as a pane that opens below it (key X). Levels Pro keeps that structure, and has the
 panels the control bar's view buttons open: the Toolbar under the control bar and the Library and
 the Inspector (with Quick Help on top) on the left of the Tracks area and the Mixer
-([panels.md](panels.md)). Editors and browsers are left out for now.
+([panels.md](panels.md)). Of the editors there's the Piano Roll (key E), which shares the Mixer's
+pane: X and E swap between them ([midi.md](midi.md)).
 
 ## Principles
 
@@ -61,8 +63,10 @@ the Inspector (with Quick Help on top) on the left of the Tracks area and the Mi
 
 Projects (new, open, save), audio tracks with volume, pan, mute and solo, regions that can be
 imported, moved, trimmed, split, copied, repeated and looped, the cycle range, the Tracks area and
-the Mixer, CLAP effects as inserts, and bouncing to a WAVE file. Recording, MIDI, sends, automation, fades and the
-other Logic editors are not there yet.
+the Mixer, sends and auxes, CLAP effects as inserts, software instrument tracks (built-in sounds or
+CLAP instruments) with MIDI regions, the Piano Roll, Musical Typing, MIDI file import, and
+bouncing to a WAVE file. Recording, automation, fades and the other Logic editors are not there
+yet.
 
 ## References
 

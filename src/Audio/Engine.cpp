@@ -215,11 +215,21 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
     Targets(p, track.stereo, silenced, target);
     const float faderTarget { silenced ? 0.f : p.gain.load(std::memory_order_relaxed) };
 
-    // Nothing to hear and nothing fading out (sends: a pre fader one may be heard with the fader down)
-    if (target[0] == 0.f && target[1] == 0.f && p.rtGain[0] == 0.f && p.rtGain[1] == 0.f && track.plugins.empty() && track.sends.empty())
+    // Nothing to hear and nothing fading out (sends: a pre fader one may be heard with the fader
+    // down). Instruments always play: their notes must start and stop when they should
+    if (target[0] == 0.f && target[1] == 0.f && p.rtGain[0] == 0.f && p.rtGain[1] == 0.f && track.plugins.empty() &&
+        track.sends.empty() && !track.instrument)
         return;
 
     bool any { false };
+
+    if (track.instrument)
+    {
+        // A software instrument track: its instrument plays the notes of the block
+        const int count { regions ? collectNotes(track, pos, frames) : 0 };
+        track.instrument->render(m_events, count, m_track[0], m_track[1], frames);
+        any = true;
+    }
 
     if (track.inputBus >= 0)
     {
@@ -429,6 +439,90 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
         }
 }
 
+int Mixer::collectNotes(const MixTrack &track, int64_t pos, int frames) noexcept
+{
+    const int64_t end { pos + frames };
+    Instrument &instrument { *track.instrument };
+    int n { 0 };
+
+    const auto add = [&](int64_t at, uint8_t key, uint8_t velocity) {
+        if (n >= MaxEvents)
+            return;
+
+        // In order: by offset, note offs first (a note played again right as it ends)
+        NoteEvent e { int(at - pos), key, velocity };
+        int i { n++ };
+
+        while (i > 0 && (m_events[i - 1].offset > e.offset || (m_events[i - 1].offset == e.offset && m_events[i - 1].velocity > 0 && velocity == 0)))
+        {
+            m_events[i] = m_events[i - 1];
+            i--;
+        }
+
+        m_events[i] = e;
+        instrument.regionKeys.set(key, velocity > 0);
+    };
+
+    for (const MixMidiRegion &r : track.midi)
+    {
+        if (r.position >= end)
+            break;
+
+        if (r.end <= pos || r.length <= 0)
+            continue;
+
+        // Each repetition (one, if it isn't looped) overlapping the block
+        for (int64_t k { std::max<int64_t>(0, (pos - r.position) / r.length) }; ; k++)
+        {
+            const int64_t windowStart { r.position + k * r.length };
+
+            if (windowStart >= end || windowStart >= r.end)
+                break;
+
+            const int64_t windowEnd { std::min(windowStart + r.length, r.end) };
+            const int64_t origin { windowStart - r.offset }; // Where the content's start falls
+
+            // The first note that may still be sounding in the block
+            const int64_t from { pos - origin - r.longest };
+            auto it { std::lower_bound(r.notes.begin(), r.notes.end(), from, [](const MixNote &note, int64_t t){ return note.start < t; }) };
+
+            for (; it != r.notes.end(); ++it)
+            {
+                const int64_t on { origin + it->start };
+
+                if (on >= end || on >= windowEnd)
+                    break;
+
+                // Only what's inside the region plays
+                if (it->start < r.offset)
+                    continue;
+
+                const int64_t off { std::min(origin + it->end, windowEnd) };
+
+                if (off <= on)
+                    continue;
+
+                if (on >= pos)
+                    add(on, it->pitch, it->velocity);
+
+                // An end on the block's end (a region's last frame, say) goes on its last sample:
+                // the next block may not reach this region anymore
+                if (off >= pos && off <= end)
+                    add(std::min(off, end - 1), it->pitch, 0);
+            }
+        }
+    }
+
+    return n;
+}
+
+void Mixer::ReleaseNotes(const MixSnapshot &snap) noexcept
+{
+    for (const MixTrack &t : snap.tracks)
+        if (t.instrument)
+            t.instrument->releaseRegionNotes();
+}
+
 void Mixer::idle(const MixSnapshot &snap, int) noexcept
 {
     const bool anySolo { AnySolo(snap) };
@@ -557,6 +651,9 @@ void Engine::process(float *out, int frames) noexcept
         }
 
         m_current = next;
+
+        // The notes may have changed: those the regions were holding stop
+        Mixer::ReleaseNotes(*m_current);
     }
 
     const bool playing { m_playing.load(std::memory_order_relaxed) };
@@ -566,6 +663,9 @@ void Engine::process(float *out, int frames) noexcept
     {
         pos = seek;
         m_fadeIn = true;
+
+        if (m_current)
+            Mixer::ReleaseNotes(*m_current);
     }
 
     if (!m_current || (!playing && !m_wasPlaying))
@@ -610,7 +710,10 @@ void Engine::process(float *out, int frames) noexcept
         if (cycle && playing && cEnd > cStart)
         {
             if (pos >= cEnd)
+            {
                 pos = cStart;
+                Mixer::ReleaseNotes(*m_current); // Before the cycle's start plays again
+            }
 
             if (pos + n > cEnd)
                 n = int(cEnd - pos);
@@ -633,6 +736,8 @@ void Engine::process(float *out, int frames) noexcept
 
         if (!playing)
         {
+            Mixer::ReleaseNotes(*m_current); // Stopped: the notes being played stop (their release rings)
+
             // The rest of the buffer after the fade out
             std::memset(out + size_t(done) * size_t(m_channels), 0, sizeof(float) * size_t(m_channels) * size_t(frames - done));
             pos -= n; // The playhead stays where it was stopped

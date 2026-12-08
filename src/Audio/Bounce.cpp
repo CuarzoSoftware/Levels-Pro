@@ -57,12 +57,24 @@ bool Bounce(MixSnapshot &snapshot, int64_t start, int64_t end, const std::filesy
     std::vector<float> l(static_cast<size_t>(frames)), r(static_cast<size_t>(frames));
     auto mixer { std::make_unique<Mixer>() };
 
+    // The instruments start silent (what they played before is cut, not let ring into the file),
+    // and are left that way for the engine
+    const auto silence = [&snapshot]{
+        for (const MixTrack &t : snapshot.tracks)
+            if (t.instrument)
+                t.instrument->panic();
+    };
+
+    silence();
+
     for (int64_t done = 0; done < frames; )
     {
         const int n { int(std::min<int64_t>(Mixer::MaxBlock, frames - done)) };
         mixer->process(snapshot, start + done, n, l.data() + done, r.data() + done);
         done += n;
     }
+
+    silence();
 
     const float *channels[2] { l.data(), r.data() };
     return WriteWav(path, channels, 2, frames, snapshot.sampleRate, format, error);

@@ -36,9 +36,12 @@ double-clicking one returns the panel to its usual size. Sizes aren't saved yet.
 ## Library (Y)
 
 Logic's Library lists the sounds (patches) for the selected track: instruments for a software
-instrument track, samples and channel strip settings for an audio track. Levels Pro has no
-patches yet, so it shows the frame only: the "Library / All Sounds" header, the selected track's
-icon and name, a search field and an empty two-column browser that says there's nothing for it.
+instrument track, samples and channel strip settings for an audio track. Levels Pro's lists the
+built-in sounds for a software instrument track: the "Library / All Sounds" header, the track's
+icon and name, a search field and a two-column browser, categories on the left and their sounds on
+the right. The track's sound is highlighted in blue; clicking another one loads it (and renames
+the track after it, if it was named after its sound). Typing in the search field lists the sounds
+of every category that match. For an audio track the browser says there's nothing for it.
 
 ## Inspector (I)
 

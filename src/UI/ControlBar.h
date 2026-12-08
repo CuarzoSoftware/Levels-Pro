@@ -64,6 +64,9 @@ public:
     /// Lights the Mixer's button while the Mixer is shown.
     void setMixerShown(bool shown) noexcept { m_mixer.setOn(shown); }
 
+    /// Lights the Editors' button while an editor (the Piano Roll) is shown.
+    void setEditorShown(bool shown) noexcept { m_editors.setOn(shown); }
+
     /// Lights the buttons of the panels shown.
     void setPanelsShown(bool library, bool inspector, bool quickHelp, bool toolbar) noexcept;
 
@@ -79,6 +82,7 @@ private:
     Button m_toolbar { Button::Icon::Toolbar, &m_panelsPlate };
     CZ::AKRoundSolidColor m_viewPlate;
     Button m_mixer { Button::Icon::Mixer, &m_viewPlate };
+    Button m_editors { Button::Icon::Editors, &m_viewPlate };
 
     CZ::AKContainer m_center { YGFlexDirectionRow, false, this };
     CZ::AKRoundSolidColor m_transportPlate;

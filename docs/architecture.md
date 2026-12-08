@@ -5,6 +5,10 @@ src/
   Core/Json           minimal JSON reader and writer (project files)
   Audio/AudioFile     WAVE and AIFF readers, WAVE writer, resampler, ffmpeg fallback
   Audio/Source        an audio file in memory, immutable, with its waveform overview
+  Audio/Midi          notes in ticks (960 a quarter), note names (C3 is 60)
+  Audio/MidiFile      Standard MIDI File reader, General MIDI programs to built-in sounds
+  Audio/Instrument    instruments: the interface, the built-in patches, CLAP instruments
+  Audio/Synth, Drums  the built-in instruments
   Audio/Engine        Mixer (the DSP) and Engine (PipeWire output, transport)
   Audio/Bounce        offline render with the same Mixer
   Model/Project       the document: tracks, regions, plug-in slots, tempo, undo, file
@@ -90,6 +94,22 @@ WAVE (PCM 8 to 32 bit, float, extensible) and AIFF/AIFC are read natively. Anyth
 MP3, Ogg, M4A…) is decoded by running `ffmpeg`, if it's installed. Output goes to PipeWire as
 32 bit float stereo at the project's rate (48 kHz).
 
+## MIDI
+
+Notes live in their region, in ticks from the region's content start (`position − offset`, so
+they follow the tempo). The mixer's snapshot has them in frames. Each audio block the `Mixer`
+turns the notes of an instrument track's regions that fall in the block into note events at their
+frame offsets (`collectNotes()`; looped regions repeat them), and the track's `Instrument` renders
+them before the inserts. Stopping, locating, the cycle jumping back and edited notes release the
+notes the regions were holding (`ReleaseNotes()`); a bounce silences the instruments before and
+after it (`panic()`). Notes played live (the Piano Roll's keys and drags, Musical Typing) go
+through `Session::playNote()`, which remembers which instrument each key went to, so its note-off
+finds it even if the track or its instrument changed meanwhile.
+
+The Piano Roll edits notes in place: it calls `pushUndo()` first and `Project::commitNotes()`
+after, which sorts them by start. While a drag lasts it commits without sorting, since it keeps
+track of the notes it moves by their index.
+
 ## Project file (`.levels`)
 
 JSON, written atomically (temporary file, then rename). Times are in frames at the project's rate.
@@ -112,6 +132,12 @@ JSON, written atomically (temporary file, then rename). Times are in frames at t
       "plugins": [ { "clap": "michaelwillis.dragonfly.room", "path": "/home/me/.clap/DragonflyRoomReverb.clap",
                      "name": "Dragonfly Room Reverb", "bypass": false, "state": "<base64>" } ],
       "regions": [ { "name": "drums", "source": 1, "position": 0, "offset": 0, "length": 384000, "gainDb": 0, "loop": true, "loopSpan": 768000 } ]
+    },
+    {
+      "name": "Electric Piano", "kind": "instrument", "…": "the rest as above",
+      "instrument": { "type": "synth", "name": "Levels Synth", "patch": "Electric Piano" },
+      "regions": [ { "name": "Electric Piano", "midi": true, "position": 0, "offset": 0, "length": 192000,
+                     "notes": [ [0, 960, 60, 100], [960, 480, 64, 90] ] } ]
     }
   ],
   "auxes": [
@@ -120,6 +146,9 @@ JSON, written atomically (temporary file, then rename). Times are in frames at t
   ]
 }
 ```
+
+An instrument's `type` is `synth`, `drums` or `clap` (then with `clap` and `path`, like an insert,
+and its state). Notes are `[start, length, pitch, velocity]`, start and length in ticks.
 
 Routes are `none`, `master` (Stereo Out), `device` (the interface's channel, from 0: the first of a
 pair) or `bus` (from 0). Bus indexes and device channels are shown from 1.
@@ -136,4 +165,6 @@ folder. A source that can't be found is reported when opening and its regions ar
 ## Undo
 
 `Project` keeps whole copies of its state (cheap: regions only point to their sources). Every edit
-of tracks and regions is a step. Mixer values and the selection are not.
+of tracks and regions is a step, and so is every edit of notes. Mixer values and the selection are
+not. Changes made together (importing a MIDI file: tracks, regions, the tempo) are one step:
+`pushUndo()` does nothing while `m_undoHeld` is set.

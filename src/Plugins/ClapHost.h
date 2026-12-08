@@ -24,8 +24,11 @@ struct PluginInfo
     std::string path;    ///< The .clap file it's in
     std::vector<std::string> features;
 
-    /// An audio effect (not an instrument or a note effect): what can be inserted on a channel for now.
+    /// An audio effect (not an instrument or a note effect): what can be inserted on a channel.
     bool effect() const noexcept;
+
+    /// An instrument: what plays a software instrument track.
+    bool instrument() const noexcept;
 };
 
 /// A parameter of a plug-in.
@@ -36,6 +39,25 @@ struct PluginParam
     double min { 0.0 }, max { 1.0 }, def { 0.0 };
     bool stepped { false }, readOnly { false }, hidden { false }, bypass { false };
     void *cookie { nullptr };
+};
+
+struct NoteEvent;
+
+/**
+ * @brief Something with parameters the plug-in windows can show: a CLAP plug-in, or one of Levels
+ *        Pro's own instruments. Main thread.
+ */
+class ParamSource
+{
+public:
+    virtual ~ParamSource() = default;
+    virtual const std::vector<PluginParam> &params() const noexcept = 0;
+
+    /// Changes every time the list of parameters does: views rebuild.
+    virtual uint32_t paramsGeneration() const noexcept { return 1; }
+    virtual double paramValue(size_t index) const noexcept = 0;
+    virtual std::string paramText(size_t index, double value) const = 0;
+    virtual void setParam(size_t index, double value) noexcept = 0;
 };
 
 /// The plug-ins in a .clap file. Loads it in this process: a broken one can take the process down
@@ -67,7 +89,7 @@ int ScanClapMain(const char *file);
  * Only one thread may call process() at a time: the Engine and a bounce never render the same
  * instance at once (see MainWindow::bounce()).
  */
-class PluginInstance
+class PluginInstance final : public ParamSource
 {
 public:
     static constexpr int MaxBlock { 4096 };
@@ -84,14 +106,17 @@ public:
 
     /* --------------------------------------- Main thread --------------------------------------- */
 
-    const std::vector<PluginParam> &params() const noexcept { return m_params; }
+    const std::vector<PluginParam> &params() const noexcept override { return m_params; }
 
     /// Changes every time the list of parameters does (the plug-in asked for it): views rebuild.
-    uint32_t paramsGeneration() const noexcept { return m_paramsGeneration; }
+    uint32_t paramsGeneration() const noexcept override { return m_paramsGeneration; }
 
-    double paramValue(size_t index) const noexcept;
-    std::string paramText(size_t index, double value) const;
-    void setParam(size_t index, double value) noexcept;
+    double paramValue(size_t index) const noexcept override;
+    std::string paramText(size_t index, double value) const override;
+    void setParam(size_t index, double value) noexcept override;
+
+    /// Whether it has a note input (an instrument).
+    bool takesNotes() const noexcept { return m_noteInput; }
 
     std::vector<uint8_t> saveState() const;
     bool loadState(const std::vector<uint8_t> &state);
@@ -105,7 +130,8 @@ public:
     /* ------------------------------------- Rendering thread ------------------------------------ */
 
     /// Processes @p frames (at most MaxBlock) in place. Does nothing if it's bypassed or failed.
-    void process(float *left, float *right, int frames) noexcept;
+    /// An instrument gets @p notes (sorted by offset) and replaces what's there with what it plays.
+    void process(float *left, float *right, int frames, const NoteEvent *notes = nullptr, int noteCount = 0) noexcept;
 
     /* Used by the host callbacks */
     std::atomic<bool> callbackRequested { false }, rescanRequested { false };
@@ -132,6 +158,7 @@ private:
     uint32_t m_paramsGeneration { 1 };
     std::vector<Port> m_inputs, m_outputs;
     bool m_active { false };
+    bool m_noteInput { false };
     bool m_processing { false }, m_failed { false }; // Rendering thread
 
     // Parameter changes on their way to process(): written by the main thread, read by the rendering one

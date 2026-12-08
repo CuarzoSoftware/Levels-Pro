@@ -1,3 +1,4 @@
+#include <Model/Project.h>
 #include <UI/Widgets/Controls.h>
 #include <CZ/AK/AKApp.h>
 #include <Audio/Engine.h>
@@ -152,6 +153,17 @@ static void DrawIcon(SkCanvas &c, Button::Icon icon, float cx, float cy, SkColor
             c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(x - 2.5f, cy + Caps[i] - 2.f, 5.f, 4.f), 1.f, 1.f), fill);
         }
 
+        break;
+    }
+    case Button::Icon::Editors:
+    {
+        // Scissors, as Logic's Editors button: two blades crossing, two rings below
+        c.drawLine(cx - 4.5f, cy - 7.f, cx + 2.2f, cy + 2.f, stroke);
+        c.drawLine(cx + 4.5f, cy - 7.f, cx - 2.2f, cy + 2.f, stroke);
+        SkPaint ring { stroke };
+        ring.setStyle(SkPaint::kStroke_Style);
+        c.drawCircle(cx - 3.6f, cy + 4.6f, 2.4f, ring);
+        c.drawCircle(cx + 3.6f, cy + 4.6f, 2.4f, ring);
         break;
     }
     case Button::Icon::Plus:
@@ -702,16 +714,76 @@ void TrackIcon::setColor(SkColor color) noexcept
     redraw();
 }
 
+void TrackIcon::setKind(Kind kind) noexcept
+{
+    if (m_kind == kind)
+        return;
+
+    m_kind = kind;
+    redraw();
+}
+
+TrackIcon::Kind TrackIcon::KindOf(const Track &t) noexcept
+{
+    if (!t.instrumentTrack())
+        return Kind::Audio;
+
+    return t.instrument.type == Instrument::Type::Drums ? Kind::Drums : Kind::Keyboard;
+}
+
 void TrackIcon::draw(SkCanvas &c, const SkSize &s)
 {
-    // A dark tile with a waveform in the track's color (an audio track's icon)
-    FillRRect(c, SkRect::MakeWH(s.width(), s.height()), 5.f, 0xFF2B3440);
+    // A dark tile with a picture in the track's color
+    FillRRect(c, SkRect::MakeWH(s.width(), s.height()), std::min(5.f, s.height() * 0.2f), 0xFF2B3440);
+    const SkColor light { Mix(0xFFFFFFFF, m_color, 0.25f) };
+    SkPaint p;
+    p.setAntiAlias(true);
+    p.setColor(light);
+
+    if (m_kind == Kind::Keyboard)
+    {
+        // Two octaves' worth of keys: white ones in the light color, black ones dark over them
+        const SkRect keys { SkRect::MakeLTRB(s.width() * 0.14f, s.height() * 0.24f, s.width() * 0.86f, s.height() * 0.76f) };
+        constexpr int White { 9 };
+        const float w { keys.width() / float(White) };
+
+        for (int i = 0; i < White; i++)
+            c.drawRect(SkRect::MakeXYWH(keys.left() + float(i) * w + 0.5f, keys.top(), w - 1.f, keys.height()), p);
+
+        static constexpr bool BlackAfter[] { true, true, false, true, true, true, false, true };
+        SkPaint dark;
+        dark.setAntiAlias(true);
+        dark.setColor(0xFF2B3440);
+
+        for (int i = 0; i < White - 1; i++)
+            if (BlackAfter[i % 7])
+                c.drawRect(SkRect::MakeXYWH(keys.left() + float(i + 1) * w - w * 0.32f, keys.top(), w * 0.64f, keys.height() * 0.58f), dark);
+
+        return;
+    }
+
+    if (m_kind == Kind::Drums)
+    {
+        // A snare drum seen from the side: the top head, the shell, two sticks
+        const float cx { s.width() * 0.5f }, rw { std::min(s.width() * 0.3f, s.height() * 0.62f) }, rh { rw * 0.32f };
+        const float top { s.height() * 0.42f }, bottom { s.height() * 0.78f };
+        c.drawRect(SkRect::MakeLTRB(cx - rw, top, cx + rw, bottom), p);
+        c.drawOval(SkRect::MakeLTRB(cx - rw, bottom - rh, cx + rw, bottom + rh), p);
+        SkPaint head { p };
+        head.setColor(Mix(0xFFFFFFFF, m_color, 0.6f));
+        c.drawOval(SkRect::MakeLTRB(cx - rw, top - rh, cx + rw, top + rh), head);
+        SkPaint stick { p };
+        stick.setStyle(SkPaint::kStroke_Style);
+        stick.setStrokeWidth(std::max(1.2f, s.height() * 0.05f));
+        stick.setStrokeCap(SkPaint::kRound_Cap);
+        c.drawLine(cx - rw * 0.9f, s.height() * 0.12f, cx - rw * 0.1f, top - rh * 0.2f, stick);
+        c.drawLine(cx + rw * 0.9f, s.height() * 0.12f, cx + rw * 0.1f, top - rh * 0.2f, stick);
+        return;
+    }
+
     static constexpr float Bars[] { 0.18f, 0.34f, 0.26f, 0.62f, 0.44f, 0.86f, 0.52f, 0.70f, 0.30f, 0.40f, 0.20f, 0.12f };
     constexpr int Count { int(std::size(Bars)) };
     const float pitch { (s.width() - 10.f) / float(Count) };
-    SkPaint p;
-    p.setAntiAlias(true);
-    p.setColor(Mix(0xFFFFFFFF, m_color, 0.25f));
     p.setStrokeWidth(std::max(1.2f, pitch * 0.5f));
     p.setStrokeCap(SkPaint::kRound_Cap);
 

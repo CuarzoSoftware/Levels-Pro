@@ -92,13 +92,16 @@ private:
     PickerList m_list { &body };
 };
 
-/// The parameters of a plug-in as rows of sliders: name, slider, value. Like the picker's list, one
-/// node draws and scrolls them all.
+/// The parameters of a plug-in or an instrument as rows of sliders: name, slider, value. Like the
+/// picker's list, one node draws and scrolls them all.
 class ParamList final : public Canvas
 {
 public:
     static constexpr float RowHeight { 26.f }, HeaderHeight { 28.f };
-    ParamList(std::shared_ptr<PluginInstance> plugin, CZ::AKNode *parent) noexcept;
+    ParamList(std::shared_ptr<ParamSource> plugin, CZ::AKNode *parent) noexcept;
+
+    /// Shows another one's parameters.
+    void setSource(std::shared_ptr<ParamSource> source) noexcept { m_plugin = std::move(source); rebuild(); }
 
     /// Lists the plug-in's parameters again.
     void rebuild() noexcept;
@@ -130,15 +133,15 @@ private:
     SkRect sliderRect(const Row &row, float width) const noexcept;
     void setFromPointer(Row &row) noexcept;
 
-    std::shared_ptr<PluginInstance> m_plugin;
+    std::shared_ptr<ParamSource> m_plugin;
     std::vector<Row> m_rows;
     float m_contentHeight { 0.f }, m_scroll { 0.f };
     int m_dragging { -1 };
 };
 
 /**
- * @brief A plug-in's window: its parameters, drawn by Levels Pro (plug-in interfaces of their own
- *        need X11, which Cuarzo doesn't have).
+ * @brief A plug-in's window, or a software instrument's (slotId 0): its parameters, drawn by Levels
+ *        Pro (plug-in interfaces of their own need X11, which Cuarzo doesn't have).
  *
  * [ (o)(o)(o)        Dragonfly Room Reverb - Audio 1         ]
  * [ [Bypass]                                    48 parameters ]
@@ -148,6 +151,7 @@ private:
 class PluginWindow final : public ToolWindow
 {
 public:
+    /// @param slotId The insert's slot, or 0 for the track's instrument.
     PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) noexcept;
     uint64_t trackId() const noexcept { return m_trackId; }
     uint64_t slotId() const noexcept { return m_slotId; }
@@ -158,7 +162,7 @@ public:
 private:
     Session &m_session;
     uint64_t m_trackId, m_slotId;
-    std::shared_ptr<PluginInstance> m_plugin;
+    std::shared_ptr<ParamSource> m_plugin;
     uint32_t m_generation { 0 };
     int m_ticks { 0 };
     CZ::AKSolidColor m_bar { Theme::PaneBar, &body };

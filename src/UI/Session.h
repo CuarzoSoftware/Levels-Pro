@@ -7,9 +7,12 @@
 #include <CZ/Core/CZSignal.h>
 #include <CZ/Core/CZTimer.h>
 #include <CZ/skia/core/SkRect.h>
+#include <array>
+#include <bitset>
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace CZ { class CZInputEvent; }
 
@@ -25,6 +28,14 @@ struct Level
     float maxDb { -120.f }; ///< The highest peak since it was last cleared (the peak box of a strip)
 
     void feed(ChannelParams &params, float dt) noexcept;
+};
+
+/// An item of a menu a view asks for (empty title: a divider).
+struct MenuItem
+{
+    std::string title;
+    std::function<void()> run;
+    bool enabled { true }, checked { false };
 };
 
 /**
@@ -102,6 +113,9 @@ public:
     /// The slot an "io-menu" request is about: a channel's input or output.
     struct { uint64_t trackId { 0 }; bool input { false }; } ioTarget;
 
+    /// The track an "instrument-menu" or "instrument-open" request is about.
+    struct { uint64_t trackId { 0 }; } instrumentTarget;
+
     /// The send a "send-menu" request is about (sendId 0: a new one, from the empty slot).
     struct { uint64_t trackId { 0 }, sendId { 0 }; } sendTarget;
 
@@ -126,10 +140,37 @@ public:
 
     void ask(const std::string &command, const CZ::CZInputEvent *event = nullptr) { if (request) request(command, event); }
 
+    /// Shows a menu of anything (the window does it: at the pointer, or below menuBelow).
+    std::function<void(const std::vector<MenuItem> &items, const CZ::CZInputEvent *event)> showMenu;
+
+    /// Where a "workspace-menu" was asked for: the track (0: none) and the frame under the pointer.
+    struct { uint64_t trackId { 0 }; int64_t frame { 0 }; } workspaceTarget;
+
+    /* --------------------------------------- Live notes ---------------------------------------- */
+
+    /// Plays (velocity > 0) or stops a key on the selected software instrument track: the Piano
+    /// Roll's keyboard, Musical Typing. A note off goes to the instrument its note on went to.
+    void playNote(int key, int velocity) noexcept;
+
+    /// Stops every key played live.
+    void stopNotes() noexcept;
+
+    /// Keys played live, now: Musical Typing and the Piano Roll's keyboard light them.
+    const std::bitset<128> &liveKeys() const noexcept { return m_liveKeys; }
+    CZ::CZSignal<> onLiveKeysChanged;
+
+    /* ------------------------------------------ Editors ---------------------------------------- */
+
+    /// Where the keyboard's editing commands go (Delete, Select All, Q…): the last area clicked.
+    enum class Focus { Tracks, PianoRoll };
+    Focus focus { Focus::Tracks };
+
 private:
     void tick() noexcept;
     void publish() noexcept;
     struct { uint64_t trackId { 0 }, sendId { 0 }; } m_shownSend;
+    std::array<std::weak_ptr<Instrument>, 128> m_liveTargets;
+    std::bitset<128> m_liveKeys;
     CZ::CZTimer m_timer;
     std::unordered_map<ChannelParams*, Level> m_levels;
     uint64_t m_lastTickUs { 0 };

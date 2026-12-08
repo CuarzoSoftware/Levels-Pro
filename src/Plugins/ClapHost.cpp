@@ -1,3 +1,4 @@
+#include <Audio/Midi.h>
 #include <Plugins/ClapHost.h>
 #include <Core/Json.h>
 #include <clap/clap.h>
@@ -139,6 +140,11 @@ const void *GetExtension(const clap_host_t *, const char *id)
 }
 
 /* -------------------------------------------- Scanning ----------------------------------------- */
+
+bool PluginInfo::instrument() const noexcept
+{
+    return std::find(features.begin(), features.end(), std::string(CLAP_PLUGIN_FEATURE_INSTRUMENT)) != features.end();
+}
 
 bool PluginInfo::effect() const noexcept
 {
@@ -515,6 +521,10 @@ std::shared_ptr<PluginInstance> PluginInstance::Create(const std::string &path, 
         }
     }
 
+    // Instruments take notes
+    if (const auto *notes { static_cast<const clap_plugin_note_ports_t*>(plugin->get_extension(plugin, CLAP_EXT_NOTE_PORTS)) })
+        self->m_noteInput = notes->count(plugin, true) > 0;
+
     if (self->m_outputs.empty() || self->m_outputs.front().channels == 0)
     {
         error = "The plug-in has no audio output";
@@ -674,7 +684,7 @@ void PluginInstance::idle()
     }
 }
 
-void PluginInstance::process(float *left, float *right, int frames) noexcept
+void PluginInstance::process(float *left, float *right, int frames, const NoteEvent *notes, int noteCount) noexcept
 {
     if (!m_active || m_failed || frames <= 0 || frames > MaxBlock || bypass.load(std::memory_order_relaxed))
         return;
@@ -705,17 +715,18 @@ void PluginInstance::process(float *left, float *right, int frames) noexcept
         }
     }
 
-    // The parameter changes waiting, as events at the start of the block
-    constexpr uint32_t MaxEvents { 64 };
-    struct Events { clap_event_param_value_t list[MaxEvents]; uint32_t count; } events;
+    // The parameter changes waiting, as events at the start of the block, then the notes
+    constexpr uint32_t MaxEvents { 640 };
+    union Event { clap_event_header_t header; clap_event_param_value_t param; clap_event_note_t note; };
+    struct Events { Event list[MaxEvents]; uint32_t count; } events;
     events.count = 0;
     uint32_t tail { m_queueTail.load(std::memory_order_relaxed) };
     const uint32_t head { m_queueHead.load(std::memory_order_acquire) };
 
-    while (tail != head && events.count < MaxEvents)
+    while (tail != head && events.count < 64)
     {
         const Change &c { m_queue[tail] };
-        clap_event_param_value_t &e { events.list[events.count++] };
+        clap_event_param_value_t &e { events.list[events.count++].param };
         e = {};
         e.header.size = sizeof(e);
         e.header.time = 0;
@@ -732,6 +743,22 @@ void PluginInstance::process(float *left, float *right, int frames) noexcept
     }
 
     m_queueTail.store(tail, std::memory_order_release);
+
+    for (int i = 0; i < noteCount && events.count < MaxEvents; i++)
+    {
+        const NoteEvent &n { notes[i] };
+        clap_event_note_t &e { events.list[events.count++].note };
+        e = {};
+        e.header.size = sizeof(e);
+        e.header.time = uint32_t(std::clamp(n.offset, 0, frames - 1));
+        e.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        e.header.type = n.velocity > 0 ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF;
+        e.note_id = -1;
+        e.port_index = 0;
+        e.channel = 0;
+        e.key = n.key;
+        e.velocity = n.velocity > 0 ? double(n.velocity) / 127.0 : 0.0;
+    }
 
     clap_input_events_t in;
     in.ctx = &events;

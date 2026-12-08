@@ -248,9 +248,9 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
         plate->layout().setFlexShrink(0.f);
     }
 
-    for (Button *b : { &m_library, &m_inspector, &m_quickHelp, &m_toolbar, &m_mixer, &m_rewind, &m_forward, &m_stop, &m_play, &m_cycle })
+    for (Button *b : { &m_library, &m_inspector, &m_quickHelp, &m_toolbar, &m_mixer, &m_editors, &m_rewind, &m_forward, &m_stop, &m_play, &m_cycle })
     {
-        b->layout().setWidth(b == &m_mixer || b == &m_library || b == &m_inspector || b == &m_quickHelp || b == &m_toolbar ? 34.f : 36.f);
+        b->layout().setWidth(b == &m_mixer || b == &m_editors || b == &m_library || b == &m_inspector || b == &m_quickHelp || b == &m_toolbar ? 34.f : 36.f);
         b->layout().setHeight(PlateHeight - 4.f);
         b->setRadius(5.f);
         b->setColors(SK_ColorTRANSPARENT, PlateActive);
@@ -273,6 +273,7 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
 
     Project &project { m_session.project };
     m_mixer.onClick.subscribe(this, [this]{ m_session.ask("toggle-mixer"); });
+    m_editors.onClick.subscribe(this, [this]{ m_session.ask("toggle-editor"); });
     m_library.onClick.subscribe(this, [this]{ m_session.ask("toggle-library"); });
     m_inspector.onClick.subscribe(this, [this]{ m_session.ask("toggle-inspector"); });
     m_quickHelp.onClick.subscribe(this, [this]{ m_session.ask("toggle-quick-help"); });
@@ -284,6 +285,7 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     QuickHelp::Set(&m_quickHelp, "Quick Help", "Shows or hides Quick Help, which tells what the item under the pointer does. (?)");
     QuickHelp::Set(&m_toolbar, "Toolbar", "Shows or hides the toolbar, with buttons for frequent commands. (⌥⌘T)");
     QuickHelp::Set(&m_mixer, "Mixer", "Shows or hides the Mixer below the Tracks area. (X)");
+    QuickHelp::Set(&m_editors, "Editors", "Shows or hides the Piano Roll below the Tracks area, with the notes of the selected MIDI regions. (E)");
     QuickHelp::Set(&m_rewind, "Rewind", "Moves the playhead back one bar. (,)");
     QuickHelp::Set(&m_forward, "Forward", "Moves the playhead forward one bar. (.)");
     QuickHelp::Set(&m_stop, "Stop", "Stops playback. Click again to go back to the beginning, or to the start of the cycle.");

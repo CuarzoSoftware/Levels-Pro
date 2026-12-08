@@ -37,7 +37,7 @@ Session::Session() noexcept
     // What's heard follows every change of the project
     project.onChanged.subscribe(this, [this](uint32_t changes){
         // The tempo too: looped regions end at a bar
-        if (changes & (Project::Structure | Project::Regions | Project::Tempo | Project::Plugins | Project::Routing))
+        if (changes & (Project::Structure | Project::Regions | Project::Tempo | Project::Plugins | Project::Routing | Project::Notes))
             publish();
 
         if (changes & Project::Cycle)
@@ -241,6 +241,53 @@ void Session::tick() noexcept
         });
 
     onTick.notify();
+}
+
+
+/* ----------------------------------------- Live notes ------------------------------------------ */
+
+void Session::playNote(int key, int velocity) noexcept
+{
+    if (key < 0 || key > 127)
+        return;
+
+    const size_t k { size_t(key) };
+
+    if (velocity > 0)
+    {
+        const Track *t { project.track(project.selectedTrackId()) };
+
+        if (!t || !t->instrumentTrack() || !t->instrument.instance)
+            return;
+
+        // A key held again: its note stops first
+        if (auto held { m_liveTargets[k].lock() })
+            held->liveNote(uint8_t(key), 0);
+
+        m_liveTargets[k] = t->instrument.instance;
+        t->instrument.instance->liveNote(uint8_t(key), uint8_t(std::clamp(velocity, 1, 127)));
+        m_liveKeys.set(k);
+    }
+    else
+    {
+        if (auto held { m_liveTargets[k].lock() })
+            held->liveNote(uint8_t(key), 0);
+
+        m_liveTargets[k].reset();
+        m_liveKeys.reset(k);
+    }
+
+    onLiveKeysChanged.notify();
+}
+
+void Session::stopNotes() noexcept
+{
+    if (m_liveKeys.none())
+        return;
+
+    for (int k = 0; k < 128; k++)
+        if (m_liveKeys.test(size_t(k)))
+            playNote(k, 0);
 }
 
 }

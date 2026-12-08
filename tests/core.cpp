@@ -1,4 +1,5 @@
 // Headless checks of the audio and model code: no window, no sound device.
+#include <Audio/MidiFile.h>
 #include <Audio/AudioFile.h>
 #include <Audio/Bounce.h>
 #include <Audio/Engine.h>
@@ -488,6 +489,246 @@ int main()
             p.undo();
             CHECK(p.tracks()[0].plugins.size() == 1 && p.tracks()[0].plugins[0].instance == plugin);
         }
+    }
+
+
+    /* MIDI: a software instrument track plays the notes of its regions */
+    {
+        Project p;
+        const uint64_t tid { p.addTrack({}, Track::Kind::Instrument, "Classic Lead").id };
+        const Track *t { p.track(tid) };
+        CHECK(t && t->instrumentTrack() && t->instrument.instance && t->name == "Classic Lead" && t->stereo);
+
+        // A live note sounds until it's released, then its release dies away
+        {
+            auto &ins { *t->instrument.instance };
+            std::vector<float> l(512), r(512);
+            ins.liveNote(69, 100);
+            float loud { 0 };
+
+            for (int b = 0; b < 20; b++)
+            {
+                ins.render(nullptr, 0, l.data(), r.data(), 512);
+                loud = std::max(loud, Rms(l.data(), 512));
+            }
+
+            CHECK(loud > 0.02f);
+            ins.liveNote(69, 0);
+
+            for (int b = 0; b < 200; b++)
+                ins.render(nullptr, 0, l.data(), r.data(), 512);
+
+            CHECK(Rms(l.data(), 512) < 1e-4f);
+        }
+
+        // A region at bar 2 with a quarter note on its first beat: heard there only
+        const int64_t bar { int64_t(p.framesPerBar()) };
+        Note n;
+        n.start = 0;
+        n.length = Ppq;
+        n.pitch = 60;
+        n.velocity = 110;
+        const uint64_t rid { p.addMidiRegion(tid, bar, bar, { n }) };
+        CHECK(rid != 0);
+        CHECK(p.track(tid)->regions.size() == 1 && p.track(tid)->regions[0].midi);
+        CHECK(p.makeSnapshot()->hasPlugins); // Instruments keep playing while stopped (live notes)
+
+        const auto level = [&p](int64_t from, int64_t frames) {
+            Mixer mixer;
+            auto snap { p.makeSnapshot() };
+            std::vector<float> l(static_cast<size_t>(frames)), r(static_cast<size_t>(frames));
+            Mixer::ReleaseNotes(*snap);
+
+            for (int64_t done = 0; done < frames; done += 512)
+            {
+                const int n { int(std::min<int64_t>(512, frames - done)) };
+                mixer.process(*snap, from + done, n, l.data() + done, r.data() + done);
+            }
+
+            return l;
+        };
+
+        {
+            const int64_t beat { int64_t(p.framesPerBeat()) };
+            const auto l { level(0, bar * 3) };
+            CHECK(Rms(l.data(), bar - 1000) < 1e-5f);                          // Bar 1: nothing
+            CHECK(Rms(l.data() + bar + 2000, beat - 4000) > 0.02f);             // The note
+            CHECK(Rms(l.data() + bar + beat + 30000, bar - beat - 30000) < 1e-3f); // Released and gone
+            CHECK(Rms(l.data() + 2 * bar, bar) < 1e-5f);
+        }
+
+        // Looped, it plays again in the next bar
+        p.findRegion(rid)->loop = true;
+        p.findRegion(rid)->loopSpan = 2 * bar;
+        p.changed(Project::Regions);
+        {
+            const auto l { level(0, bar * 4) };
+            CHECK(Rms(l.data() + 2 * bar + 2000, 4000) > 0.02f);
+            CHECK(Rms(l.data() + 3 * bar + 10000, bar - 10000) < 1e-3f); // Up to its loop span only
+        }
+
+        // Its start trimmed past the note: the note is hidden, not moved
+        p.findRegion(rid)->loop = false;
+        p.findRegion(rid)->offset = int64_t(p.framesPerBeat());
+        p.findRegion(rid)->position = bar + int64_t(p.framesPerBeat());
+        p.findRegion(rid)->length = bar - int64_t(p.framesPerBeat());
+        {
+            const auto l { level(0, bar * 3) };
+            CHECK(Rms(l.data(), bar * 3) < 1e-5f);
+        }
+
+        p.findRegion(rid)->offset = 0;
+        p.findRegion(rid)->position = bar;
+        p.findRegion(rid)->length = bar;
+
+        // A MIDI region can't go on an audio track, nor an audio file on an instrument track
+        const uint64_t audio { p.addTrack("Audio").id };
+        CHECK(!p.moveRegionToTrack(rid, audio));
+        const auto tone { Sine(440, 48000, 0.2) };
+        CHECK(p.addRegion(tid, Source::FromSamples({ tone }, 48000, "tone"), 0) == 0);
+
+        // Saved and read back: the notes, the instrument and its settings
+        const size_t cutoff { 8 };
+        p.track(tid)->instrument.instance->setParam(cutoff, 0.33);
+        CHECK(p.save(dir / "midi.levels", error));
+        ProjectState state;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "midi.levels", state, error, warnings));
+        Project q;
+        q.reset(std::move(state), dir / "midi.levels");
+        const Track *qt { nullptr };
+
+        for (const Track &x : q.tracks())
+            if (x.instrumentTrack())
+                qt = &x;
+
+        CHECK(qt && qt->regions.size() == 1 && qt->regions[0].midi && qt->regions[0].notes.size() == 1);
+        CHECK(qt && qt->regions[0].notes[0].pitch == 60 && qt->regions[0].notes[0].velocity == 110 && qt->regions[0].notes[0].length == Ppq);
+        CHECK(qt && qt->instrument.instance && qt->instrument.patch == "Classic Lead");
+        CHECK(qt && std::abs(qt->instrument.instance->paramValue(cutoff) - 0.33) < 1e-4);
+
+        // Undo takes the region away
+        const size_t before { p.track(tid)->regions.size() };
+        p.addMidiRegion(tid, 3 * bar, bar);
+        CHECK(p.track(tid)->regions.size() == before + 1);
+        p.undo();
+        CHECK(p.track(tid)->regions.size() == before);
+
+        // Another patch: a drum kit, named after it. Its kick is heard
+        p.setPatch(tid, *FindPatch("Electronic Kit"));
+        CHECK(p.track(tid)->instrument.type == Instrument::Type::Drums && p.track(tid)->name == "Electronic Kit");
+        CHECK(p.track(tid)->instrument.instance->keyName(36) == "Kick 1");
+        p.findRegion(rid)->notes[0].pitch = 36;
+        p.changed(Project::Notes);
+        {
+            const auto l { level(bar, bar) };
+            CHECK(Rms(l.data(), 4000) > 0.02f);
+        }
+    }
+
+    /* Musical time: ticks and frames at the tempo */
+    {
+        Project p;
+        p.setTempo(120.0);
+        CHECK(p.ticksToFrames(Ppq) == 24000); // A quarter at 120 BPM, 48 kHz
+        CHECK(p.framesToTicks(48000) == 2 * Ppq);
+        CHECK(NoteName(60) == "C3" && NoteName(61) == "C#3" && NoteName(0) == "C-2" && BlackKey(61) && !BlackKey(64));
+    }
+
+    /* Standard MIDI Files: running status, note-on velocity 0 as note-off, the tempo and signature */
+    {
+        const auto vlq = [](std::vector<uint8_t> &v, uint32_t n){
+            uint8_t b[4]; int c { 0 };
+            do { b[c++] = n & 0x7F; n >>= 7; } while (n);
+            while (c--) v.push_back(uint8_t(b[c] | (c ? 0x80 : 0)));
+        };
+        const auto chunk = [](std::vector<uint8_t> &file, const char *id, const std::vector<uint8_t> &data){
+            file.insert(file.end(), id, id + 4);
+            const uint32_t n { uint32_t(data.size()) };
+            for (int i = 3; i >= 0; i--) file.push_back(uint8_t(n >> (i * 8)));
+            file.insert(file.end(), data.begin(), data.end());
+        };
+
+        std::vector<uint8_t> file;
+        chunk(file, "MThd", { 0, 1, 0, 3, 0x01, 0xE0 }); // Format 1, 3 tracks, 480 per quarter
+
+        std::vector<uint8_t> conductor; // 100 BPM (600000 µs), 3/4
+        vlq(conductor, 0); conductor.insert(conductor.end(), { 0xFF, 0x51, 3, 0x09, 0x27, 0xC0 });
+        vlq(conductor, 0); conductor.insert(conductor.end(), { 0xFF, 0x58, 4, 3, 2, 24, 8 });
+        vlq(conductor, 0); conductor.insert(conductor.end(), { 0xFF, 0x2F, 0 });
+        chunk(file, "MTrk", conductor);
+
+        std::vector<uint8_t> bass; // Named, program 33 (a bass); C2 a quarter, then E2 (running status) an eighth
+        vlq(bass, 0); bass.insert(bass.end(), { 0xFF, 0x03, 4, 'B', 'a', 's', 's' });
+        vlq(bass, 0); bass.insert(bass.end(), { 0xC0, 33 });
+        vlq(bass, 0); bass.insert(bass.end(), { 0x90, 48, 100 });
+        vlq(bass, 480); bass.insert(bass.end(), { 48, 0 });
+        vlq(bass, 0); bass.insert(bass.end(), { 52, 90 });
+        vlq(bass, 240); bass.insert(bass.end(), { 0x80, 52, 0 });
+        vlq(bass, 0); bass.insert(bass.end(), { 0xFF, 0x2F, 0 });
+        chunk(file, "MTrk", bass);
+
+        std::vector<uint8_t> drums; // Channel 10, a kick never stopped
+        vlq(drums, 960); drums.insert(drums.end(), { 0x99, 36, 127 });
+        vlq(drums, 480); drums.insert(drums.end(), { 0xFF, 0x2F, 0 });
+        chunk(file, "MTrk", drums);
+
+        MidiFileData data;
+        std::string error;
+        CHECK(ParseMidiFile(file, data, error));
+        CHECK(data.tempo == 100.0 && data.sigNum == 3 && data.sigDen == 4);
+        CHECK(data.tracks.size() == 2);
+
+        if (data.tracks.size() == 2)
+        {
+            const auto &b { data.tracks[0] };
+            CHECK(b.name == "Bass" && b.program == 33 && !b.drums && b.notes.size() == 2);
+            CHECK(b.notes.size() == 2 && b.notes[0].start == 0 && b.notes[0].length == Ppq && b.notes[0].pitch == 48 && b.notes[0].velocity == 100);
+            CHECK(b.notes.size() == 2 && b.notes[1].start == Ppq && b.notes[1].length == Ppq / 2 && b.notes[1].pitch == 52 && b.notes[1].velocity == 90);
+            const auto &d { data.tracks[1] };
+            CHECK(d.drums && d.notes.size() == 1 && d.notes[0].start == 2 * Ppq && d.notes[0].length == Ppq);
+            CHECK(PatchForProgram(b.program, b.drums) == "Synth Bass" && PatchForProgram(-1, true) == "Electronic Kit");
+        }
+
+        // Garbage and truncated files are refused, not read past their end
+        MidiFileData other;
+        CHECK(!ParseMidiFile({ 'R', 'I', 'F', 'F' }, other, error));
+
+        for (size_t n = 0; n < file.size(); n++)
+            ParseMidiFile({ file.begin(), file.begin() + long(n) }, other, error);
+
+        // Into an empty project: its tempo and signature, a track for each, one undo step
+        Project p;
+        CHECK(p.importMidi(data, 0) == 2);
+        CHECK(p.tempo() == 100.0 && p.state().sigNum == 3);
+        CHECK(p.tracks().size() == 2);
+
+        if (p.tracks().size() == 2)
+        {
+            const Track &bt { p.tracks()[0] }, &dt { p.tracks()[1] };
+            CHECK(bt.name == "Bass" && bt.instrumentTrack() && bt.instrument.patch == "Synth Bass");
+            CHECK(dt.instrument.patch == "Electronic Kit");
+            CHECK(bt.regions.size() == 1 && bt.regions[0].notes.size() == 2 && bt.regions[0].length == p.ticksToFrames(3 * Ppq)); // A 3/4 bar
+            CHECK(dt.regions.size() == 1 && dt.regions[0].length == p.ticksToFrames(3 * Ppq));
+        }
+
+        p.undo();
+        CHECK(p.tracks().empty() || std::none_of(p.tracks().begin(), p.tracks().end(), [](const Track &t){ return !t.regions.empty(); }));
+        CHECK(!p.canUndo());
+    }
+
+    /* Notes edited in place keep their order until sorted (the Piano Roll's drags) */
+    {
+        Project p;
+        const uint64_t tid { p.addTrack({}, Track::Kind::Instrument).id };
+        Note a, b;
+        a.start = 0; b.start = Ppq;
+        const uint64_t rid { p.addMidiRegion(tid, 0, p.ticksToFrames(4 * Ppq), { a, b }) };
+        p.findRegion(rid)->notes[0].start = 2 * Ppq;
+        p.commitNotes(false, false);
+        CHECK(p.findRegion(rid)->notes[0].start == 2 * Ppq);
+        p.commitNotes();
+        CHECK(p.findRegion(rid)->notes[0].start == Ppq && p.findRegion(rid)->notes[1].start == 2 * Ppq);
     }
 
     fs::remove_all(dir);

@@ -1,6 +1,7 @@
 #ifndef LV_ENGINE_H
 #define LV_ENGINE_H
 
+#include <Audio/Instrument.h>
 #include <Audio/Source.h>
 #include <Plugins/ClapHost.h>
 #include <atomic>
@@ -128,11 +129,30 @@ struct MixRegion
     int64_t fadeIn { 0 }, fadeOut { 0 };
 };
 
-/// A channel: an audio track (its regions) or an aux (a bus).
+/// A note as the audio thread sees it: frames from the start of its region's content.
+struct MixNote
+{
+    int64_t start { 0 }, end { 0 };
+    uint8_t pitch { 60 }, velocity { 100 };
+};
+
+/// A MIDI region as the audio thread sees it. It plays its content from @p offset for @p length
+/// frames, starting over (looped) until @p end.
+struct MixMidiRegion
+{
+    int64_t position { 0 }, offset { 0 }, length { 0 }, end { 0 };
+    int64_t longest { 0 };       ///< The longest note: how far back a note that's still sounding may start
+    std::vector<MixNote> notes;  ///< Sorted by start
+};
+
+/// A channel: an audio track (its regions), a software instrument track (its MIDI regions and
+/// instrument) or an aux (a bus).
 struct MixTrack
 {
     std::shared_ptr<ChannelParams> params;
     std::vector<MixRegion> regions; ///< Sorted by position, not overlapping
+    std::shared_ptr<Instrument> instrument; ///< Software instrument tracks: what plays their notes
+    std::vector<MixMidiRegion> midi;        ///< Their MIDI regions, sorted by position
     bool stereo { false };          ///< Its format. Mono sums its input to one channel; pan is a balance on stereo ones
     std::vector<std::shared_ptr<PluginInstance>> plugins; ///< Its inserts, in order, before the fader
     int inputBus { -1 };            ///< Auxes: the bus they play
@@ -158,7 +178,7 @@ struct MixSnapshot
     std::shared_ptr<ChannelParams> master;
     std::vector<std::shared_ptr<PluginInstance>> masterPlugins; ///< The output's inserts
     int sampleRate { 48000 };
-    bool hasPlugins { false }; ///< Any at all: they're kept running while stopped (reverb tails, parameter changes)
+    bool hasPlugins { false }; ///< Any plug-in or instrument: they're kept running while stopped (reverb tails, parameter changes, notes played live)
 };
 
 /**
@@ -196,7 +216,17 @@ public:
     /// Keeps the smoothed gains moving and the output silent while stopped.
     void idle(const MixSnapshot &snap, int frames) noexcept;
 
+    /// Stops the notes the regions started (the transport jumped or stopped, the notes changed):
+    /// on the next block.
+    static void ReleaseNotes(const MixSnapshot &snap) noexcept;
+
+    static constexpr int MaxEvents { 1024 };
+
 private:
+    /// The notes of @p track's MIDI regions starting or stopping in the block, into m_events. Their count.
+    int collectNotes(const MixTrack &track, int64_t pos, int frames) noexcept;
+    NoteEvent m_events[MaxEvents];
+
     void channel(const MixTrack &track, bool anySolo, int64_t pos, int frames, float coeff, float envFrom, float envTo,
                  bool regions, float *const *out, int channels) noexcept;
     float *bus(int index, int ch) noexcept { return m_buses.data() + (size_t(index) * 2 + size_t(ch)) * MaxBlock; }

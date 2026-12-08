@@ -6,7 +6,9 @@ Code: `src/Plugins/ClapHost.cpp` (the host), `src/UI/MixerView.cpp` (`InsertSlot
 ![Plug-ins](plugins.png)
 
 Levels Pro loads **CLAP** audio effects as inserts on a channel: any track, or the output (Stereo
-Out). Instruments and note effects aren't listed yet (there's no MIDI). LV2 and VST3 are for later.
+Out), and CLAP **instruments** on software instrument tracks (their Input slot, see
+[midi.md](midi.md)), with the same parameter window. Note effects aren't listed yet. LV2 and VST3
+are for later.
 
 ## Why the plug-ins' own interfaces aren't shown
 

@@ -1,4 +1,5 @@
 #include <Model/Project.h>
+#include <Audio/MidiFile.h>
 #include <Core/Json.h>
 #include <algorithm>
 #include <cstring>
@@ -154,23 +155,242 @@ void Project::toggleLoopSelectedRegions()
 
 /* -------------------------------------------- Tracks ------------------------------------------- */
 
-Track &Project::addTrack(const std::string &name)
+Track &Project::addTrack(const std::string &name, Track::Kind kind, const std::string &patchName)
 {
     pushUndo();
     Track t;
     t.id = newId();
-    t.name = name.empty() ? "Audio " + std::to_string(m_state.tracks.size() + 1) : name;
+    t.kind = kind == Track::Kind::Instrument ? kind : Track::Kind::Audio;
 
     // The next color of the palette not used by the track before
     t.color = m_state.tracks.empty() ? 0 : (m_state.tracks.back().color + 1) % ColorCount;
+
+    if (t.instrumentTrack())
+    {
+        // Stereo, played by the built-in instrument set to the patch, and named after it (like Logic)
+        const Patch *patch { FindPatch(patchName.empty() ? "Electric Piano" : patchName) };
+
+        if (!patch)
+            patch = &BuiltinPatches().front();
+
+        t.stereo = true;
+        t.input = { Route::None, 0 };
+        t.instrument.type = patch->type;
+        t.instrument.patch = patch->name;
+        t.instrument.instance = CreateBuiltin(patch->type, m_state.sampleRate, patch);
+        t.instrument.name = t.instrument.instance->name();
+        t.name = name.empty() ? patch->name : name;
+    }
+    else
+        t.name = name.empty() ? "Audio " + std::to_string(m_state.tracks.size() + 1) : name;
 
     // After the selected one, like Logic
     const int at { trackIndex(m_selectedTrack) };
     auto it { m_state.tracks.insert(at < 0 ? m_state.tracks.end() : m_state.tracks.begin() + at + 1, std::move(t)) };
     m_selectedTrack = it->id;
     syncParams();
-    changed(Structure | Selection);
+    changed(Structure | Selection | Plugins);
     return *it;
+}
+
+/* ------------------------------------------ Instruments ---------------------------------------- */
+
+Track *Project::selectedInstrumentTrack() noexcept
+{
+    Track *t { track(m_selectedTrack) };
+    return t && t->instrumentTrack() ? t : nullptr;
+}
+
+void Project::setPatch(uint64_t trackId, const Patch &patch)
+{
+    Track *t { track(trackId) };
+
+    if (!t || !t->instrumentTrack())
+        return;
+
+    pushUndo();
+    t = track(trackId);
+
+    // Named after its patch: it takes the new one's name (a name of its own stays)
+    const bool namedAfterPatch { t->name == t->instrument.patch || t->name == t->instrument.name };
+
+    // A new instance: the undo step keeps the old one, as it was
+    t->instrument.instance = CreateBuiltin(patch.type, m_state.sampleRate, &patch);
+    t->instrument.type = patch.type;
+    t->instrument.clapId.clear();
+    t->instrument.path.clear();
+    t->instrument.state.clear();
+    t->instrument.patch = patch.name;
+    t->instrument.name = t->instrument.instance->name();
+
+    if (namedAfterPatch)
+        t->name = patch.name;
+
+    changed(Plugins | Structure);
+}
+
+bool Project::setClapInstrument(uint64_t trackId, const PluginInfo &info, std::string &error)
+{
+    Track *t { track(trackId) };
+
+    if (!t || !t->instrumentTrack())
+    {
+        error = "It isn't a software instrument track";
+        return false;
+    }
+
+    auto instance { CreateClapInstrument(info.path, info.id, m_state.sampleRate, error) };
+
+    if (!instance)
+        return false;
+
+    pushUndo();
+    t = track(trackId);
+    const bool namedAfterPatch { t->name == t->instrument.patch || t->name == t->instrument.name };
+    t->instrument.type = Instrument::Type::Clap;
+    t->instrument.clapId = info.id;
+    t->instrument.path = info.path;
+    t->instrument.name = info.name;
+    t->instrument.patch.clear();
+    t->instrument.state.clear();
+    t->instrument.instance = std::move(instance);
+
+    if (namedAfterPatch)
+        t->name = info.name;
+
+    changed(Plugins | Structure);
+    return true;
+}
+
+void Project::removeInstrument(uint64_t trackId)
+{
+    Track *t { track(trackId) };
+
+    if (!t || !t->instrumentTrack() || !t->instrument.instance)
+        return;
+
+    pushUndo();
+    t = track(trackId);
+    t->instrument = {};
+    t->instrument.name.clear();
+    changed(Plugins);
+}
+
+void Project::loadInstrument(Track &t)
+{
+    InstrumentSlot &slot { t.instrument };
+
+    if (slot.instance || !t.instrumentTrack())
+        return;
+
+    if (slot.type == Instrument::Type::Clap)
+    {
+        if (slot.clapId.empty())
+            return;
+
+        std::string error;
+        slot.instance = CreateClapInstrument(slot.path, slot.clapId, m_state.sampleRate, error);
+
+        if (!slot.instance)
+        {
+            m_pluginErrors.emplace_back(slot.name + ": " + error);
+            return;
+        }
+    }
+    else
+        slot.instance = CreateBuiltin(slot.type, m_state.sampleRate, FindPatch(slot.patch));
+
+    if (!slot.state.empty())
+        slot.instance->loadState(slot.state);
+
+    slot.state.clear();
+
+    if (slot.name.empty())
+        slot.name = slot.instance->name();
+}
+
+uint64_t Project::addMidiRegion(uint64_t trackId, int64_t position, int64_t length, std::vector<Note> notes, const std::string &name)
+{
+    Track *t { track(trackId) };
+
+    if (!t || !t->instrumentTrack() || length <= 0)
+        return 0;
+
+    pushUndo();
+    t = track(trackId);
+    clearRegionSelection();
+    Region r;
+    r.id = newId();
+    r.midi = true;
+    r.name = name.empty() ? t->name : name;
+    r.position = std::max<int64_t>(0, position);
+    r.length = length;
+    r.selected = true;
+    std::stable_sort(notes.begin(), notes.end(), [](const Note &a, const Note &b){ return a.start < b.start; });
+    r.notes = std::move(notes);
+    const uint64_t id { r.id };
+    t->regions.emplace_back(std::move(r));
+    cutUnder(*t, { id });
+    changed(Regions | Selection | Notes);
+    return id;
+}
+
+int Project::importMidi(const MidiFileData &data, int64_t frame)
+{
+    if (data.tracks.empty())
+        return 0;
+
+    pushUndo();
+    m_undoHeld++;
+
+    bool empty { true };
+
+    for (const auto &t : m_state.tracks)
+        empty &= t.regions.empty();
+
+    if (empty)
+    {
+        setTempo(data.tempo);
+        setSignature(data.sigNum, data.sigDen);
+    }
+
+    frame = std::max<int64_t>(0, frame);
+    const int64_t ticksPerBar { std::max<int64_t>(1, Ppq * 4 * m_state.sigNum / m_state.sigDen) };
+    int made { 0 };
+
+    for (const auto &mt : data.tracks)
+    {
+        const std::string patch { PatchForProgram(mt.program, mt.drums) };
+        const uint64_t id { addTrack(mt.name, Track::Kind::Instrument, patch).id };
+        int64_t end { 0 };
+
+        for (const auto &n : mt.notes)
+            end = std::max(end, n.end());
+
+        const int64_t bars { std::max<int64_t>(1, (end + ticksPerBar - 1) / ticksPerBar) };
+        addMidiRegion(id, frame, ticksToFrames(bars * ticksPerBar), mt.notes, mt.name);
+        made++;
+    }
+
+    m_undoHeld--;
+    return made;
+}
+
+void Project::commitNotes(bool selectionOnly, bool sort)
+{
+    if (selectionOnly)
+    {
+        changed(Selection);
+        return;
+    }
+
+    for (auto &t : m_state.tracks)
+        if (sort)
+            for (auto &r : t.regions)
+                if (r.midi)
+                    std::stable_sort(r.notes.begin(), r.notes.end(), [](const Note &a, const Note &b){ return a.start < b.start; });
+
+    changed(Notes);
 }
 
 void Project::setTrackHeight(uint64_t id, float height, bool all) noexcept
@@ -308,6 +528,9 @@ void Project::syncParams() noexcept
 void Project::setTrackStereo(uint64_t id, bool stereo)
 {
     Track *t { track(id) };
+
+    if (t && t->instrumentTrack())
+        return; // Instruments play in stereo
 
     if (!t || t->stereo == stereo)
         return;
@@ -606,9 +829,14 @@ void Project::setPluginBypass(uint64_t trackId, uint64_t slotId, bool bypass) no
 void Project::idlePlugins()
 {
     for (auto &t : m_state.tracks)
+    {
         for (auto &slot : t.plugins)
             if (slot.instance)
                 slot.instance->idle();
+
+        if (t.instrument.instance)
+            t.instrument.instance->idle();
+    }
 
     for (auto &slot : m_state.masterPlugins)
         if (slot.instance)
@@ -812,6 +1040,92 @@ static std::vector<PluginSlot> PluginsFromJson(const Json &list)
     return slots;
 }
 
+static const char *InstrumentTypeNames[] { "synth", "drums", "clap" };
+
+static Json InstrumentToJson(const InstrumentSlot &slot)
+{
+    Json j { Json::Object() };
+    j.set("type", InstrumentTypeNames[int(slot.type)]);
+    j.set("name", slot.name);
+
+    if (!slot.patch.empty())
+        j.set("patch", slot.patch);
+
+    if (slot.type == Instrument::Type::Clap)
+    {
+        j.set("clap", slot.clapId);
+        j.set("path", slot.path);
+    }
+
+    // A missing plug-in keeps the state it came with
+    const auto state { slot.instance ? slot.instance->saveState() : slot.state };
+
+    if (!state.empty())
+        j.set("state", Base64(state));
+
+    return j;
+}
+
+static InstrumentSlot InstrumentFromJson(const Json &j)
+{
+    InstrumentSlot slot;
+
+    if (!j.isObject())
+        return slot;
+
+    for (int t = 0; t < 3; t++)
+        if (j["type"].string() == InstrumentTypeNames[t])
+            slot.type = Instrument::Type(t);
+
+    slot.name = j["name"].string();
+    slot.patch = j["patch"].string();
+    slot.clapId = j["clap"].string();
+    slot.path = j["path"].string();
+    slot.state = FromBase64(j["state"].string());
+    return slot;
+}
+
+/// Notes as [start, length, pitch, velocity] (ticks): short enough for thousands of them.
+static Json NotesToJson(const std::vector<Note> &notes)
+{
+    Json list { Json::Array() };
+
+    for (const Note &n : notes)
+    {
+        Json item { Json::Array() };
+        item.push((long long)n.start);
+        item.push((long long)n.length);
+        item.push(int(n.pitch));
+        item.push(int(n.velocity));
+        list.push(std::move(item));
+    }
+
+    return list;
+}
+
+static std::vector<Note> NotesFromJson(const Json &list)
+{
+    std::vector<Note> notes;
+
+    for (const Json &item : list.items())
+    {
+        const auto &v { item.items() };
+
+        if (v.size() < 4)
+            continue;
+
+        Note n;
+        n.start = std::max<int64_t>(0, int64_t(v[0].number()));
+        n.length = std::max<int64_t>(1, int64_t(v[1].number(Ppq / 4)));
+        n.pitch = uint8_t(std::clamp(int(v[2].number(60)), 0, 127));
+        n.velocity = uint8_t(std::clamp(int(v[3].number(100)), 1, 127));
+        notes.push_back(n);
+    }
+
+    std::stable_sort(notes.begin(), notes.end(), [](const Note &a, const Note &b){ return a.start < b.start; });
+    return notes;
+}
+
 void Project::setTrackGain(uint64_t id, float db) noexcept
 {
     Track *t { track(id) };
@@ -951,7 +1265,7 @@ uint64_t Project::addRegion(uint64_t trackId, std::shared_ptr<const Source> sour
 {
     Track *t { track(trackId) };
 
-    if (!t || t->aux() || !source)
+    if (!t || t->kind != Track::Kind::Audio || !source)
         return 0;
 
     pushUndo();
@@ -1165,13 +1479,21 @@ void Project::pasteAt(int64_t frame)
     if (!t || m_clipboard.empty())
         return;
 
+    // Audio regions go on audio tracks, MIDI ones on instrument tracks
+    if (std::none_of(m_clipboard.begin(), m_clipboard.end(), [t](const Region &r){ return t->takes(r); }))
+        return;
+
     pushUndo();
+    t = selectedAudioTrack();
     clearRegionSelection();
     const int64_t shift { frame - m_clipboard.front().position };
     std::vector<uint64_t> ids;
 
     for (const Region &src : m_clipboard)
     {
+        if (!t->takes(src))
+            continue;
+
         Region r { src };
         r.id = newId();
         r.position = std::max<int64_t>(0, r.position + shift);
@@ -1181,7 +1503,7 @@ void Project::pasteAt(int64_t frame)
     }
 
     cutUnder(*t, ids);
-    changed(Regions | Selection);
+    changed(Regions | Selection | Notes);
 }
 
 void Project::commitRegionEdit(const std::vector<uint64_t> &ids)
@@ -1206,7 +1528,7 @@ bool Project::moveRegionToTrack(uint64_t regionId, uint64_t trackId)
     Track *from {}, *to { track(trackId) };
     Region *r { findRegion(regionId, &from) };
 
-    if (!r || !to || from == to)
+    if (!r || !to || from == to || !to->takes(*r))
         return false;
 
     Region moved { std::move(*r) };
@@ -1254,6 +1576,9 @@ void Project::setCycle(bool enabled, int64_t start, int64_t end) noexcept
 
 void Project::pushUndo()
 {
+    if (m_undoHeld)
+        return;
+
     m_undo.push_back(m_state);
     m_redo.clear();
 
@@ -1356,7 +1681,7 @@ bool Project::save(const fs::path &path, std::string &error)
 
     for (const auto &t : m_state.tracks)
         for (const auto &r : t.regions)
-            if (!sourceIds.contains(r.source.get()))
+            if (r.source && !sourceIds.contains(r.source.get()))
             {
                 const int id { int(sourceIds.size()) + 1 };
                 sourceIds[r.source.get()] = id;
@@ -1376,6 +1701,13 @@ bool Project::save(const fs::path &path, std::string &error)
     {
         Json jt { Json::Object() };
         jt.set("name", t.name);
+
+        if (t.instrumentTrack())
+        {
+            jt.set("kind", "instrument");
+            jt.set("instrument", InstrumentToJson(t.instrument));
+        }
+
         jt.set("color", t.color);
         jt.set("gainDb", double(t.gainDb));
         jt.set("pan", double(t.pan));
@@ -1391,7 +1723,15 @@ bool Project::save(const fs::path &path, std::string &error)
         {
             Json jr { Json::Object() };
             jr.set("name", r.name);
-            jr.set("source", sourceIds[r.source.get()]);
+
+            if (r.midi)
+            {
+                jr.set("midi", true);
+                jr.set("notes", NotesToJson(r.notes));
+            }
+            else
+                jr.set("source", sourceIds[r.source.get()]);
+
             jr.set("position", (long long)r.position);
             jr.set("offset", (long long)r.offset);
             jr.set("length", (long long)r.length);
@@ -1548,6 +1888,12 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
         Track t;
         t.id = id++;
         t.name = jt["name"].string("Audio");
+
+        if (jt["kind"].string() == "instrument")
+        {
+            t.kind = Track::Kind::Instrument;
+            t.instrument = InstrumentFromJson(jt["instrument"]); // Loaded by reset(), on the main thread
+        }
         t.color = std::clamp(int(jt["color"].number()), 0, ColorCount - 1);
         t.gainDb = std::clamp(float(jt["gainDb"].number()), MinGainDb, MaxGainDb);
         t.pan = std::clamp(float(jt["pan"].number()), -1.f, 1.f);
@@ -1557,6 +1903,28 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
 
         for (const Json &jr : jt["regions"].items())
         {
+            if (jr["midi"].boolean())
+            {
+                if (!t.instrumentTrack())
+                    continue;
+
+                Region r;
+                r.id = id++;
+                r.midi = true;
+                r.name = jr["name"].string(t.name);
+                r.position = std::max<int64_t>(0, int64_t(jr["position"].number()));
+                r.offset = std::max<int64_t>(0, int64_t(jr["offset"].number()));
+                r.length = std::max<int64_t>(1, int64_t(jr["length"].number(1)));
+                r.loop = jr["loop"].boolean();
+                r.loopSpan = std::max<int64_t>(0, int64_t(jr["loopSpan"].number()));
+                r.notes = NotesFromJson(jr["notes"]);
+                t.regions.emplace_back(std::move(r));
+                continue;
+            }
+
+            if (t.instrumentTrack())
+                continue;
+
             const auto it { sources.find(int(jr["source"].number())) };
 
             if (it == sources.end())
@@ -1580,7 +1948,9 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
         t.plugins = PluginsFromJson(jt["plugins"]); // Loaded by reset(), on the main thread
 
         // Projects from before formats: stereo if any region is (as they played)
-        if (const std::string channels { jt["channels"].string() }; !channels.empty())
+        if (t.instrumentTrack())
+            t.stereo = true;
+        else if (const std::string channels { jt["channels"].string() }; !channels.empty())
             t.stereo = channels == "stereo";
         else
             t.stereo = std::any_of(t.regions.begin(), t.regions.end(), [](const Region &r){ return r.source->channels == 2; });
@@ -1663,6 +2033,9 @@ void Project::reset(ProjectState state, const fs::path &path)
         for (auto &t : *list)
             loadPlugins(t.plugins);
 
+    for (auto &t : m_state.tracks)
+        loadInstrument(t);
+
     loadPlugins(m_state.masterPlugins);
     syncParams();
     onChanged.notify(Everything);
@@ -1700,9 +2073,51 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
         return mt;
     } };
 
+    const double fpt { framesPerTick() };
+
     for (const auto &t : m_state.tracks)
     {
         MixTrack mt { channel(t) };
+
+        if (t.instrumentTrack())
+        {
+            // Its instrument plays the notes of its MIDI regions, converted to frames at the tempo
+            mt.instrument = t.instrument.instance;
+            mt.stereo = true;
+            snap->hasPlugins |= mt.instrument != nullptr;
+
+            for (const auto &r : t.regions)
+            {
+                if (!r.midi || r.length <= 0)
+                    continue;
+
+                MixMidiRegion mr;
+                mr.position = r.position;
+                mr.offset = r.offset;
+                mr.length = r.length;
+                mr.end = std::max(r.end(), soundingEnd(t, r));
+                mr.notes.reserve(r.notes.size());
+
+                for (const Note &n : r.notes)
+                {
+                    MixNote mn;
+                    mn.start = int64_t(std::llround(double(n.start) * fpt));
+                    mn.end = std::max(mn.start + 1, int64_t(std::llround(double(n.end()) * fpt)));
+                    mn.pitch = n.pitch;
+                    mn.velocity = n.velocity;
+                    mr.longest = std::max(mr.longest, mn.end - mn.start);
+                    mr.notes.push_back(mn);
+                }
+
+                std::sort(mr.notes.begin(), mr.notes.end(), [](const MixNote &a, const MixNote &b){ return a.start < b.start; });
+                mt.midi.emplace_back(std::move(mr));
+            }
+
+            std::sort(mt.midi.begin(), mt.midi.end(), [](const MixMidiRegion &a, const MixMidiRegion &b){ return a.position < b.position; });
+            snap->tracks.emplace_back(std::move(mt));
+            continue;
+        }
+
         mt.regions.reserve(t.regions.size());
 
         for (const auto &r : t.regions)

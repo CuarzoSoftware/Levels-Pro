@@ -34,7 +34,7 @@ int main(int argc, char **argv)
     });
     window.setMapped(true);
 
-    // A project to open, or audio files to import (each on a track of its own)
+    // A project to open, or audio and MIDI files to import (each on a track of its own)
     std::vector<std::filesystem::path> audio;
 
     for (int i = 1; i < argc; i++)
@@ -50,6 +50,8 @@ int main(int argc, char **argv)
 
         audio.emplace_back(path);
     }
+
+    window.importMidiFiles(audio, 0);
 
     if (!audio.empty())
         window.importFiles(audio, 0, 0);
