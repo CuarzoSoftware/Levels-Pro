@@ -218,7 +218,7 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
     // Nothing to hear and nothing fading out (sends: a pre fader one may be heard with the fader
     // down). Instruments always play: their notes must start and stop when they should
     if (target[0] == 0.f && target[1] == 0.f && p.rtGain[0] == 0.f && p.rtGain[1] == 0.f && track.plugins.empty() &&
-        track.sends.empty() && !track.instrument)
+        track.sends.empty() && !track.instrument && !track.monitor)
         return;
 
     bool any { false };
@@ -285,6 +285,26 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
 
             if (++k == r.length)
                 k = 0;
+        }
+    }
+
+    // Its input, live (input monitoring): a mono track takes one input, a stereo one a pair
+    if (track.monitor && track.input >= 0 && m_in)
+    {
+        if (!any)
+        {
+            std::memset(m_track[0], 0, sizeof(float) * size_t(frames));
+            std::memset(m_track[1], 0, sizeof(float) * size_t(frames));
+            any = true;
+        }
+
+        for (int c = 0; c < 2; c++)
+        {
+            const int ch { track.input + (track.stereo ? c : 0) };
+
+            if (ch < m_inChannels)
+                for (int i = 0; i < frames; i++)
+                    m_track[c][i] += m_in[ch][i];
         }
     }
 
@@ -549,6 +569,56 @@ void Mixer::idle(const MixSnapshot &snap, int) noexcept
     m.rtGain[1] = target[1];
 }
 
+/* ----------------------------------------- RecordBuffer ---------------------------------------- */
+
+RecordBuffer::RecordBuffer(int ch, int in, int capacity) :
+    channels(std::clamp(ch, 1, 2)), input(in), m_capacity(size_t(std::max(1024, capacity)))
+{
+    m_data.assign(m_capacity * size_t(channels), 0.f);
+}
+
+void RecordBuffer::write(const float *const *in, int inChannels, int frames, int64_t pos, int backlog) noexcept
+{
+    const uint64_t w { m_write.load(std::memory_order_relaxed) }, r { m_read.load(std::memory_order_acquire) };
+    const uint64_t space { m_capacity - (w - r) };
+    const uint64_t n { std::min<uint64_t>(uint64_t(std::max(frames, 0)), space) };
+
+    if (n < uint64_t(std::max(frames, 0)))
+        m_dropped.fetch_add(uint64_t(frames) - n, std::memory_order_relaxed);
+
+    if (m_start.load(std::memory_order_relaxed) < 0)
+    {
+        m_backlog.store(backlog, std::memory_order_relaxed);
+        m_start.store(pos, std::memory_order_release);
+    }
+
+    for (int c = 0; c < channels; c++)
+    {
+        const int ch { input + c };
+        const float *src { ch >= 0 && ch < inChannels ? in[ch] : nullptr };
+
+        for (uint64_t i = 0; i < n; i++)
+            m_data[((w + i) % m_capacity) * size_t(channels) + size_t(c)] = src ? src[i] : 0.f;
+    }
+
+    m_write.store(w + n, std::memory_order_release);
+}
+
+void RecordBuffer::read(std::vector<float> *out)
+{
+    const uint64_t r { m_read.load(std::memory_order_relaxed) }, w { m_write.load(std::memory_order_acquire) };
+
+    for (int c = 0; c < channels; c++)
+    {
+        out[c].reserve(out[c].size() + size_t(w - r));
+
+        for (uint64_t i = r; i < w; i++)
+            out[c].push_back(m_data[(i % m_capacity) * size_t(channels) + size_t(c)]);
+    }
+
+    m_read.store(w, std::memory_order_release);
+}
+
 /* -------------------------------------------- Engine ------------------------------------------- */
 
 Engine::Engine() noexcept
@@ -599,6 +669,7 @@ void Engine::OnProcess(void *data)
         if (b->requested)
             frames = std::min<uint32_t>(frames, uint32_t(b->requested));
 
+        self.m_quantum.store(int(frames), std::memory_order_relaxed);
         self.process(dst, int(frames));
         buf->datas[0].chunk->offset = 0;
         buf->datas[0].chunk->stride = Stride;
@@ -606,6 +677,157 @@ void Engine::OnProcess(void *data)
     }
 
     pw_stream_queue_buffer(self.m_stream, b);
+}
+
+void Engine::OnCapture(void *data)
+{
+    auto &self { *static_cast<Engine*>(data) };
+    pw_buffer *b { pw_stream_dequeue_buffer(self.m_capture) };
+
+    if (!b)
+        return;
+
+    const spa_data &d { b->buffer->datas[0] };
+    const int ch { self.m_inputs };
+
+    if (d.data && d.chunk && ch > 0)
+    {
+        const uint32_t stride { uint32_t(sizeof(float)) * uint32_t(ch) };
+        const uint32_t offset { std::min(d.chunk->offset, d.maxsize) };
+        const uint32_t size { std::min(d.chunk->size, d.maxsize - offset) };
+        const auto *src { reinterpret_cast<const float*>(static_cast<const uint8_t*>(d.data) + offset) };
+
+        const uint64_t w { self.m_inWrite.load(std::memory_order_relaxed) }, r { self.m_inRead.load(std::memory_order_acquire) };
+        const uint64_t frames { std::min<uint64_t>(size / stride, InputRingFrames - (w - r)) }; // What doesn't fit is lost
+
+        for (uint64_t i = 0; i < frames; i++)
+            std::memcpy(&self.m_inRing[((w + i) & (InputRingFrames - 1)) * size_t(ch)], src + i * uint64_t(ch), stride);
+
+        self.m_inWrite.store(w + frames, std::memory_order_release);
+    }
+
+    pw_stream_queue_buffer(self.m_capture, b);
+}
+
+void Engine::pullInput(int frames, int quantum) noexcept
+{
+    const int ch { m_inputs };
+    const auto silence { [&]{
+        for (int c = 0; c < ch; c++)
+            std::memset(m_inBufs[c], 0, sizeof(float) * size_t(frames));
+    } };
+
+    if (!m_inputOn.load(std::memory_order_acquire))
+    {
+        // Closed: whatever it left is stale
+        m_inRead.store(m_inWrite.load(std::memory_order_acquire), std::memory_order_release);
+        m_inPrimed = false;
+        silence();
+        return;
+    }
+
+    // The input device's buffers and ours don't come in a known order (nor, with two devices, at
+    // exactly the same rate): read a buffer behind what it wrote, and never fall further behind
+    const uint64_t w { m_inWrite.load(std::memory_order_acquire) };
+    uint64_t r { m_inRead.load(std::memory_order_relaxed) };
+    uint64_t available { w - r };
+    const uint64_t target { uint64_t(frames) + uint64_t(std::max(quantum, frames)) };
+
+    if (!m_inPrimed && available < target)
+    {
+        silence();
+        return;
+    }
+
+    m_inPrimed = true;
+
+    if (available < uint64_t(frames))
+    {
+        m_inPrimed = false; // Underrun: wait for a buffer again
+        silence();
+        return;
+    }
+
+    if (available > target + uint64_t(std::max(quantum, frames)) * 3)
+    {
+        r = w - target;
+        available = target;
+    }
+
+    for (int i = 0; i < frames; i++)
+    {
+        const float *frame { &m_inRing[((r + uint64_t(i)) & (InputRingFrames - 1)) * size_t(ch)] };
+
+        for (int c = 0; c < ch; c++)
+            m_inBufs[c][i] = frame[c];
+    }
+
+    m_inRead.store(r + uint64_t(frames), std::memory_order_release);
+    m_inBacklog = int(available - uint64_t(frames));
+    m_inLate.store(m_inBacklog, std::memory_order_relaxed);
+}
+
+void Engine::click(int64_t pos, int frames, int64_t origin) noexcept
+{
+    const double fpb { m_current ? m_current->framesPerBeat : 0.0 };
+
+    if (fpb < 16.0)
+        return;
+
+    const int beatsPerBar { std::max(1, m_current->beatsPerBar) };
+    const int length { m_rate / 16 }; // About 60 ms
+
+    // The next beat
+    int64_t k { int64_t(std::ceil(double(pos - origin) / fpb)) };
+    int64_t next { origin + std::llround(double(k) * fpb) };
+
+    if (next < pos)
+        next = origin + std::llround(double(++k) * fpb);
+
+    for (int i = 0; i < frames; i++)
+    {
+        if (pos + i == next)
+        {
+            m_clickAge = 0;
+            m_clickAccent = ((k % beatsPerBar) + beatsPerBar) % beatsPerBar == 0;
+            next = origin + std::llround(double(++k) * fpb);
+        }
+
+        if (m_clickAge < 0)
+        {
+            // Nothing until the next beat
+            if (next >= pos + frames)
+                break;
+
+            i = int(next - pos) - 1;
+            continue;
+        }
+
+        if (m_clickAge >= length)
+        {
+            m_clickAge = -1;
+            continue;
+        }
+
+        // A short, bright tick: a decaying sine, higher on the bar's first beat
+        const float t { float(m_clickAge) / float(m_rate) };
+        const float freq { m_clickAccent ? 1568.f : 1046.5f };
+        const float v { std::sin(6.2831853f * freq * t) * std::exp(-t * 70.f) * (m_clickAccent ? 0.5f : 0.33f) };
+
+        m_bufs[0][i] += v;
+
+        if (m_channels > 1)
+            m_bufs[1][i] += v;
+
+        m_clickAge++;
+    }
+}
+
+void Engine::record(int64_t countIn) noexcept
+{
+    m_countInTotal.store(std::max<int64_t>(0, countIn));
+    m_countIn.store(std::max<int64_t>(0, countIn));
+    m_recording.store(true);
 }
 
 void Engine::interleave(float *out, int frames) noexcept
@@ -621,6 +843,189 @@ void Engine::interleave(float *out, int frames) noexcept
     }
 }
 
+/* --------------------------------------------- MIDI -------------------------------------------- */
+
+std::bitset<128> Engine::midiKeys() const noexcept
+{
+    std::bitset<128> keys;
+
+    for (int half = 0; half < 2; half++)
+    {
+        const uint64_t bits { m_midiDown[half].load(std::memory_order_relaxed) };
+
+        for (int k = 0; k < 64; k++)
+            if (bits & (uint64_t(1) << k))
+                keys.set(size_t(half * 64 + k));
+    }
+
+    return keys;
+}
+
+int Engine::readRecordedMidi(RecordedMidi *out, int max) noexcept
+{
+    const uint32_t write { m_recordedWrite.load(std::memory_order_acquire) };
+    uint32_t read { m_recordedRead.load(std::memory_order_relaxed) };
+    int n { 0 };
+
+    while (read != write && n < max)
+        out[n++] = m_recorded[read++ % RecordedRingSize];
+
+    m_recordedRead.store(read, std::memory_order_release);
+    return n;
+}
+
+void Engine::routeMidi(int64_t pos, bool record) noexcept
+{
+    MidiInput *input { m_midiInput.load(std::memory_order_acquire) };
+
+    if (!input)
+        return;
+
+    MidiMessage messages[256];
+    const int count { input->read(messages, 256) };
+
+    if (count == 0)
+        return;
+
+    // What plays: the selected track's instrument, and those of the tracks monitored
+    Instrument *targets[MaxMidiTargets];
+    int targetCount { 0 };
+
+    if (m_current)
+    {
+        const uint64_t id { m_midiTrack.load(std::memory_order_relaxed) };
+
+        for (const auto &t : m_current->tracks)
+            if (t.instrument && (t.id == id || t.midiMonitor) && targetCount < MaxMidiTargets)
+                targets[targetCount++] = t.instrument.get();
+    }
+
+    uint64_t down[2] { m_midiDown[0].load(std::memory_order_relaxed), m_midiDown[1].load(std::memory_order_relaxed) };
+
+    for (int i = 0; i < count; i++)
+    {
+        const MidiMessage &m { messages[i] };
+        const uint8_t type { uint8_t(m.status & 0xF0) };
+        const int key { m.data1 };
+        const bool noteOn { type == 0x90 && m.data2 > 0 };
+        const bool noteOff { type == 0x80 || (type == 0x90 && m.data2 == 0) };
+        const bool pedal { type == 0xB0 && key == 64 };
+
+        // Recorded: notes and the pedal, for the tracks recording
+        if (record && m_current && (noteOn || noteOff || pedal))
+            for (const auto &t : m_current->tracks)
+            {
+                if (!t.midiRecord)
+                    continue;
+
+                const uint32_t write { m_recordedWrite.load(std::memory_order_relaxed) };
+
+                if (write - m_recordedRead.load(std::memory_order_acquire) >= RecordedRingSize)
+                    break;
+
+                m_recorded[write % RecordedRingSize] = { t.id, pos, m };
+                m_recordedWrite.store(write + 1, std::memory_order_release);
+            }
+
+        if (noteOn)
+        {
+            // A key held again (or still sounding on the pedal): its notes stop first
+            midiNoteOff(key);
+
+            if (targetCount == 0)
+                continue;
+
+            HeldKey &held { m_midiHeld[key] };
+
+            for (int t = 0; t < targetCount; t++)
+            {
+                held.targets[t] = targets[t];
+                targets[t]->liveNote(uint8_t(key), m.data2);
+            }
+
+            held.count = targetCount;
+            m_midiSustained.reset(size_t(key));
+            down[key / 64] |= uint64_t(1) << (key % 64);
+        }
+        else if (noteOff)
+        {
+            down[key / 64] &= ~(uint64_t(1) << (key % 64));
+
+            if (m_sustain && m_midiHeld[key].count > 0)
+                m_midiSustained.set(size_t(key));
+            else
+                midiNoteOff(key);
+        }
+        else if (pedal)
+        {
+            // Sustain pedal: released notes keep sounding until it's let go
+            m_sustain = m.data2 >= 64;
+
+            if (!m_sustain)
+            {
+                for (int k = 0; k < 128; k++)
+                    if (m_midiSustained.test(size_t(k)))
+                        midiNoteOff(k);
+
+                m_midiSustained.reset();
+            }
+        }
+        else if (type == 0xB0 && (key == 120 || key == 123))
+        {
+            // All Sound Off, All Notes Off
+            for (int k = 0; k < 128; k++)
+                midiNoteOff(k);
+
+            m_midiSustained.reset();
+            down[0] = down[1] = 0;
+        }
+    }
+
+    m_midiDown[0].store(down[0], std::memory_order_relaxed);
+    m_midiDown[1].store(down[1], std::memory_order_relaxed);
+}
+
+void Engine::midiNoteOff(int key) noexcept
+{
+    HeldKey &held { m_midiHeld[key] };
+
+    for (int t = 0; t < held.count; t++)
+        held.targets[t]->liveNote(uint8_t(key), 0);
+
+    held.count = 0;
+}
+
+void Engine::dropMidiTargets(const MixSnapshot &next) noexcept
+{
+    // The held instruments are all in m_current (still alive here): those that aren't in next
+    // get their note offs, in case something else keeps them, and are forgotten
+    for (int key = 0; key < 128; key++)
+    {
+        HeldKey &held { m_midiHeld[key] };
+        int kept { 0 };
+
+        for (int t = 0; t < held.count; t++)
+        {
+            Instrument *target { held.targets[t] };
+            bool found { false };
+
+            for (const auto &track : next.tracks)
+                if (track.instrument.get() == target)
+                {
+                    found = true;
+                    break;
+                }
+
+            if (found)
+                held.targets[kept++] = target;
+            else
+                target->liveNote(uint8_t(key), 0);
+        }
+
+        held.count = kept;
+    }
+}
+
 void Engine::process(float *out, int frames) noexcept
 {
 #if defined(__SSE__)
@@ -631,6 +1036,8 @@ void Engine::process(float *out, int frames) noexcept
     // The newest snapshot, if there's one. The old one goes back to the main thread to be freed
     if (MixSnapshot *next { m_pending.exchange(nullptr, std::memory_order_acq_rel) })
     {
+        dropMidiTargets(*next);
+
         if (m_current)
         {
             bool queued { false };
@@ -668,27 +1075,33 @@ void Engine::process(float *out, int frames) noexcept
             Mixer::ReleaseNotes(*m_current);
     }
 
+    routeMidi(pos, playing && m_recording.load(std::memory_order_relaxed) && m_countIn.load(std::memory_order_relaxed) <= 0);
+
     if (!m_current || (!playing && !m_wasPlaying))
     {
-        if (m_current && m_current->hasPlugins)
+        // Stopped. Plug-ins keep running on silence (tails ring out, parameter changes arrive) and
+        // monitored inputs are heard
+        const bool run { m_current && (m_current->hasPlugins || m_current->live) };
+
+        for (int done = 0; done < frames; )
         {
-            // Stopped, with plug-ins: they keep running on silence (tails ring out, parameter changes arrive)
-            for (int done = 0; done < frames; )
+            const int n { std::min(frames - done, int(Mixer::MaxBlock)) };
+            pullInput(n, frames);
+
+            if (run)
             {
-                const int n { std::min(frames - done, int(Mixer::MaxBlock)) };
+                m_mixer.setInputs(m_inBufs, m_inputs);
                 m_mixer.process(*m_current, pos, n, m_bufs, m_channels, 1.f, 1.f, false);
                 interleave(out + size_t(done) * size_t(m_channels), n);
-
-                done += n;
             }
-        }
-        else
-        {
-            std::memset(out, 0, sizeof(float) * size_t(m_channels) * size_t(frames));
+            else
+                std::memset(out + size_t(done) * size_t(m_channels), 0, sizeof(float) * size_t(m_channels) * size_t(n));
 
-            if (m_current)
-                m_mixer.idle(*m_current, frames);
+            done += n;
         }
+
+        if (m_current && !run)
+            m_mixer.idle(*m_current, frames);
 
         m_wasPlaying = false;
         return;
@@ -699,12 +1112,32 @@ void Engine::process(float *out, int frames) noexcept
 
     int done { 0 };
 
+    const bool recording { m_recording.load(std::memory_order_relaxed) };
+
     while (done < frames)
     {
         int n { std::min(frames - done, int(Mixer::MaxBlock)) };
 
-        // The cycle's end falls inside this block: play up to it, then go on from its start
-        const bool cycle { m_cycle.load(std::memory_order_relaxed) };
+        // Count-in: only the click (and the inputs being monitored), the playhead held
+        if (const int64_t left { m_countIn.load(std::memory_order_relaxed) }; playing && left > 0)
+        {
+            n = int(std::min<int64_t>(n, left));
+            pullInput(n, frames);
+            m_mixer.setInputs(m_inBufs, m_inputs);
+            m_mixer.process(*m_current, pos, n, m_bufs, m_channels, 1.f, 1.f, false);
+            click(m_countInTotal.load(std::memory_order_relaxed) - left, n, 0);
+            interleave(out + size_t(done) * size_t(m_channels), n);
+
+            // Unless the main thread stopped it meanwhile
+            int64_t expected { left };
+            m_countIn.compare_exchange_strong(expected, left - n, std::memory_order_relaxed);
+            done += n;
+            continue;
+        }
+
+        // The cycle's end falls inside this block: play up to it, then go on from its start.
+        // Not while recording: a recording goes straight on
+        const bool cycle { m_cycle.load(std::memory_order_relaxed) && !recording };
         const int64_t cStart { m_cycleStart.load(std::memory_order_relaxed) }, cEnd { m_cycleEnd.load(std::memory_order_relaxed) };
 
         if (cycle && playing && cEnd > cStart)
@@ -728,7 +1161,19 @@ void Engine::process(float *out, int frames) noexcept
             from = 0.f;
 
         m_fadeIn = false;
+        pullInput(n, frames);
+        m_mixer.setInputs(m_inBufs, m_inputs);
         m_mixer.process(*m_current, pos, n, m_bufs, m_channels, from, to);
+
+        // What the record enabled tracks get, as it's played
+        if (recording && playing)
+            for (const MixTrack &t : m_current->tracks)
+                if (t.record)
+                    t.record->write(m_inBufs, m_inputs, n, pos, m_inBacklog);
+
+        if (playing && m_metronome.load(std::memory_order_relaxed))
+            click(pos, n, 0);
+
         interleave(out + size_t(done) * size_t(m_channels), n);
 
         pos += n;
@@ -757,13 +1202,13 @@ void Engine::process(float *out, int frames) noexcept
 namespace
 {
 
-// The default output and input devices: their names and channels (asked to PipeWire once, at start)
+// PipeWire's audio devices: their names, channels and the defaults (asked with a round trip)
 struct DeviceQuery
 {
     struct Node
     {
         DeviceQuery *query;
-        std::string name, mediaClass, position;
+        std::string name, description, mediaClass, position;
         int channels { 0 };
         pw_proxy *proxy {};
         spa_hook listener {};
@@ -777,24 +1222,10 @@ struct DeviceQuery
     std::vector<std::unique_ptr<Node>> nodes;
     std::string defaultSink, defaultSource;
     int seq { 0 }, rounds { 0 };
-
-    const Node *find(const std::string &name, const char *mediaClass) const
-    {
-        const Node *first {};
-
-        for (const auto &n : nodes)
-            if (n->mediaClass == mediaClass)
-            {
-                if (n->name == name)
-                    return n.get();
-
-                if (!first)
-                    first = n.get();
-            }
-
-        return first;
-    }
 };
+
+bool IsOutput(const std::string &mediaClass) { return mediaClass == "Audio/Sink" || mediaClass == "Audio/Duplex"; }
+bool IsInput(const std::string &mediaClass) { return mediaClass == "Audio/Source" || mediaClass == "Audio/Source/Virtual" || mediaClass == "Audio/Duplex"; }
 
 // {"name":"alsa_output…"} → alsa_output…
 std::string MetadataName(const char *value)
@@ -857,7 +1288,7 @@ const pw_registry_events RegistryEvents {
         {
             const char *mediaClass { spa_dict_lookup(props, PW_KEY_MEDIA_CLASS) };
 
-            if (!mediaClass || (strcmp(mediaClass, "Audio/Sink") != 0 && strcmp(mediaClass, "Audio/Source") != 0))
+            if (!mediaClass || (!IsOutput(mediaClass) && !IsInput(mediaClass)))
                 return;
 
             auto node { std::make_unique<DeviceQuery::Node>() };
@@ -866,6 +1297,13 @@ const pw_registry_events RegistryEvents {
 
             if (const char *name { spa_dict_lookup(props, PW_KEY_NODE_NAME) })
                 node->name = name;
+
+            if (const char *description { spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION) })
+                node->description = description;
+            else if (const char *nick { spa_dict_lookup(props, PW_KEY_NODE_NICK) })
+                node->description = nick;
+            else
+                node->description = node->name;
 
             node->proxy = static_cast<pw_proxy*>(pw_registry_bind(q.registry, id, type, PW_VERSION_NODE, 0));
 
@@ -910,21 +1348,50 @@ const pw_core_events CoreEvents {
     .add_mem = nullptr, .remove_mem = nullptr, .bound_props = nullptr
 };
 
-struct DeviceInfo
+struct FoundNode
 {
-    std::string sink;
-    std::vector<uint32_t> positions; ///< Of the sink's channels
-    int inputs { 2 };
+    std::string name, description, mediaClass, position;
+    int channels { 0 };
 };
 
-DeviceInfo QueryDevices()
+struct Found
 {
-    DeviceInfo info;
+    std::vector<FoundNode> nodes;
+    std::string defaultSink, defaultSource;
+
+    // The one named @p name, else the default, else the first (null: none)
+    const FoundNode *pick(const std::string &name, bool output) const
+    {
+        const FoundNode *def {}, *first {};
+
+        for (const auto &n : nodes)
+        {
+            if (output ? !IsOutput(n.mediaClass) : !IsInput(n.mediaClass))
+                continue;
+
+            if (!name.empty() && n.name == name)
+                return &n;
+
+            if (n.name == (output ? defaultSink : defaultSource))
+                def = &n;
+
+            if (!first)
+                first = &n;
+        }
+
+        return def ? def : first;
+    }
+};
+
+Found QueryPipeWire()
+{
+    pw_init(nullptr, nullptr); // Counted: Devices() may come before any Engine
+    Found found;
     DeviceQuery q;
     q.loop = pw_main_loop_new(nullptr);
 
     if (!q.loop)
-        return info;
+        return found;
 
     pw_context *context { pw_context_new(pw_main_loop_get_loop(q.loop), nullptr, 0) };
     q.core = context ? pw_context_connect(context, nullptr, 0) : nullptr;
@@ -944,33 +1411,12 @@ DeviceInfo QueryDevices()
         pw_loop_update_timer(pw_main_loop_get_loop(q.loop), timeout, &value, nullptr, false);
         pw_main_loop_run(q.loop);
 
-        if (const DeviceQuery::Node *sink { q.find(q.defaultSink, "Audio/Sink") })
-        {
-            info.sink = sink->name;
-            std::string list { sink->position };
-
-            for (char &c : list)
-                if (c == ',' || c == '[' || c == ']')
-                    c = ' ';
-
-            std::istringstream names { list };
-
-            for (std::string name; names >> name && info.positions.size() < size_t(MaxDeviceChannels); )
-                info.positions.push_back(spa_type_audio_channel_from_short_name(name.c_str()));
-
-            if (int(info.positions.size()) != sink->channels && sink->channels > 0)
-                info.positions.clear();
-
-            // Channels but no positions: numbered ones
-            for (int i = 0; info.positions.empty() && i < std::min(sink->channels, MaxDeviceChannels); i++)
-                info.positions.push_back(SPA_AUDIO_CHANNEL_AUX0 + uint32_t(i));
-        }
-
-        if (const DeviceQuery::Node *source { q.find(q.defaultSource, "Audio/Source") }; source && source->channels > 0)
-            info.inputs = std::min(source->channels, MaxDeviceChannels);
+        found.defaultSink = q.defaultSink;
+        found.defaultSource = q.defaultSource;
 
         for (auto &n : q.nodes)
         {
+            found.nodes.push_back({ n->name, n->description, n->mediaClass, n->position, n->channels });
             spa_hook_remove(&n->listener);
             pw_proxy_destroy(n->proxy);
         }
@@ -991,29 +1437,111 @@ DeviceInfo QueryDevices()
         pw_context_destroy(context);
 
     pw_main_loop_destroy(q.loop);
+    return found;
+}
 
-    // A mono device (or none found): stereo, PipeWire mixes it down
-    if (info.positions.size() < 2)
-        info.positions = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR };
+// The channel positions of a device ("[ FL, FR ]"), numbered ones if it doesn't say, stereo for
+// mono devices or none (PipeWire mixes it down)
+std::vector<uint32_t> Positions(const FoundNode *node)
+{
+    std::vector<uint32_t> positions;
 
-    return info;
+    if (node)
+    {
+        std::string list { node->position };
+
+        for (char &c : list)
+            if (c == ',' || c == '[' || c == ']')
+                c = ' ';
+
+        std::istringstream names { list };
+
+        for (std::string name; names >> name && positions.size() < size_t(MaxDeviceChannels); )
+            positions.push_back(spa_type_audio_channel_from_short_name(name.c_str()));
+
+        if (int(positions.size()) != node->channels && node->channels > 0)
+            positions.clear();
+
+        for (int i = 0; positions.empty() && i < std::min(node->channels, MaxDeviceChannels); i++)
+            positions.push_back(SPA_AUDIO_CHANNEL_AUX0 + uint32_t(i));
+    }
+
+    if (positions.size() < 2)
+        positions = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR };
+
+    return positions;
+}
+
+const spa_pod *AudioFormat(spa_pod_builder &builder, int rate, const std::vector<uint32_t> &positions)
+{
+    spa_audio_info_raw info {};
+    info.format = SPA_AUDIO_FORMAT_F32;
+    info.rate = uint32_t(rate);
+    info.channels = uint32_t(positions.size());
+
+    for (size_t c = 0; c < positions.size() && c < SPA_AUDIO_MAX_CHANNELS; c++)
+        info.position[c] = positions[c];
+
+    return spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &info);
 }
 
 }
 
-bool Engine::start(int sampleRate) noexcept
+AudioDevices Engine::Devices() noexcept
+{
+    const Found found { QueryPipeWire() };
+    AudioDevices devices;
+    devices.defaultOutput = found.defaultSink;
+    devices.defaultInput = found.defaultSource;
+
+    for (const auto &n : found.nodes)
+    {
+        const AudioDevice d { n.name, n.description, n.channels };
+
+        if (IsOutput(n.mediaClass))
+            devices.outputs.push_back(d);
+
+        if (IsInput(n.mediaClass))
+            devices.inputs.push_back(d);
+    }
+
+    const auto byName { [](const AudioDevice &a, const AudioDevice &b){ return a.description < b.description; } };
+    std::sort(devices.outputs.begin(), devices.outputs.end(), byName);
+    std::sort(devices.inputs.begin(), devices.inputs.end(), byName);
+    return devices;
+}
+
+bool Engine::start(int sampleRate, const AudioSetup &setup) noexcept
 {
     stop();
     m_rate = sampleRate;
+    m_setup = setup;
+    m_setup.bufferSize = std::clamp(setup.bufferSize, 16, 8192);
+    m_quantum.store(0);
 
-    // As many channels as the default output device: outputs past 1-2 are its other outputs
-    const DeviceInfo device { QueryDevices() };
-    m_channels = int(device.positions.size());
-    m_inputs = device.inputs;
+    // As many channels as the output device: outputs past 1-2 are its other outputs
+    const Found found { QueryPipeWire() };
+    const FoundNode *sink { found.pick(setup.output, true) }, *source { found.pick(setup.input, false) };
+    const std::vector<uint32_t> positions { Positions(sink) };
+    m_channels = int(positions.size());
+    m_sourcePositions = Positions(source);
+    m_source = source ? source->name : std::string();
+    m_inputs = int(m_sourcePositions.size());
+
     m_buf.assign(size_t(m_channels) * Mixer::MaxBlock, 0.f);
 
     for (int c = 0; c < m_channels; c++)
         m_bufs[c] = m_buf.data() + size_t(c) * Mixer::MaxBlock;
+
+    m_inBuf.assign(size_t(m_inputs) * Mixer::MaxBlock, 0.f);
+
+    for (int c = 0; c < m_inputs; c++)
+        m_inBufs[c] = m_inBuf.data() + size_t(c) * Mixer::MaxBlock;
+
+    m_inRing.assign(size_t(m_inputs) * InputRingFrames, 0.f);
+    m_inWrite.store(0);
+    m_inRead.store(0);
+    m_inPrimed = false;
 
     m_loop = pw_thread_loop_new("levels-audio", nullptr);
 
@@ -1024,7 +1552,7 @@ bool Engine::start(int sampleRate) noexcept
     events.version = PW_VERSION_STREAM_EVENTS;
     events.process = &Engine::OnProcess;
 
-    const std::string latency { "1024/" + std::to_string(sampleRate) };
+    const std::string latency { std::to_string(m_setup.bufferSize) + "/" + std::to_string(sampleRate) };
     auto *props { pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Playback",
@@ -1035,8 +1563,8 @@ bool Engine::start(int sampleRate) noexcept
         PW_KEY_NODE_LATENCY, latency.c_str(),
         nullptr) };
 
-    if (!device.sink.empty())
-        pw_properties_set(props, PW_KEY_TARGET_OBJECT, device.sink.c_str());
+    if (sink)
+        pw_properties_set(props, PW_KEY_TARGET_OBJECT, sink->name.c_str());
 
     pw_thread_loop_lock(m_loop);
     m_stream = pw_stream_new_simple(pw_thread_loop_get_loop(m_loop), "Levels Pro", props, &events, this);
@@ -1047,14 +1575,7 @@ bool Engine::start(int sampleRate) noexcept
         uint8_t buffer[1024];
         spa_pod_builder builder;
         spa_pod_builder_init(&builder, buffer, sizeof(buffer));
-        spa_audio_info_raw info {};
-        info.format = SPA_AUDIO_FORMAT_F32;
-        info.rate = uint32_t(sampleRate);
-        info.channels = uint32_t(m_channels);
-
-        for (int c = 0; c < m_channels; c++)
-            info.position[c] = device.positions[size_t(c)];
-        const spa_pod *params[1] { spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &info) };
+        const spa_pod *params[1] { AudioFormat(builder, sampleRate, positions) };
 
         ok = pw_stream_connect(m_stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
             pw_stream_flags(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS),
@@ -1068,8 +1589,88 @@ bool Engine::start(int sampleRate) noexcept
 
     if (!ok)
         stop();
+    else if (m_wantCapture)
+        setCapture(true);
 
     return ok;
+}
+
+void Engine::setCapture(bool capture) noexcept
+{
+    m_wantCapture = capture;
+
+    if (!m_loop || capture == (m_capture != nullptr))
+        return;
+
+    if (!capture)
+    {
+        m_inputOn.store(false, std::memory_order_release);
+        pw_thread_loop_lock(m_loop);
+        pw_stream_destroy(m_capture);
+        pw_thread_loop_unlock(m_loop);
+        m_capture = nullptr;
+        return;
+    }
+
+    static pw_stream_events events {};
+    events.version = PW_VERSION_STREAM_EVENTS;
+    events.process = &Engine::OnCapture;
+
+    const std::string latency { std::to_string(m_setup.bufferSize) + "/" + std::to_string(m_rate) };
+    auto *props { pw_properties_new(
+        PW_KEY_MEDIA_TYPE, "Audio",
+        PW_KEY_MEDIA_CATEGORY, "Capture",
+        PW_KEY_MEDIA_ROLE, "Production",
+        PW_KEY_APP_NAME, "Levels Pro",
+        PW_KEY_APP_ID, "org.cuarzo.LevelsPro",
+        PW_KEY_NODE_NAME, "Levels Pro Input",
+        PW_KEY_NODE_LATENCY, latency.c_str(),
+        nullptr) };
+
+    if (!m_source.empty())
+        pw_properties_set(props, PW_KEY_TARGET_OBJECT, m_source.c_str());
+
+    pw_thread_loop_lock(m_loop);
+    m_capture = pw_stream_new_simple(pw_thread_loop_get_loop(m_loop), "Levels Pro Input", props, &events, this);
+
+    if (m_capture)
+    {
+        uint8_t buffer[1024];
+        spa_pod_builder builder;
+        spa_pod_builder_init(&builder, buffer, sizeof(buffer));
+        const spa_pod *params[1] { AudioFormat(builder, m_rate, m_sourcePositions) };
+
+        if (pw_stream_connect(m_capture, PW_DIRECTION_INPUT, PW_ID_ANY,
+                pw_stream_flags(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS),
+                params, 1) < 0)
+        {
+            pw_stream_destroy(m_capture);
+            m_capture = nullptr;
+        }
+    }
+
+    pw_thread_loop_unlock(m_loop);
+    m_inputOn.store(m_capture != nullptr, std::memory_order_release);
+}
+
+Engine::Latency Engine::latency() const noexcept
+{
+    const auto seconds { [this](pw_stream *stream) -> double {
+        pw_time t {};
+
+        if (!stream || pw_stream_get_time_n(stream, &t, sizeof(t)) < 0 || t.rate.denom == 0)
+            return 0.0;
+
+        return double(t.delay) * double(t.rate.num) / double(t.rate.denom) + double(t.buffered) / double(m_rate);
+    } };
+
+    Latency l;
+    l.output = seconds(m_stream);
+
+    if (m_capture)
+        l.input = seconds(m_capture) + double(m_inLate.load(std::memory_order_relaxed)) / double(m_rate);
+
+    return l;
 }
 
 void Engine::stop() noexcept
@@ -1077,8 +1678,14 @@ void Engine::stop() noexcept
     if (m_loop)
         pw_thread_loop_stop(m_loop);
 
+    if (m_capture)
+        pw_stream_destroy(m_capture);
+
     if (m_stream)
         pw_stream_destroy(m_stream);
+
+    m_capture = nullptr;
+    m_inputOn.store(false);
 
     if (m_loop)
         pw_thread_loop_destroy(m_loop);
@@ -1086,6 +1693,15 @@ void Engine::stop() noexcept
     m_stream = nullptr;
     m_loop = nullptr;
     m_wasPlaying = false;
+
+    // The audio thread is gone: the keys it held are let go
+    for (int key = 0; key < 128; key++)
+        midiNoteOff(key);
+
+    m_midiSustained.reset();
+    m_sustain = false;
+    m_midiDown[0].store(0);
+    m_midiDown[1].store(0);
 }
 
 void Engine::publish(std::unique_ptr<MixSnapshot> snapshot) noexcept

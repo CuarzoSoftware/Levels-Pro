@@ -3,6 +3,7 @@
 #include <CZ/skia/core/SkFontMetrics.h>
 #include <CZ/skia/core/SkFontMgr.h>
 #include <CZ/skia/core/SkRRect.h>
+#include <CZ/skia/core/SkPathBuilder.h>
 #include <CZ/skia/core/SkTypeface.h>
 #include <CZ/skia/src/base/SkUTF.h>
 #include <CZ/skia/core/SkColorFilter.h>
@@ -258,5 +259,50 @@ void DrawPlate(SkCanvas &c, const SkRect &rect, SkColor color, float radius, boo
     c.restore();
 }
 
+void DrawCheckbox(SkCanvas &c, const SkRect &box, bool on, std::string_view label, bool enabled) noexcept
+{
+    const SkRect square { SkRect::MakeXYWH(box.left(), box.centerY() - 7.f, 14.f, 14.f) };
+    FillRRect(c, square, 3.f, !enabled ? 0xFF4A4A4A : on ? 0xFF2F7BEA : 0xFF5C5C5C);
+
+    if (on)
+    {
+        SkPaint p;
+        p.setAntiAlias(true);
+        p.setColor(enabled ? SK_ColorWHITE : GlyphDisabled);
+        p.setStyle(SkPaint::kStroke_Style);
+        p.setStrokeWidth(1.8f);
+        p.setStrokeCap(SkPaint::kRound_Cap);
+        p.setStrokeJoin(SkPaint::kRound_Join);
+        SkPathBuilder tick;
+        tick.moveTo(square.left() + 3.5f, square.centerY());
+        tick.lineTo(square.left() + 6.f, square.centerY() + 3.f);
+        tick.lineTo(square.right() - 3.f, square.top() + 3.5f);
+        c.drawPath(tick.detach(), p);
+    }
+
+    const SkFont font { Font(12.f) };
+    DrawText(c, label, square.right() + 7.f, CenterBaseline(font, box.top(), box.height()), font, enabled ? Text : GlyphDisabled);
 }
 
+void DrawPopup(SkCanvas &c, const SkRect &rect, std::string_view text, bool enabled) noexcept
+{
+    const SkFont font { Font(12.f) };
+    DrawPlate(c, rect, 0xFF505050, 5.f);
+    DrawText(c, Elide(text, font, rect.width() - 36.f), rect.left() + 9.f, CenterBaseline(font, rect.top(), rect.height()), font, enabled ? Text : GlyphDisabled);
+
+    const SkRect arrows { SkRect::MakeXYWH(rect.right() - 21.f, rect.top() + 3.f, 18.f, rect.height() - 6.f) };
+    FillRRect(c, arrows, 4.f, enabled ? 0xFF2F7BEA : 0xFF5A5A5A);
+    SkPaint pen;
+    pen.setAntiAlias(true);
+    pen.setStyle(SkPaint::kStroke_Style);
+    pen.setStrokeWidth(1.4f);
+    pen.setStrokeCap(SkPaint::kRound_Cap);
+    pen.setColor(SK_ColorWHITE);
+    const float ax { arrows.centerX() }, ay { arrows.centerY() };
+    c.drawLine(ax - 3.f, ay - 1.5f, ax, ay - 4.5f, pen);
+    c.drawLine(ax, ay - 4.5f, ax + 3.f, ay - 1.5f, pen);
+    c.drawLine(ax - 3.f, ay + 1.5f, ax, ay + 4.5f, pen);
+    c.drawLine(ax, ay + 4.5f, ax + 3.f, ay + 1.5f, pen);
+}
+
+}

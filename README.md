@@ -1,4 +1,4 @@
-<img src="design/logo/app.png" width="128" alt="Levels Pro">
+<img src="design/logo/icon.png" width="128" alt="Levels Pro">
 
 # Levels Pro
 
@@ -9,15 +9,20 @@ design of Logic Pro.
 
 For now it does the basics:
 
-- Projects: new, open, save (`.levels`).
+- Projects: new, open, save, as a folder like Logic's (`Song/Song.levels`, `Audio Files/`,
+  `Bounces/`), with the audio they use copied in.
 - Audio tracks with volume, pan, mute and solo.
 - Regions: import (WAVE and AIFF natively, anything else through ffmpeg), move, trim, split, copy,
   repeat, with snapping to the grid and undo.
 - A Tracks area and a Mixer, with sends and auxes.
 - CLAP audio effects as inserts on tracks and on the output, with their parameters drawn by the app.
 - Software instrument tracks played by built-in sounds (a synth and a drum kit, with a Library of
-  patches) or CLAP instruments; MIDI regions edited in a Piano Roll; Musical Typing; Standard MIDI
-  File import.
+  patches) or CLAP instruments; MIDI regions edited in a Piano Roll; Musical Typing; MIDI keyboards
+  (every MIDI input, with the sustain pedal; Settings › MIDI); Standard MIDI File import.
+- Audio recording, Logic style: Settings › Audio (input and output devices, I/O buffer size,
+  latency, recording delay, software monitoring), Record Enable and Input Monitoring, a count-in
+  and a metronome, takes saved as WAVE or AIFF in the project's Audio Files folder. MIDI recording on
+  software instrument tracks, which have R and I too.
 - Cycle playback, and bouncing to a WAVE file.
 
 ## Build
@@ -28,7 +33,7 @@ CLAP's headers are included (`third_party/clap`, MIT). Needs the Cuarzo framewor
 meson setup build
 meson compile -C build
 ./build/levels-tests          # headless checks of the engine and the project
-./build/levels-pro [project.levels | audio or MIDI files…]
+./build/cz-levels-pro [project.levels | audio or MIDI files…]
 ```
 
 ## Documentation

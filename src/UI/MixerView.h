@@ -97,7 +97,7 @@ private:
 class SendSlots final : public Canvas
 {
 public:
-    static constexpr float RowHeight { 17.f }, Gap { 2.f }, KnobWidth { 17.f };
+    static constexpr float RowHeight { 17.f }, Gap { 2.f }, KnobWidth { 17.f }, ArrowWidth { 13.f };
     /// @param placeholderText Whether the placeholder of a channel without sends says "Sends" (in the
     ///        Inspector: the Mixer's label column says it beside it).
     SendSlots(Session &session, uint64_t trackId, CZ::AKNode *parent, bool placeholderText) noexcept;
@@ -110,15 +110,19 @@ protected:
     void draw(SkCanvas &c, const SkSize &size) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
     void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+    void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
 
 private:
     const std::vector<Send> *sends() noexcept;
     bool onKnob(float x) const noexcept;
+    bool onArrow(float x) const noexcept;
+    void setHovered(int row) noexcept;
     int rowAt(float y) const noexcept { return int(y / (RowHeight + Gap)); }
     Session &m_session;
     uint64_t m_id;
     bool m_placeholderText;
     uint64_t m_dragging { 0 }; // The send whose knob is being dragged
+    int m_hovered { -1 };      // The send whose button the pointer is over: it shows its menu's arrow
     float m_dragStartY { 0.f }, m_dragStartPos { 0.f };
 };
 
@@ -150,7 +154,8 @@ private:
  * @brief A channel strip of the mixer: a track's, or the master's (Stereo Out: trackId 0).
  *
  * From top to bottom: the input slot, the Audio FX slots, the sends, the output slot, icon, pan knob, the fader's gain and the peak level (click it to clear it),
- * the volume fader beside the level meter, Mute and Solo, and the name on the track's color.
+ * the volume fader beside the level meter, Record Enable and Input Monitoring (audio tracks with an
+ * input), Mute and Solo, and the name on the track's color.
  */
 class ChannelStrip final : public CZ::AKSolidColor
 {
@@ -158,6 +163,7 @@ public:
     /// @param inInspector Wider, and not lighter when its track is selected (it always is).
     ChannelStrip(Session &session, uint64_t trackId, CZ::AKNode *parent, bool inInspector = false) noexcept;
     uint64_t trackId() const noexcept { return m_id; }
+    bool inInspector() const noexcept { return m_inInspector; }
     void sync() noexcept;
 
     /// How tall its content is (all strips are: their rows line up), from the sizes set in the constructor.
@@ -191,6 +197,9 @@ private:
     CZ::AKContainer m_faderRow { YGFlexDirectionRow, false, this };
     Fader m_fader { &m_faderRow };
     Meter m_meter { &m_faderRow };
+    CZ::AKContainer m_recButtons { YGFlexDirectionRow, false, this }; // Its space is kept on every strip: the rows line up
+    Button m_record { "R", &m_recButtons };
+    Button m_monitor { "I", &m_recButtons };
     CZ::AKContainer m_buttons { YGFlexDirectionRow, false, this };
     Button m_mute { "M", &m_buttons };
     Button m_solo { "S", &m_buttons };

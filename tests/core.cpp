@@ -5,6 +5,8 @@
 #include <Audio/Engine.h>
 #include <Core/Json.h>
 #include <Model/Project.h>
+#include <Model/Settings.h>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -729,6 +731,236 @@ int main()
         CHECK(p.findRegion(rid)->notes[0].start == 2 * Ppq);
         p.commitNotes();
         CHECK(p.findRegion(rid)->notes[0].start == Ppq && p.findRegion(rid)->notes[1].start == 2 * Ppq);
+    }
+
+    /* AIFF: each format written is read back */
+    {
+        const auto l { Sine(440, 48000, 0.25) }, r { Sine(660, 48000, 0.25) };
+        const float *ch[2] { l.data(), r.data() };
+
+        for (const auto format : { WavFormat::PCM16, WavFormat::PCM24, WavFormat::Float32 })
+        {
+            CHECK(WriteAiff(dir / "a.aif", ch, 2, int64_t(l.size()), 48000, format, error));
+            AudioData back;
+            CHECK(ReadAudioFile(dir / "a.aif", back, error));
+            CHECK(back.sampleRate == 48000 && back.channels.size() == 2 && back.frames() == int64_t(l.size()));
+            float worst { 0 };
+
+            for (size_t i = 0; i < l.size() && back.frames() == int64_t(l.size()); i++)
+                worst = std::max({ worst, std::abs(back.channels[0][i] - l[i]), std::abs(back.channels[1][i] - r[i]) });
+
+            CHECK(worst < 1e-4f);
+        }
+    }
+
+    /* RecordBuffer: what's written is read back in order, across the ring's end, starting where it began */
+    {
+        RecordBuffer rec { 2, 1, 1024 }; // Inputs 2-3
+        std::vector<float> in0(300, 9.f), in1(300), in2(300);
+        const float *in[3] { in0.data(), in1.data(), in2.data() };
+        std::vector<float> out[2];
+        CHECK(rec.start() == -1);
+        int64_t written { 0 };
+
+        for (int block = 0; block < 10; block++)
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                in1[size_t(i)] = float(written + i);
+                in2[size_t(i)] = -float(written + i);
+            }
+
+            rec.write(in, 3, 300, 5000 + written, 7);
+            written += 300;
+            rec.read(out);
+        }
+
+        CHECK(rec.start() == 5000 && rec.backlog() == 7 && rec.dropped() == 0);
+        CHECK(out[0].size() == 3000 && out[1].size() == 3000);
+        bool ordered { true };
+
+        for (size_t i = 0; i < out[0].size(); i++)
+            ordered &= out[0][i] == float(i) && out[1][i] == -float(i);
+
+        CHECK(ordered);
+
+        // Not read in time: what doesn't fit is dropped, not overwritten
+        for (int block = 0; block < 5; block++)
+            rec.write(in, 3, 300, 0, 0);
+
+        CHECK(rec.dropped() == 5 * 300 - 1024);
+    }
+
+    /* Input monitoring: a monitored track plays its input, a track that isn't stays silent */
+    {
+        Project p;
+        Track &t { p.addTrack("Mic") };
+        t.input = { Route::Device, 1 };
+        auto snap { p.makeSnapshot() };
+        CHECK(snap->tracks.size() == 1 && snap->tracks[0].input == 1);
+        CHECK(std::abs(snap->framesPerBeat - 24000.0) < 1e-6 && snap->beatsPerBar == 4);
+
+        const auto tone { Sine(1000, 48000, 0.08) }; // Within a block (Mixer::MaxBlock)
+        std::vector<float> zero(tone.size());
+        const float *in[2] { zero.data(), tone.data() };
+        std::vector<float> l(tone.size()), r(tone.size());
+        Mixer mixer;
+        mixer.setInputs(in, 2);
+
+        mixer.process(*snap, 0, int(tone.size()), l.data(), r.data(), 1.f, 1.f, false);
+        CHECK(Rms(l.data(), int64_t(l.size())) < 1e-6f);
+
+        snap->tracks[0].monitor = true;
+        mixer.process(*snap, 0, int(tone.size()), l.data(), r.data(), 1.f, 1.f, false);
+
+        // Mono, centered: -3 dB on each side
+        const float expected { 0.5f / std::sqrt(2.f) * 0.7071f };
+        CHECK(std::abs(Rms(l.data() + 1000, int64_t(l.size()) - 1000) - expected) < 0.01f);
+        CHECK(std::abs(Rms(r.data() + 1000, int64_t(r.size()) - 1000) - expected) < 0.01f);
+    }
+
+    /* Recording state: kept in the file, not undone; recordings are one undo step and move into the
+       project's Audio Files folder when it's saved */
+    {
+        setenv("XDG_DATA_HOME", (dir / "data").c_str(), 1);
+        Project p;
+        const uint64_t a { p.addTrack("Mic").id }, b { p.addTrack("Guitar").id };
+        p.setTrackRecordEnabled(a, true);
+        p.setTrackInputMonitoring(b, true);
+        CHECK(p.recordEnabledTracks() == std::vector<uint64_t> { a });
+
+        // No input: can't record
+        p.setTrackInput(b, { Route::None, 0 });
+        p.setTrackRecordEnabled(b, true);
+        CHECK(p.recordEnabledTracks() == std::vector<uint64_t> { a });
+        p.undo(); // The input back; R and I stay as they are
+        CHECK(p.track(a)->recordEnabled && p.track(b)->inputMonitoring && p.track(b)->canRecord());
+
+        // Two takes, recorded before the project was saved
+        const fs::path unsaved { Project::UnsavedRecordingsDir() / "today" };
+        fs::create_directories(unsaved);
+        std::vector<Project::Recording> takes;
+
+        for (const uint64_t id : { a, b })
+        {
+            auto tone { Sine(id == a ? 440 : 220, 48000, 0.5) };
+            const float *ch[1] { tone.data() };
+            const fs::path file { unsaved / (p.track(id)->name + "#01.wav") };
+            CHECK(WriteWav(file, ch, 1, int64_t(tone.size()), 48000, WavFormat::PCM24, error));
+            auto src { Source::FromSamples({ tone }, 48000, p.track(id)->name + "#01") };
+            src->path = file;
+            takes.push_back({ id, src, 48000 });
+        }
+
+        p.addRecordings(takes);
+        CHECK(p.track(a)->regions.size() == 1 && p.track(b)->regions.size() == 1);
+        CHECK(p.track(a)->regions[0].selected && p.track(b)->regions[0].selected && p.track(a)->regions[0].position == 48000);
+        p.undo();
+        CHECK(p.track(a)->regions.empty() && p.track(b)->regions.empty());
+        p.redo();
+        CHECK(p.track(a)->regions.size() == 1 && p.track(b)->regions.size() == 1);
+
+        fs::create_directories(dir / "song");
+        CHECK(p.save(dir / "song" / "Song.levels", error));
+        CHECK(fs::exists(dir / "song" / "Audio Files" / "Mic#01.wav") && fs::exists(dir / "song" / "Audio Files" / "Guitar#01.wav"));
+        CHECK(!fs::exists(unsaved / "Mic#01.wav"));
+        CHECK(p.track(a)->regions[0].source->path == dir / "song" / "Audio Files" / "Mic#01.wav");
+
+        ProjectState state;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "song" / "Song.levels", state, error, warnings));
+        CHECK(warnings.empty() && state.tracks.size() == 2);
+        CHECK(state.tracks.size() == 2 && state.tracks[0].recordEnabled && !state.tracks[0].inputMonitoring);
+        CHECK(state.tracks.size() == 2 && !state.tracks[1].recordEnabled && state.tracks[1].inputMonitoring);
+        CHECK(state.tracks.size() == 2 && state.tracks[0].regions.size() == 1 && state.tracks[0].regions[0].source &&
+              state.tracks[0].regions[0].source->frames == 24000);
+    }
+
+    /* MIDI recording: instrument tracks can be armed; a MIDI take becomes a region with its notes */
+    {
+        Project p;
+        const uint64_t keys { p.addTrack("Keys", Track::Kind::Instrument).id };
+        CHECK(p.track(keys)->canRecord() && !p.track(keys)->recordsAudio());
+        p.setTrackRecordEnabled(keys, true);
+        p.setTrackInputMonitoring(keys, true);
+        CHECK(p.track(keys)->recordEnabled && p.track(keys)->inputMonitoring);
+        CHECK(p.recordEnabledTracks() == std::vector<uint64_t> { keys });
+
+        Project::Recording take;
+        take.trackId = keys;
+        take.midi = true;
+        take.position = int64_t(p.framesPerBar());
+        take.length = int64_t(p.framesPerBar() * 2);
+        take.notes.push_back({ 0, Ppq, 60, 100 });
+        take.notes.push_back({ Ppq, Ppq / 2, 64, 90 });
+        p.addRecordings({ take });
+
+        const Track &t { *p.track(keys) };
+        CHECK(t.regions.size() == 1 && t.regions[0].midi && t.regions[0].selected);
+        CHECK(t.regions.size() == 1 && t.regions[0].position == take.position && t.regions[0].length == take.length);
+        CHECK(t.regions.size() == 1 && t.regions[0].notes.size() == 2 && t.regions[0].notes[1].pitch == 64);
+        CHECK(t.regions.size() == 1 && t.regions[0].name == "Keys");
+
+        auto snap { p.makeSnapshot() };
+        CHECK(snap->tracks.size() == 1 && snap->tracks[0].id == keys && snap->tracks[0].instrument && snap->tracks[0].input < 0);
+
+        p.undo();
+        CHECK(p.track(keys)->regions.empty());
+    }
+
+    /* Project folders: Song/Song.levels, with the audio copied into Song/Audio Files */
+    {
+        CHECK(Project::FileInFolder("/m/Song.levels") == fs::path("/m/Song/Song.levels"));
+        CHECK(Project::FileInFolder("/m/Song") == fs::path("/m/Song/Song.levels"));
+        CHECK(Project::FileInFolder("/m/Song/Song.levels") == fs::path("/m/Song/Song.levels"));
+
+        const auto tone { Sine(330, 48000, 0.3) };
+        const float *ch[1] { tone.data() };
+        fs::create_directories(dir / "elsewhere");
+        CHECK(WriteWav(dir / "elsewhere" / "kick.wav", ch, 1, int64_t(tone.size()), 48000, WavFormat::PCM16, error));
+        auto src { Source::Load(dir / "elsewhere" / "kick.wav", 48000, error) };
+        CHECK(src != nullptr);
+
+        Project p;
+        const uint64_t id { p.addTrack("Drums").id };
+        p.addRegion(id, src, 0);
+        const fs::path file { Project::FileInFolder(dir / "Beat.levels") };
+        fs::create_directories(file.parent_path());
+        CHECK(p.save(file, error));
+        CHECK(fs::exists(dir / "Beat" / "Beat.levels") && fs::is_directory(dir / "Beat" / "Bounces"));
+        CHECK(fs::exists(dir / "Beat" / "Audio Files" / "kick.wav") && fs::exists(dir / "elsewhere" / "kick.wav"));
+        CHECK(Project::ResolveProjectPath(dir / "Beat") == dir / "Beat" / "Beat.levels");
+
+        // Moved elsewhere, the folder still opens whole: its audio goes by relative path
+        fs::rename(dir / "Beat", dir / "Moved");
+        fs::remove(dir / "elsewhere" / "kick.wav");
+        ProjectState state;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(Project::ResolveProjectPath(dir / "Moved"), state, error, warnings));
+        CHECK(warnings.empty() && state.tracks.size() == 1 && state.tracks[0].regions.size() == 1);
+    }
+
+    /* Settings: saved and read back */
+    {
+        setenv("XDG_CONFIG_HOME", (dir / "config").c_str(), 1);
+        Settings s;
+        s.audio = { "alsa_output.usb", "alsa_input.usb", 128 };
+        s.recordingDelay = -12;
+        s.softwareMonitoring = false;
+        s.focusedMonitoring = true;
+        s.fileType = Settings::FileType::Aiff;
+        s.bitDepth = WavFormat::Float32;
+        s.countIn = true;
+        s.countInBars = 2;
+        s.metronome = true;
+        CHECK(s.save());
+
+        Settings back;
+        back.load();
+        CHECK(back.audio.output == "alsa_output.usb" && back.audio.input == "alsa_input.usb" && back.audio.bufferSize == 128);
+        CHECK(back.recordingDelay == -12 && !back.softwareMonitoring && back.focusedMonitoring);
+        CHECK(back.fileType == Settings::FileType::Aiff && back.bitDepth == WavFormat::Float32);
+        CHECK(back.countIn && back.countInBars == 2 && back.metronome);
     }
 
     fs::remove_all(dir);

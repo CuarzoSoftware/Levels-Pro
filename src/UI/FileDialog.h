@@ -38,7 +38,9 @@ public:
     ~FileDialog() noexcept;
 
     bool open(const std::string &title, const std::string &acceptLabel, const std::vector<Filter> &filters, bool multiple, Callback callback) noexcept;
-    bool save(const std::string &title, const std::string &suggestedName, const std::vector<Filter> &filters, Callback callback) noexcept;
+    /// @p folder: where it starts (empty: wherever the chooser likes).
+    bool save(const std::string &title, const std::string &suggestedName, const std::vector<Filter> &filters, Callback callback,
+              const std::filesystem::path &folder = {}) noexcept;
     bool busy() const noexcept { return m_busy; }
 
     /// The window the chooser opens over, as the portal names it ("wayland:<handle>"); empty: none
@@ -46,7 +48,7 @@ public:
 
 private:
     bool request(const char *method, const std::string &title, const std::string &acceptLabel, const std::string &currentName,
-                 const std::vector<Filter> &filters, bool multiple, Callback callback) noexcept;
+                 const std::vector<Filter> &filters, bool multiple, Callback callback, const std::filesystem::path &folder = {}) noexcept;
     void response(sd_bus_message *m) noexcept;
     void end() noexcept;
 

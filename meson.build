@@ -1,5 +1,5 @@
 project(
-    'levels-pro',
+    'cz-levels-pro',
     'c', 'cpp',
     version : '0.1.0',
     meson_version: '>= 0.60.0',
@@ -10,12 +10,13 @@ project(
     ]
 )
 
-cz_core_dep     = dependency('cz-core')
-cz_skia_dep     = dependency('cz-skia', include_type: 'system')
-cz_ream_dep     = dependency('cz-ream')
-cz_kay_dep      = dependency('cz-kay')
-cz_marco_dep    = dependency('cz-marco')
-cz_heaven_dep   = dependency('cz-heaven-client')
+# Installed, or built with it in the Cuarzo tree (subprojects/cz-levels-pro)
+cz_core_dep     = dependency('cz-core', fallback : ['cz-core', 'cz_core_dep'])
+cz_skia_dep     = dependency('cz-skia', fallback : ['cz-skia', 'cz_skia_dep'], include_type: 'system')
+cz_ream_dep     = dependency('cz-ream', fallback : ['cz-ream', 'cz_ream_dep'])
+cz_kay_dep      = dependency('cz-kay', fallback : ['cz-kay', 'cz_kay_dep'])
+cz_marco_dep    = dependency('cz-marco', fallback : ['cz-marco', 'cz_marco_dep'])
+cz_heaven_dep   = dependency('cz-heaven-client', fallback : ['cz-heaven', 'cz_heaven_client_dep'])
 pipewire_dep    = dependency('libpipewire-0.3', include_type: 'system')
 systemd_dep     = dependency(['libsystemd', 'libelogind', 'basu'])
 threads_dep     = dependency('threads')
@@ -41,11 +42,14 @@ inc = include_directories('src')
 clap_inc = include_directories('third_party/clap/include', is_system : true) # CLAP's headers (MIT)
 dl_dep = meson.get_compiler('cpp').find_library('dl', required : false)
 
-# Cursors drawn by the app (the Loop pointer): needs a Marco with MApp::setCursorImage()
+# Cursors drawn by the app (the Loop pointer): needs a Marco with MApp::setCursorImage(). The
+# Marco built with it in the Cuarzo tree has it (and can't be probed: it isn't built yet)
 cpp = meson.get_compiler('cpp')
 ui_args = []
 
-if cpp.compiles('''
+if cz_marco_dep.type_name() == 'internal'
+    ui_args += '-DLV_CURSOR_IMAGE'
+elif cpp.compiles('''
     #include <CZ/Marco/MApp.h>
     auto probe = &CZ::MApp::setCursorImage;
     int main() { return 0; }''', dependencies : [cz_marco_dep, cz_kay_dep, cz_core_dep, cz_skia_dep, cz_ream_dep], name : 'MApp::setCursorImage()')
@@ -63,7 +67,9 @@ core_sources = files(
     'src/Audio/Drums.cpp',
     'src/Audio/Bounce.cpp',
     'src/Audio/MidiFile.cpp',
+    'src/Audio/MidiInput.cpp',
     'src/Model/Project.cpp',
+    'src/Model/Settings.cpp',
     'src/Plugins/ClapHost.cpp',
 )
 
@@ -79,7 +85,7 @@ core_dep = declare_dependency(
     dependencies : [cz_core_dep, cz_skia_dep, pipewire_dep, threads_dep])
 
 executable(
-    'levels-pro',
+    'cz-levels-pro',
     sources : run_command('find', './src/UI', './src/main.cpp', '-type', 'f', '-name', '*.cpp', check : true).stdout().strip().split('\n') + [gestures_h, gestures_c, foreign_h, foreign_c],
     include_directories : inc,
     cpp_args : ui_args,
@@ -101,4 +107,4 @@ test('core', executable(
 
 install_data('data/org.cuarzo.LevelsPro.desktop', install_dir : get_option('datadir') / 'applications')
 install_data('data/org.cuarzo.LevelsPro.xml', install_dir : get_option('datadir') / 'mime/packages') # The .levels file type
-install_data('design/logo/app.png', rename : 'org.cuarzo.LevelsPro.png', install_dir : get_option('datadir') / 'icons/hicolor/512x512/apps')
+install_data('design/logo/icon.png', rename : 'org.cuarzo.LevelsPro.png', install_dir : get_option('datadir') / 'icons/hicolor/512x512/apps') # The speaker, no box

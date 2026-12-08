@@ -1,7 +1,7 @@
 # Interaction
 
 Logic's conventions, with ⌘ meaning **Ctrl** (Cuarzo's primary shortcut modifier) and ⌥ **Alt**.
-Every command is in the global menu bar too (File, Edit, Track, Navigate, View).
+Every command is in the global menu bar too (File, Edit, Track, Navigate, Record, View).
 File > Open Recent lists the last 10 projects opened or saved (most recent first, files that no
 longer exist left out, the folder added to names listed twice) and ends with Clear Menu. The list
 is kept in `~/.local/state/levels-pro/recent.json` and read each time the menu opens, so all
@@ -19,6 +19,7 @@ instances share it.
 | Instrument track's lane | Double click on empty space | Creates a one bar MIDI region |
 | Region, right edge of its name strip | Drag | Loops it up to where it's dragged (the Loop pointer shows) |
 | Region, workspace, header | Right click | Context menu |
+| Popup, slot or button with a menu | Click while its menu is shown | Closes the menu (it doesn't open again) |
 | Workspace | Click on empty space | Deselects; selects that lane's track |
 | Ruler, lower half | Click or drag | Moves the playhead |
 | Ruler, upper half | Click | Cycle on and off |
@@ -45,6 +46,9 @@ divisions) while Snap is on.
 | Return | Go to the beginning |
 | , and . | Rewind / forward one bar |
 | C | Cycle on and off |
+| R | Record (Stop or Space ends it) |
+| K / ⇧K | Metronome / count-in on and off |
+| ⌘, | Settings (Audio, Recording) |
 | X | Show or hide the Mixer |
 | E | Show or hide the Piano Roll (in the Mixer's place) |
 | ⌘K | Show or hide Musical Typing |

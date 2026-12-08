@@ -57,6 +57,9 @@ inline constexpr SkColor HeaderSeparator    { 0xFF424242 };
 inline constexpr SkColor HeaderButton       { 0xFF666666 };
 inline constexpr SkColor HeaderButtonSel    { 0xFF808080 }; // On a selected row
 inline constexpr SkColor MuteOn             { 0xFF268692 };
+inline constexpr SkColor RecordRed          { 0xFFE0392F }; // Record button, armed tracks, the recording region
+inline constexpr SkColor RecordOn           { 0xFF9A2A24 }; // The Record button's plate while recording
+inline constexpr SkColor MonitorOn          { 0xFFDC7A22 }; // Input monitoring (I)
 inline constexpr SkColor SoloOn             { 0xFFB78D2B };
 
 inline constexpr SkColor RulerUpper         { 0xFF545454 };
@@ -190,6 +193,12 @@ void FillRect(SkCanvas &c, const SkRect &rect, SkColor color) noexcept;
 /// averages. Buttons, slots and plug-in slots all use it, in their own colors. A joined side is
 /// square (buttons side by side).
 void DrawPlate(SkCanvas &c, const SkRect &rect, SkColor color, float radius = 3.f, bool joinLeft = false, bool joinRight = false) noexcept;
+
+/// A macOS checkbox (blue with a tick when on) and its label, centered vertically in @p box.
+void DrawCheckbox(SkCanvas &c, const SkRect &box, bool on, std::string_view label, bool enabled = true) noexcept;
+
+/// A macOS popup button: @p text and the up and down arrows on a blue square at its right.
+void DrawPopup(SkCanvas &c, const SkRect &rect, std::string_view text, bool enabled = true) noexcept;
 
 }
 

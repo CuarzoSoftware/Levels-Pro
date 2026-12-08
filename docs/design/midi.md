@@ -1,8 +1,8 @@
-# MIDI: instrument tracks, the Piano Roll, Musical Typing
+# MIDI: instrument tracks, the Piano Roll, Musical Typing, MIDI keyboards
 
 Software instrument tracks play MIDI regions through an instrument: one of the built-in sounds
 (a small synth and a drum kit with a set of patches) or a CLAP instrument. Their notes are edited
-in the Piano Roll, and played live with Musical Typing.
+in the Piano Roll, and played live with Musical Typing or a MIDI keyboard.
 
 References (Logic Pro User Guide for Mac):
 
@@ -114,6 +114,22 @@ layout:
 
 It shows the keyboard, the range it plays and the octave and velocity; pressed keys light up, and
 keys can also be clicked. Keys with ⌘ (Ctrl) or ⌥ go to the app's commands as usual.
+
+## MIDI keyboards
+
+Any MIDI keyboard or controller plays the selected software instrument track, as in Logic: there's
+nothing to set up. Instrument tracks with Input Monitoring (I) on are played too, selected or not;
+armed ones (R) record what's played (see [recording.md](recording.md#recording)). Every MIDI source PipeWire knows (USB devices through its MIDI bridge,
+Bluetooth MIDI, other apps) is connected to Levels Pro's MIDI input, those plugged in later too,
+and their messages are merged. Notes are played on the next audio buffer; a note off goes to the
+instrument its note on went to, even if another track was selected meanwhile. The sustain pedal
+(CC 64) holds the notes released while it's down, and All Notes Off (CC 123, 120) stops them. The
+keys held light up on Musical Typing's and the Piano Roll's keyboards. Velocity is the keyboard's;
+other controllers (pitch bend, modulation) aren't used yet.
+
+**Settings › MIDI** (also **Record › MIDI Settings…**) lists the inputs, each with a checkbox, like
+Logic's MIDI › Inputs: unchecked ones aren't listened to. Unchecked inputs stay listed while
+unplugged, so they can be checked again; the choice is kept by name in the settings.
 
 ## MIDI files
 

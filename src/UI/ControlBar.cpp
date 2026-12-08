@@ -1,5 +1,6 @@
 #include <UI/QuickHelp.h>
 #include <UI/ControlBar.h>
+#include <CZ/Core/CZTime.h>
 #include <CZ/Core/Events/CZPointerButtonEvent.h>
 #include <CZ/Core/Events/CZPointerMoveEvent.h>
 #include <CZ/Core/Events/CZPointerScrollEvent.h>
@@ -213,7 +214,8 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     m_session(session),
     m_panelsPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_leftBox),
     m_viewPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_leftBox),
-    m_transportPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_center)
+    m_transportPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_center),
+    m_modesPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_center)
 {
     // The window is dragged by it (like a title bar)
     userCaps.add(UCWindowMove);
@@ -239,7 +241,7 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
 
     m_leftBox.layout().setGap(YGGutterColumn, 10.f);
 
-    for (AKRoundSolidColor *plate : { &m_panelsPlate, &m_viewPlate, &m_transportPlate })
+    for (AKRoundSolidColor *plate : { &m_panelsPlate, &m_viewPlate, &m_transportPlate, &m_modesPlate })
     {
         plate->layout().setFlexDirection(YGFlexDirectionRow);
         plate->layout().setAlignItems(YGAlignCenter);
@@ -248,9 +250,11 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
         plate->layout().setFlexShrink(0.f);
     }
 
-    for (Button *b : { &m_library, &m_inspector, &m_quickHelp, &m_toolbar, &m_mixer, &m_editors, &m_rewind, &m_forward, &m_stop, &m_play, &m_cycle })
+    for (Button *b : { &m_library, &m_inspector, &m_quickHelp, &m_toolbar, &m_mixer, &m_editors, &m_rewind, &m_forward, &m_stop, &m_play, &m_record,
+                       &m_cycle, &m_countIn, &m_metronome })
     {
-        b->layout().setWidth(b == &m_mixer || b == &m_editors || b == &m_library || b == &m_inspector || b == &m_quickHelp || b == &m_toolbar ? 34.f : 36.f);
+        b->layout().setWidth(b == &m_mixer || b == &m_editors || b == &m_library || b == &m_inspector || b == &m_quickHelp || b == &m_toolbar ||
+                             b == &m_countIn || b == &m_metronome ? 34.f : 36.f);
         b->layout().setHeight(PlateHeight - 4.f);
         b->setRadius(5.f);
         b->setColors(SK_ColorTRANSPARENT, PlateActive);
@@ -258,6 +262,12 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     }
 
     m_play.setColors(SK_ColorTRANSPARENT, PlayGreen);
+    m_record.setColors(SK_ColorTRANSPARENT, RecordOn);
+    m_record.setGlyphColors(RecordRed, 0xFFFF7A70);
+    m_countIn.setColors(SK_ColorTRANSPARENT, PlateActive);
+    m_metronome.setColors(SK_ColorTRANSPARENT, PlateActive);
+    m_countIn.setGlyphColors(Glyph, 0xFF8FC1FF);
+    m_metronome.setGlyphColors(Glyph, 0xFF8FC1FF);
     m_cycle.setColors(SK_ColorTRANSPARENT, CycleYellow);
 
     m_master.layout().setWidth(146.f);
@@ -290,11 +300,17 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     QuickHelp::Set(&m_forward, "Forward", "Moves the playhead forward one bar. (.)");
     QuickHelp::Set(&m_stop, "Stop", "Stops playback. Click again to go back to the beginning, or to the start of the cycle.");
     QuickHelp::Set(&m_play, "Play", "Starts playback from the playhead. (Space)");
+    QuickHelp::Set(&m_record, "Record", "Records the record enabled tracks (or the selected audio track) from the playhead, after the count-in if it's on. Stop ends the recording. (R)");
+    QuickHelp::Set(&m_countIn, "Count-in", "Turns the count-in on or off: recording starts after bars of the click (Record › Count-in sets how many). (⇧K)");
+    QuickHelp::Set(&m_metronome, "Metronome", "Turns the click on or off, while playing and recording. (K)");
     QuickHelp::Set(&m_cycle, "Cycle", "Turns the cycle on or off: playback repeats the range marked in the ruler in yellow. (C)");
     QuickHelp::SetDynamic(&m_lcd, [this]{ return m_lcd.help(); });
     QuickHelp::Set(&m_master, "Master Volume", "The output's volume, with its level inside the slider. Drag to change it; double-click to go back to 0 dB.");
     m_play.onClick.subscribe(this, [this]{ m_session.togglePlay(); });
     m_stop.onClick.subscribe(this, [this]{ m_session.stopOrReturn(); });
+    m_record.onClick.subscribe(this, [this]{ m_session.ask("record"); });
+    m_countIn.onClick.subscribe(this, [this]{ m_session.toggleCountIn(); });
+    m_metronome.onClick.subscribe(this, [this]{ m_session.toggleMetronome(); });
     m_rewind.onClick.subscribe(this, [this, &project]{
         // To the bar line before the playhead
         const double bar { project.framesPerBar() };
@@ -324,6 +340,7 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     m_session.onTransportChanged.subscribe(this, [this]{ sync(); });
     m_session.onTick.subscribe(this, [this]{
         m_lcd.update();
+        syncRecord();
         const Level &l { m_session.level(m_session.project.masterParams) };
         m_master.setLevels(l.db[0], l.db[1]);
     });
@@ -339,9 +356,18 @@ void ControlBar::setPanelsShown(bool library, bool inspector, bool quickHelp, bo
     m_toolbar.setOn(toolbar);
 }
 
+void ControlBar::syncRecord() noexcept
+{
+    // Blinks while counting in, lit while recording
+    m_record.setOn(m_session.recording() && (!m_session.countingIn() || (CZTime::Ms() / 250) % 2 == 0));
+}
+
 void ControlBar::sync() noexcept
 {
     m_play.setOn(m_session.playing());
+    syncRecord();
+    m_countIn.setOn(m_session.settings.countIn);
+    m_metronome.setOn(m_session.settings.metronome);
     m_cycle.setOn(m_session.project.state().cycle);
     m_master.setValue(DbToFader(m_session.project.state().masterGainDb));
     m_lcd.update();

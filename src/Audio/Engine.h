@@ -2,9 +2,11 @@
 #define LV_ENGINE_H
 
 #include <Audio/Instrument.h>
+#include <Audio/MidiInput.h>
 #include <Audio/Source.h>
 #include <Plugins/ClapHost.h>
 #include <atomic>
+#include <bitset>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -117,6 +119,43 @@ struct Route
     bool operator==(const Route &) const = default;
 };
 
+/**
+ * @brief What a track records: the audio thread writes its input here while recording, the main
+ *        thread takes it (a lock free ring, one writer and one reader).
+ */
+class RecordBuffer
+{
+public:
+    /// @p channels (1 or 2) from the device input @p input on. Holds @p capacity frames until read.
+    RecordBuffer(int channels, int input, int capacity = 1 << 18);
+
+    const int channels, input;
+
+    /// Audio thread: appends @p frames of the inputs @p in (the first one recorded plays at @p pos
+    /// on the timeline). @p backlog: frames the input was late, kept with the first ones.
+    void write(const float *const *in, int inChannels, int frames, int64_t pos, int backlog) noexcept;
+
+    /// Main thread: appends what was written since the last call to @p out (one vector per channel).
+    void read(std::vector<float> *out);
+
+    /// Where the first frame recorded goes on the timeline (-1: nothing recorded yet).
+    int64_t start() const noexcept { return m_start.load(std::memory_order_acquire); }
+
+    /// How late the input was when the first frame was recorded (frames waiting in the input ring).
+    int backlog() const noexcept { return m_backlog.load(std::memory_order_relaxed); }
+
+    /// Frames lost because the main thread didn't read in time.
+    uint64_t dropped() const noexcept { return m_dropped.load(std::memory_order_relaxed); }
+
+private:
+    std::vector<float> m_data; // Interleaved
+    const size_t m_capacity;
+    std::atomic<uint64_t> m_write { 0 }, m_read { 0 };
+    std::atomic<int64_t> m_start { -1 };
+    std::atomic<int> m_backlog { 0 };
+    std::atomic<uint64_t> m_dropped { 0 };
+};
+
 /// A region as the audio thread sees it. Times in frames at the project's rate.
 struct MixRegion
 {
@@ -149,6 +188,7 @@ struct MixMidiRegion
 /// instrument) or an aux (a bus).
 struct MixTrack
 {
+    uint64_t id { 0 };              ///< The track's (MIDI from the keyboards goes to the selected one)
     std::shared_ptr<ChannelParams> params;
     std::vector<MixRegion> regions; ///< Sorted by position, not overlapping
     std::shared_ptr<Instrument> instrument; ///< Software instrument tracks: what plays their notes
@@ -159,9 +199,26 @@ struct MixTrack
     Route output { Route::Master, 0 };
     std::vector<MixSend> sends;
 
+    // Audio tracks with an input (from the audio interface)
+    int input { -1 };               ///< Its first device input channel (-1: No Input)
+    bool monitor { false };         ///< Its input is heard (input monitoring, or record enabled with software monitoring)
+    std::shared_ptr<RecordBuffer> record; ///< While recording: where its input goes
+
+    // Software instrument tracks
+    bool midiMonitor { false };     ///< MIDI keyboards play it (I on) even if it isn't selected
+    bool midiRecord { false };      ///< While recording: what MIDI keyboards play is recorded for it
+
     // Solo: a channel isn't silenced by others' solo if one it feeds (through buses) is soloed, nor
     // an aux if one that feeds it is. Point into the same snapshot.
     std::vector<const ChannelParams*> downstream, upstream;
+};
+
+/// A MIDI message recorded for a track, at the timeline frame of the buffer it was played in.
+struct RecordedMidi
+{
+    uint64_t trackId { 0 };
+    int64_t frame { 0 };
+    MidiMessage message;
 };
 
 /**
@@ -179,6 +236,9 @@ struct MixSnapshot
     std::vector<std::shared_ptr<PluginInstance>> masterPlugins; ///< The output's inserts
     int sampleRate { 48000 };
     bool hasPlugins { false }; ///< Any plug-in or instrument: they're kept running while stopped (reverb tails, parameter changes, notes played live)
+    bool live { false };       ///< A track monitors its input: heard while stopped too
+    double framesPerBeat { 24000.0 }; ///< The metronome's beats
+    int beatsPerBar { 4 };
 };
 
 /**
@@ -222,7 +282,14 @@ public:
 
     static constexpr int MaxEvents { 1024 };
 
+    /// The audio interface's inputs for the next process() (one buffer each, as long as the block).
+    /// None: monitored tracks hear silence.
+    void setInputs(const float *const *in, int channels) noexcept { m_in = in; m_inChannels = in ? channels : 0; }
+
 private:
+    const float *const *m_in { nullptr };
+    int m_inChannels { 0 };
+
     /// The notes of @p track's MIDI regions starting or stopping in the block, into m_events. Their count.
     int collectNotes(const MixTrack &track, int64_t pos, int frames) noexcept;
     NoteEvent m_events[MaxEvents];
@@ -234,6 +301,27 @@ private:
     float m_track[2][MaxBlock];
     float m_sum[2][MaxBlock];
     std::vector<float> m_buses; // BusCount × 2 channels × MaxBlock
+};
+
+/// An audio device PipeWire offers: an output (a sink) or an input (a source).
+struct AudioDevice
+{
+    std::string name;        ///< PipeWire's node name (what's saved in the settings)
+    std::string description; ///< What the user sees ("Built-in Audio Analog Stereo")
+    int channels { 0 };
+};
+
+struct AudioDevices
+{
+    std::vector<AudioDevice> outputs, inputs;
+    std::string defaultOutput, defaultInput; ///< Node names of the system's defaults
+};
+
+/// How the engine uses the devices (Settings › Audio › Devices).
+struct AudioSetup
+{
+    std::string output, input; ///< Node names. Empty: the system's default
+    int bufferSize { 256 };    ///< I/O buffer, in frames: the latency PipeWire is asked for
 };
 
 /**
@@ -252,13 +340,76 @@ public:
 
     /**
      * @brief Connects to PipeWire asking for @p sampleRate (PipeWire converts if the device runs at
-     *        another), with as many channels as the default output device has (its outputs).
+     *        another), with as many channels as the output device has (its outputs).
+     *
+     * The devices and the buffer size come from @p setup. The input device is opened only while
+     * capturing (setCapture()).
      */
-    bool start(int sampleRate) noexcept;
+    bool start(int sampleRate, const AudioSetup &setup = {}) noexcept;
 
-    /// The default devices' channels, as found by the last start() (2 and 2 if it couldn't tell).
+    /// Asks PipeWire for its audio devices (slow: a round trip, up to a second).
+    static AudioDevices Devices() noexcept;
+
+    /// The devices' channels, as found by the last start() (2 and 2 if it couldn't tell).
     int deviceOutputs() const noexcept { return m_channels; }
     int deviceInputs() const noexcept { return m_inputs; }
+    const AudioSetup &setup() const noexcept { return m_setup; }
+
+    /// The frames PipeWire asks for at a time (the buffer it actually got). 0 until it first asks.
+    int quantum() const noexcept { return m_quantum.load(std::memory_order_relaxed); }
+
+    /**
+     * @brief Opens the input device (or closes it): monitored and record enabled tracks need it.
+     *        Its audio reaches process() through a ring, read a buffer behind.
+     */
+    void setCapture(bool capture) noexcept;
+    bool capturing() const noexcept { return m_capture != nullptr; }
+
+    /// Seconds from a sample being rendered to it being heard, and from a sound reaching the input
+    /// to it being read by process() (as PipeWire reports them). 0 if unknown.
+    struct Latency { double output { 0.0 }, input { 0.0 }; };
+    Latency latency() const noexcept;
+
+    /* ---------------------------------------- Recording ---------------------------------------- */
+
+    /**
+     * @brief While playing, the inputs of the tracks with a RecordBuffer go to it. First @p countIn
+     *        frames of count-in: only the click, the playhead held.
+     */
+    void record(int64_t countIn) noexcept;
+    void stopRecording() noexcept { m_recording.store(false); m_countIn.store(0); }
+    bool recording() const noexcept { return m_recording.load(std::memory_order_relaxed); }
+
+    /// Frames of count-in still to go (0: none, or it's over).
+    int64_t countIn() const noexcept { return m_countIn.load(std::memory_order_relaxed); }
+
+    /* ------------------------------------------ MIDI ------------------------------------------- */
+
+    /**
+     * @brief Where notes from MIDI keyboards come from (null: nowhere). Set it before start(),
+     *        and keep it alive until stop().
+     *
+     * The audio thread reads it at the start of each buffer and plays its notes, right away, on
+     * the instrument of the track setMidiTrack() named, as Logic does with the selected track, and
+     * on those with MixTrack::midiMonitor. A note off goes to where its note on went; the sustain
+     * pedal (CC 64) holds the notes released. While recording (past the count-in), the notes and
+     * the pedal are also passed to the main thread for the tracks with MixTrack::midiRecord: see
+     * readRecordedMidi().
+     */
+    void setMidiInput(MidiInput *input) noexcept { m_midiInput.store(input, std::memory_order_release); }
+
+    /// The track MIDI keyboards play (its id: 0, or not an instrument track, none).
+    void setMidiTrack(uint64_t trackId) noexcept { m_midiTrack.store(trackId, std::memory_order_relaxed); }
+
+    /// The keys held down on MIDI keyboards, now (the on screen keyboards light them).
+    std::bitset<128> midiKeys() const noexcept;
+
+    /// Takes up to @p max of the MIDI messages recorded (main thread). Returns how many.
+    int readRecordedMidi(RecordedMidi *out, int max) noexcept;
+
+    /// The click, on every beat while playing (accented on bars).
+    void setMetronome(bool on) noexcept { m_metronome.store(on); }
+    bool metronome() const noexcept { return m_metronome.load(std::memory_order_relaxed); }
     void stop() noexcept;
     bool running() const noexcept { return m_stream != nullptr; }
     int sampleRate() const noexcept { return m_rate; }
@@ -287,13 +438,51 @@ public:
 
 private:
     static void OnProcess(void *data);
+    static void OnCapture(void *data);
     void process(float *out, int frames) noexcept;
     void interleave(float *out, int frames) noexcept;
 
+    /// The next @p frames of the input ring into m_inBufs (silence if there aren't enough).
+    void pullInput(int frames, int quantum) noexcept;
+
+    /// The click of the beats in [@p pos, @p pos + @p frames), added to outputs 1-2 (m_bufs).
+    /// @p origin: where beat 0 is (a bar's start).
+    void click(int64_t pos, int frames, int64_t origin) noexcept;
+
+    /// Plays what came from the MIDI input since the last buffer, at timeline frame @p pos
+    /// (audio thread). @p record: recording, past the count-in.
+    void routeMidi(int64_t pos, bool record) noexcept;
+
+    /// Lets go of the MIDI notes held by instruments that aren't in @p next (audio thread, before
+    /// the current snapshot goes away).
+    void dropMidiTargets(const MixSnapshot &next) noexcept;
+    void midiNoteOff(int key) noexcept;
+
     pw_thread_loop *m_loop { nullptr };
-    pw_stream *m_stream { nullptr };
+    pw_stream *m_stream { nullptr }, *m_capture { nullptr };
     int m_rate { 48000 };
     int m_channels { 2 }, m_inputs { 2 };
+    AudioSetup m_setup;
+    bool m_wantCapture { false };         // Kept across restarts
+    std::string m_source;                 // The input device's node name
+    std::vector<uint32_t> m_sourcePositions;
+    std::atomic<int> m_quantum { 0 };
+
+    // Input ring: interleaved m_inputs channels, written by OnCapture, read by process()
+    static constexpr uint64_t InputRingFrames { 1 << 15 };
+    std::vector<float> m_inRing;
+    std::atomic<uint64_t> m_inWrite { 0 }, m_inRead { 0 };
+    std::atomic<bool> m_inputOn { false };
+    bool m_inPrimed { false };
+    int m_inBacklog { 0 };
+    std::vector<float> m_inBuf;
+    float *m_inBufs[MaxDeviceChannels] {};
+
+    std::atomic<bool> m_recording { false }, m_metronome { false };
+    std::atomic<int64_t> m_countIn { 0 }, m_countInTotal { 0 };
+    std::atomic<int> m_inLate { 0 }; // m_inBacklog, for latency()
+    int m_clickAge { -1 };
+    bool m_clickAccent { false };
 
     std::atomic<bool> m_playing { false };
     std::atomic<int64_t> m_position { 0 };
@@ -301,6 +490,19 @@ private:
     std::atomic<bool> m_cycle { false };
     std::atomic<int64_t> m_cycleStart { 0 }, m_cycleEnd { 0 };
     std::atomic<uint32_t> m_xruns { 0 };
+
+    // MIDI keyboards
+    std::atomic<MidiInput*> m_midiInput { nullptr };
+    std::atomic<uint64_t> m_midiTrack { 0 };
+    std::atomic<uint64_t> m_midiDown[2] {}; // Keys held, for midiKeys()
+    static constexpr int MaxMidiTargets { 16 };
+    struct HeldKey { Instrument *targets[MaxMidiTargets] {}; int count { 0 }; };
+    HeldKey m_midiHeld[128];                 // Audio thread: where each key's note on went
+    static constexpr uint32_t RecordedRingSize { 8192 };
+    RecordedMidi m_recorded[RecordedRingSize];
+    std::atomic<uint32_t> m_recordedWrite { 0 }, m_recordedRead { 0 };
+    std::bitset<128> m_midiSustained;        // Released while the pedal held them
+    bool m_sustain { false };
 
     // Snapshot hand over
     std::atomic<MixSnapshot*> m_pending { nullptr };

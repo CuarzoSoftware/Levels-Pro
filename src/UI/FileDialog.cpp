@@ -67,13 +67,14 @@ bool FileDialog::open(const std::string &title, const std::string &acceptLabel, 
     return request("OpenFile", title, acceptLabel, {}, filters, multiple, std::move(callback));
 }
 
-bool FileDialog::save(const std::string &title, const std::string &suggestedName, const std::vector<Filter> &filters, Callback callback) noexcept
+bool FileDialog::save(const std::string &title, const std::string &suggestedName, const std::vector<Filter> &filters, Callback callback,
+                      const std::filesystem::path &folder) noexcept
 {
-    return request("SaveFile", title, "Save", suggestedName, filters, false, std::move(callback));
+    return request("SaveFile", title, "Save", suggestedName, filters, false, std::move(callback), folder);
 }
 
 bool FileDialog::request(const char *method, const std::string &title, const std::string &acceptLabel, const std::string &currentName,
-                         const std::vector<Filter> &filters, bool multiple, Callback callback) noexcept
+                         const std::vector<Filter> &filters, bool multiple, Callback callback, const std::filesystem::path &folder) noexcept
 {
     if (m_busy)
         return false;
@@ -83,7 +84,7 @@ bool FileDialog::request(const char *method, const std::string &title, const std
 
     if (!m_bus)
     {
-        fprintf(stderr, "levels-pro: no session bus, can't open the file chooser\n");
+        fprintf(stderr, "cz-levels-pro: no session bus, can't open the file chooser\n");
         return false;
     }
 
@@ -113,6 +114,18 @@ bool FileDialog::request(const char *method, const std::string &title, const std
 
     if (ret >= 0 && !currentName.empty())
         ret = sd_bus_message_append(m, "{sv}", "current_name", "s", currentName.c_str());
+
+    // current_folder: a NUL terminated byte array
+    if (ret >= 0 && !folder.empty())
+    {
+        const std::string f { folder.string() };
+        ret = sd_bus_message_open_container(m, 'e', "sv");
+        if (ret >= 0) ret = sd_bus_message_append(m, "s", "current_folder");
+        if (ret >= 0) ret = sd_bus_message_open_container(m, 'v', "ay");
+        if (ret >= 0) ret = sd_bus_message_append_array(m, 'y', f.c_str(), f.size() + 1);
+        if (ret >= 0) ret = sd_bus_message_close_container(m);
+        if (ret >= 0) ret = sd_bus_message_close_container(m);
+    }
 
     // filters: a(sa(us)), each a name and its globs ((0, glob))
     if (ret >= 0 && !filters.empty())
@@ -151,7 +164,7 @@ bool FileDialog::request(const char *method, const std::string &title, const std
             if (sd_bus_message_is_method_error(reply, nullptr) || sd_bus_message_read(reply, "o", &path) < 0 || !path)
             {
                 const sd_bus_error *error { sd_bus_message_get_error(reply) };
-                fprintf(stderr, "levels-pro: the file chooser couldn't be opened: %s\n", error && error->message ? error->message : "bad reply");
+                fprintf(stderr, "cz-levels-pro: the file chooser couldn't be opened: %s\n", error && error->message ? error->message : "bad reply");
                 auto callback { std::move(self.m_callback) };
                 self.end();
 
@@ -170,7 +183,7 @@ bool FileDialog::request(const char *method, const std::string &title, const std
 
     if (ret < 0)
     {
-        fprintf(stderr, "levels-pro: the file chooser couldn't be asked for: %s\n", strerror(-ret));
+        fprintf(stderr, "cz-levels-pro: the file chooser couldn't be asked for: %s\n", strerror(-ret));
         end();
         return false;
     }

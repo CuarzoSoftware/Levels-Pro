@@ -3,6 +3,7 @@
 
 #include <UI/PluginWindows.h>
 #include <CZ/Marco/Roles/MMenu.h>
+#include <UI/MenuGuard.h>
 #include <CZ/Core/CZTimer.h>
 #include <functional>
 #include <optional>
@@ -69,6 +70,7 @@ private:
     NewTrackView m_view { &body };
     CZ::AKContainer m_anchor { YGFlexDirectionRow, false, this };
     CZ::MMenu m_menu;
+    MenuGuard m_menuGuard { m_menu };
     std::function<void(const NewTrackChoice&)> m_onCreate;
     std::function<void()> m_pending; // Run by the timer, out of the event that asked for it
     CZ::CZTimer m_timer;

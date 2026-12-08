@@ -95,31 +95,6 @@ static void DrawWaveGlyph(SkCanvas &c, float cx, float cy)
     }
 }
 
-static void DrawCheck(SkCanvas &c, const SkRect &box, bool on, const std::string &label)
-{
-    const SkRect square { SkRect::MakeXYWH(box.left(), box.centerY() - 7.f, 14.f, 14.f) };
-    FillRRect(c, square, 3.f, on ? DefaultButton : 0xFF5C5C5C);
-
-    if (on)
-    {
-        SkPaint p;
-        p.setAntiAlias(true);
-        p.setColor(SK_ColorWHITE);
-        p.setStyle(SkPaint::kStroke_Style);
-        p.setStrokeWidth(1.8f);
-        p.setStrokeCap(SkPaint::kRound_Cap);
-        p.setStrokeJoin(SkPaint::kRound_Join);
-        SkPathBuilder tick;
-        tick.moveTo(square.left() + 3.5f, square.centerY());
-        tick.lineTo(square.left() + 6.f, square.centerY() + 3.f);
-        tick.lineTo(square.right() - 3.f, square.top() + 3.5f);
-        c.drawPath(tick.detach(), p);
-    }
-
-    const SkFont font { Font(12.f) };
-    DrawText(c, label, square.right() + 7.f, CenterBaseline(font, box.top(), box.height()), font, Text);
-}
-
 void NewTrackView::draw(SkCanvas &c, const SkSize &s)
 {
     const Rects r { rects(s) };
@@ -175,25 +150,9 @@ void NewTrackView::draw(SkCanvas &c, const SkSize &s)
     if (choice.instrument)
     {
         DrawText(c, "Instrument:", 16.f, DetailsTop + 42.f, label, Text);
-        DrawPlate(c, r.popup, 0xFF505050, 5.f);
-        DrawText(c, Elide(instrumentName(), option, r.popup.width() - 36.f), r.popup.left() + 9.f, CenterBaseline(option, r.popup.top(), r.popup.height()), option, Text);
+        DrawPopup(c, r.popup, instrumentName());
 
-        // The popup's arrows on a blue square, as macOS draws them
-        const SkRect arrows { SkRect::MakeXYWH(r.popup.right() - 21.f, r.popup.top() + 3.f, 18.f, r.popup.height() - 6.f) };
-        FillRRect(c, arrows, 4.f, DefaultButton);
-        SkPaint pen;
-        pen.setAntiAlias(true);
-        pen.setStyle(SkPaint::kStroke_Style);
-        pen.setStrokeWidth(1.4f);
-        pen.setStrokeCap(SkPaint::kRound_Cap);
-        pen.setColor(SK_ColorWHITE);
-        const float ax { arrows.centerX() }, ay { arrows.centerY() };
-        c.drawLine(ax - 3.f, ay - 1.5f, ax, ay - 4.5f, pen);
-        c.drawLine(ax, ay - 4.5f, ax + 3.f, ay - 1.5f, pen);
-        c.drawLine(ax - 3.f, ay + 1.5f, ax, ay + 4.5f, pen);
-        c.drawLine(ax, ay + 4.5f, ax + 3.f, ay + 1.5f, pen);
-
-        DrawCheck(c, r.library, choice.openLibrary, "Open Library");
+        DrawCheckbox(c, r.library, choice.openLibrary, "Open Library");
         DrawText(c, "Audio Output:", s.width() * 0.5f + 8.f, DetailsTop + 42.f, label, Text);
         DrawText(c, "Stereo Out", s.width() * 0.5f + 8.f, DetailsTop + 66.f, option, TextSecondary);
     }
@@ -340,6 +299,15 @@ NewTrackDialog::NewTrackDialog() noexcept : ToolWindow("Create New Track", 560, 
     });
 
     m_view.showMenu = [this](const std::vector<MenuItem> &items, const SkRect &below){
+        // Below the popup, in the window's coordinates
+        const SkIRect view { m_view.worldRect() };
+        const SkIRect rect { SkIRect::MakeXYWH(view.x() - worldRect().x() + int(below.left()), view.y() - worldRect().y() + int(below.top()),
+                                               int(below.width()), int(below.height())) };
+
+        // The popup pressed again while its menu is shown: it only closes
+        if (!m_menuGuard.open(rect))
+            return;
+
         m_menu.clear();
 
         for (const MenuItem &item : items)
@@ -361,10 +329,7 @@ NewTrackDialog::NewTrackDialog() noexcept : ToolWindow("Create New Track", 560, 
             }, item.enabled && item.run).setChecked(item.checked);
         }
 
-        // Below the popup, in the window's coordinates; on the next turn of the loop, after the press
-        const SkIRect view { m_view.worldRect() };
-        const SkIRect rect { SkIRect::MakeXYWH(view.x() - worldRect().x() + int(below.left()), view.y() - worldRect().y() + int(below.top()),
-                                               int(below.width()), int(below.height())) };
+        // On the next turn of the loop, after the press
         m_pending = [this, rect]{
             m_menu.popup(m_anchor);
             m_menu.setAnchorRect(rect);

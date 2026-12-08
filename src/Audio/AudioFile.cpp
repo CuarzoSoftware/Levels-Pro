@@ -477,6 +477,134 @@ bool WriteWav(const fs::path &path, const float *const *channels, int channelCou
     return ok;
 }
 
+bool WriteAiff(const fs::path &path, const float *const *channels, int channelCount, int64_t frames, int sampleRate, WavFormat format, std::string &error)
+{
+    // AIFF for PCM; AIFF-C ("fl32") for floats
+    const bool aifc { format == WavFormat::Float32 };
+    const int bytes { format == WavFormat::PCM16 ? 2 : format == WavFormat::PCM24 ? 3 : 4 };
+    const uint64_t dataSize { uint64_t(frames) * uint64_t(channelCount) * uint64_t(bytes) };
+
+    if (dataSize > 0xFFFFFF00ull)
+    {
+        error = "Too long for an AIFF file";
+        return false;
+    }
+
+    File file;
+    file.f = fopen(path.c_str(), "wb");
+
+    if (!file.f)
+    {
+        error = std::string("Can't create the file: ") + strerror(errno);
+        return false;
+    }
+
+    const auto be32 = [](uint8_t *p, uint32_t v){ p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16); p[2] = uint8_t(v >> 8); p[3] = uint8_t(v); };
+    const auto be16 = [](uint8_t *p, uint16_t v){ p[0] = uint8_t(v >> 8); p[1] = uint8_t(v); };
+
+    std::vector<uint8_t> h;
+    const auto put = [&h](const void *data, size_t n){ h.insert(h.end(), static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + n); };
+    uint8_t b[32] {};
+
+    const uint32_t commSize { aifc ? 24u : 18u };
+    const uint32_t formSize { 4 + (aifc ? 12u : 0u) + 8 + commSize + 8 + 8 + uint32_t(dataSize) + uint32_t(dataSize & 1) };
+    put("FORM", 4);
+    be32(b, formSize);
+    put(b, 4);
+    put(aifc ? "AIFC" : "AIFF", 4);
+
+    if (aifc)
+    {
+        put("FVER", 4);
+        be32(b, 4);
+        be32(b + 4, 0xA2805140u); // AIFF-C version 1
+        put(b, 8);
+    }
+
+    put("COMM", 4);
+    be32(b, commSize);
+    be16(b + 4, uint16_t(channelCount));
+    be32(b + 6, uint32_t(frames));
+    be16(b + 10, uint16_t(bytes * 8));
+
+    // The rate as an 80 bit extended float
+    {
+        uint8_t *e { b + 12 };
+        std::memset(e, 0, 10);
+        uint32_t rate { uint32_t(std::max(sampleRate, 1)) };
+        int exponent { 31 };
+
+        while (!(rate & 0x80000000u))
+        {
+            rate <<= 1;
+            exponent--;
+        }
+
+        be16(e, uint16_t(16383 + exponent));
+        be32(e + 2, rate);
+    }
+
+    put(b, 22);
+
+    if (aifc)
+    {
+        put("fl32", 4);
+        const uint8_t name[2] { 0, 0 }; // Empty Pascal string, padded
+        put(name, 2);
+    }
+
+    put("SSND", 4);
+    be32(b, uint32_t(8 + dataSize));
+    be32(b + 4, 0);
+    be32(b + 8, 0);
+    put(b, 12);
+
+    bool ok { fwrite(h.data(), 1, h.size(), file.f) == h.size() };
+    constexpr int64_t Block { 8192 };
+    std::vector<uint8_t> buf(size_t(Block) * size_t(channelCount) * size_t(bytes));
+
+    for (int64_t done = 0; ok && done < frames; )
+    {
+        const int64_t n { std::min(Block, frames - done) };
+        uint8_t *p { buf.data() };
+
+        for (int64_t i = 0; i < n; i++)
+            for (int c = 0; c < channelCount; c++)
+            {
+                const float s { channels[c][done + i] };
+
+                if (format == WavFormat::Float32)
+                {
+                    uint32_t v;
+                    memcpy(&v, &s, 4);
+                    be32(p, v);
+                }
+                else if (format == WavFormat::PCM16)
+                    be16(p, uint16_t(int16_t(std::lrint(std::clamp(s, -1.f, 1.f) * 32767.f))));
+                else
+                {
+                    const int32_t v { int32_t(std::lrint(double(std::clamp(s, -1.f, 1.f)) * 8388607.0)) };
+                    p[0] = uint8_t(v >> 16);
+                    p[1] = uint8_t(v >> 8);
+                    p[2] = uint8_t(v);
+                }
+
+                p += bytes;
+            }
+
+        ok = fwrite(buf.data(), 1, size_t(p - buf.data()), file.f) == size_t(p - buf.data());
+        done += n;
+    }
+
+    if (ok && (dataSize & 1))
+        fputc(0, file.f);
+
+    if (!ok)
+        error = "Couldn't write the file (disk full?)";
+
+    return ok;
+}
+
 /* ------------------------------------------ Resampler ------------------------------------------ */
 
 namespace

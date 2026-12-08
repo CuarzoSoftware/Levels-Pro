@@ -13,6 +13,7 @@ here.
 | [tracks-area.md](tracks-area.md) | Track headers, ruler, grid, regions, playhead, cycle |
 | [mixer.md](mixer.md) | Channel strips: pan, fader, meter, mute and solo |
 | [plugins.md](plugins.md) | CLAP effects: insert slots, the picker, the parameter window |
+| [recording.md](recording.md) | Settings (Audio devices, buffer, monitoring; Recording), Record Enable, Input Monitoring, recording, metronome, count-in |
 | [midi.md](midi.md) | Instrument tracks, the New Track dialog, the Piano Roll, Musical Typing, MIDI files |
 | [interaction.md](interaction.md) | Pointer gestures, key commands, menus |
 | [../architecture.md](../architecture.md) | Code layout, the audio engine, the project file |
@@ -23,14 +24,14 @@ here.
 ┌──────────────────────────────────────────────────────────────────────┐
 │ ● ● ●                     Song - Tracks                              │ title bar      28
 ├──────────────────────────────────────────────────────────────────────┤
-│ [mixer]        [◀◀ ▶▶ ■ ▶ ⟳] [ 001 1 1 001 | 120.0 | 4/4 ]   ──●──  │ control bar    52
+│ [mixer]   [◀◀ ▶▶ ■ ▶ ● ⟳] [ 001 1 1 001 | 120.0 | 4/4 ] [1234 ⧍] ─●─ │ control bar    52
 ├──────────────────────────────────────────────────────────────────────┤
 │ [Snap]                                                  Zoom [−] [+] │ Tracks bar     30
 ├───────────────────────┬──────────────────────────────────────────────┤
 │ [+]                   │ 1     3     5     7     9     11             │ ruler          38
 ├───────────────────────┼──────────────────────────────────────────────┤
 │ 1 ▒ Audio 1           │ ┌region────────┐                             │ track lanes    64 each
-│     [M][S] ───●── (o) │ └~~~~~~~~~~~~~~┘                             │
+│ [M][S][R][I] ──●─ (o) │ └~~~~~~~~~~~~~~┘                             │
 ├───────────────────────┴──────────────────────────────────────────────┤
 │ ═══════════════════════ splitter (drag) ════════════════════════════ │                 7
 │ Mixer                                                                │ Mixer bar      30
@@ -52,7 +53,8 @@ pane: X and E swap between them ([midi.md](midi.md)).
 
 - **Dark, neutral grays.** The interface is a ramp of grays with no hue; color is kept for what
   carries meaning: the track colors, the green of Play and the meters, the yellow of Cycle and Solo,
-  the teal of Mute, the blue of what's selected.
+  the teal of Mute, the red of recording, the orange of input monitoring, the blue of what's
+  selected.
 - **Depth by lightness.** Controls are lighter than the surface they sit on, wells (LCD, meters,
   value boxes, slider grooves) are darker. No borders except 1 pt dividers between panes.
 - **Selection lightens.** A selected track header or channel strip is the same gray, lighter. A
@@ -64,9 +66,9 @@ pane: X and E swap between them ([midi.md](midi.md)).
 Projects (new, open, save), audio tracks with volume, pan, mute and solo, regions that can be
 imported, moved, trimmed, split, copied, repeated and looped, the cycle range, the Tracks area and
 the Mixer, sends and auxes, CLAP effects as inserts, software instrument tracks (built-in sounds or
-CLAP instruments) with MIDI regions, the Piano Roll, Musical Typing, MIDI file import, and
-bouncing to a WAVE file. Recording, automation, fades and the other Logic editors are not there
-yet.
+CLAP instruments) with MIDI regions, the Piano Roll, Musical Typing, MIDI file import, audio
+recording (with the audio settings, monitoring, metronome and count-in), and bouncing to a WAVE
+file. MIDI recording, automation, fades and the other Logic editors are not there yet.
 
 ## References
 

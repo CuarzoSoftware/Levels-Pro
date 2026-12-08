@@ -89,12 +89,14 @@ struct Track
     Kind kind { Kind::Audio };
     std::string name;
     bool stereo { false };            ///< Its format (input slot's button): mono or stereo
-    Route input { Route::Device, 0 }; ///< Audio tracks: what they'd record (not used yet). Auxes: the bus they play
+    Route input { Route::Device, 0 }; ///< Audio tracks: what they record. Auxes: the bus they play
     Route output { Route::Master, 0 };
     int color { 0 };        ///< Index into the track color palette
     float gainDb { 0.f };   ///< MinGainDb … MaxGainDb
     float pan { 0.f };      ///< -1 … 1
     bool mute { false }, solo { false };
+    bool recordEnabled { false };   ///< Armed (R): Record records their input (audio tracks) or what MIDI keyboards play (instrument tracks)
+    bool inputMonitoring { false }; ///< Their input is heard (I): MIDI keyboards play instrument tracks with it even if they aren't selected
     float height { DefaultTrackHeight }; ///< Of its lane in the Tracks area, in points
     std::vector<Region> regions; ///< Sorted by position
     std::vector<PluginSlot> plugins; ///< Inserts, in the order the audio goes through them
@@ -105,6 +107,12 @@ struct Track
     Region *region(uint64_t regionId) noexcept;
     bool aux() const noexcept { return kind == Kind::Aux; }
     bool instrumentTrack() const noexcept { return kind == Kind::Instrument; }
+
+    /// Audio tracks with an input and software instrument tracks: they can record (and show R and I).
+    bool canRecord() const noexcept { return recordsAudio() || kind == Kind::Instrument; }
+
+    /// Audio tracks with an input: they record the audio interface.
+    bool recordsAudio() const noexcept { return kind == Kind::Audio && input.kind == Route::Device; }
 
     /// Whether a region can go on it: audio ones on audio tracks, MIDI ones on instrument tracks.
     bool takes(const Region &r) const noexcept { return kind == Kind::Instrument ? r.midi : kind == Kind::Audio && !r.midi; }
@@ -222,6 +230,35 @@ public:
     void setTrackMute(uint64_t id, bool mute) noexcept;
     void setTrackSolo(uint64_t id, bool solo) noexcept;
     void setMasterGain(float db) noexcept;
+
+    /* ---------------------------------------- Recording ---------------------------------------- */
+
+    /// Arms a track for recording (R). Like the mixer, not an undo step.
+    void setTrackRecordEnabled(uint64_t id, bool enabled) noexcept;
+
+    /// Input monitoring (I). Not an undo step.
+    void setTrackInputMonitoring(uint64_t id, bool monitoring) noexcept;
+
+    /// The tracks armed for recording.
+    std::vector<uint64_t> recordEnabledTracks() const;
+
+    /// A recording to put on a track: audio (a source) or MIDI (notes, in a region of @p length).
+    struct Recording
+    {
+        uint64_t trackId { 0 };
+        std::shared_ptr<const Source> source;
+        int64_t position { 0 };
+        bool midi { false };
+        std::vector<Note> notes; ///< MIDI: ticks from the region's start
+        int64_t length { 0 };    ///< MIDI: the region's
+    };
+
+    /// Recordings as new regions (selected; what they cover on their tracks is cut away). One undo step.
+    void addRecordings(const std::vector<Recording> &recordings);
+
+    /// Where recordings of projects not saved yet go: they move into the project's Audio Files
+    /// folder when it's saved.
+    static std::filesystem::path UnsavedRecordingsDir();
 
     /* ----------------------------------------- Routing ----------------------------------------- */
 
@@ -370,7 +407,22 @@ public:
     std::string name() const;
     bool dirty() const noexcept { return m_dirty; }
 
+    /**
+     * @brief Writes the project file at @p path, inside its project folder (the folder @p path is
+     *        in), like Logic's: the audio it uses goes in the folder's Audio Files (copied from
+     *        elsewhere, recordings of unsaved projects moved), and a Bounces folder is made.
+     */
     bool save(const std::filesystem::path &path, std::string &error);
+
+    /// Where the project file goes when the user chooses @p chosen ("~/Music/Song.levels"): in a
+    /// folder of its name ("~/Music/Song/Song.levels"), unless @p chosen already is in one.
+    static std::filesystem::path FileInFolder(const std::filesystem::path &chosen);
+
+    /// The project file of a project folder (its name + .levels, or the only .levels in it), or
+    /// @p path itself if it isn't a folder. Empty: a folder without one.
+    static std::filesystem::path ResolveProjectPath(const std::filesystem::path &path);
+
+    static constexpr const char *AudioFolder { "Audio Files" }, *BouncesFolder { "Bounces" };
 
     /**
      * @brief Reads a project file and its audio. Slow, and touches nothing of a Project: meant for

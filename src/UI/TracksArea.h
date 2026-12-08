@@ -37,10 +37,11 @@ private:
 };
 
 /**
- * @brief A track's header: number, icon, name, Mute and Solo, the volume slider and the pan knob.
+ * @brief A track's header: number, icon, name, Mute and Solo (Record Enable and Input Monitoring
+ *        on audio tracks with an input), the volume slider and the pan knob.
  *
- * [ 1 | icon | Audio 1                        ]
- * [   |      | [M][S] (====volume====o) (pan) ]
+ * [ 1 | icon | Audio 1                              ]
+ * [   |      | [M][S] [R][I] (====volume====o) (pan) ]
  */
 class TrackHeader final : public CZ::AKSolidColor
 {
@@ -52,7 +53,7 @@ public:
     /// Shows the track's current state (number, name, color, mixer values, selection).
     void sync() noexcept;
 
-    /// Moves the meter inside the volume slider.
+    /// Moves the meter inside the volume slider (and blinks R while armed).
     void updateLevel() noexcept;
 
     /// Replaces the name with a text field to type a new one.
@@ -78,6 +79,8 @@ private:
     CZ::AKContainer m_controls { YGFlexDirectionRow, false, &m_column };
     Button m_mute { "M", &m_controls };
     Button m_solo { "S", &m_controls };
+    Button m_record { "R", &m_controls };
+    Button m_monitor { "I", &m_controls };
     VolumeSlider m_volume { &m_controls };
     Knob m_pan { 24.f, &m_controls };
     CZ::AKSolidColor m_separator { Theme::HeaderSeparator, this };
@@ -156,6 +159,9 @@ private:
                     bool repetition = false, int64_t position = -1, int64_t length = -1, bool content = true);
     /// A MIDI region's notes, as dashes (its region drawn from @p x0 to @p x1), between @p top and @p bottom.
     void drawNotes(SkCanvas &c, const Region &region, double x0, double x1, float top, float bottom, SkColor color);
+
+    /// What's being recorded on a track: a red region growing with the playhead, with its waveform.
+    void drawTake(SkCanvas &c, const Session::Take &take, float laneY, float laneHeight, float width);
     void beginDrag() noexcept;
     void updateDrag() noexcept;
     void endDrag() noexcept;
@@ -180,8 +186,14 @@ public:
     static constexpr float Width { 17.f };
     explicit PlayheadMarker(CZ::AKNode *parent) noexcept;
 
+    /// Red while recording (like Logic's).
+    void setRecording(bool recording) noexcept { if (recording != m_recording) { m_recording = recording; redraw(); } }
+
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
+
+private:
+    bool m_recording { false };
 };
 
 /**
@@ -274,6 +286,7 @@ private:
     Workspace m_workspace { m_session, &m_right };
     PlayheadMarker m_playhead { &m_right };
     double m_playheadX { -1e9 };
+    bool m_hadTakes { false }; // Redraw once more after a recording ends
 };
 
 }

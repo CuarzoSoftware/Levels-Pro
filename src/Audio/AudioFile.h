@@ -35,6 +35,10 @@ enum class WavFormat { PCM16, PCM24, Float32 };
 bool WriteWav(const std::filesystem::path &path, const float *const *channels, int channelCount,
               int64_t frames, int sampleRate, WavFormat format, std::string &error);
 
+/** @brief Writes an AIFF file (AIFF-C with 32 bit floats), as WriteWav(). */
+bool WriteAiff(const std::filesystem::path &path, const float *const *channels, int channelCount,
+               int64_t frames, int sampleRate, WavFormat format, std::string &error);
+
 /**
  * @brief Converts between sample rates with a Kaiser windowed sinc (band limited when going down).
  */

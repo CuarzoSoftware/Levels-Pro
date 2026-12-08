@@ -11,7 +11,7 @@ what's being done in the background (`(Importing drums.wav…)`). The whole bar 
 ## Control bar (52 pt)
 
 ```
-[ ▯ ◫ ? ▭ ][ mixer ]  [ ◀◀  ▶▶  ■  ▶  ⟳ ] [ LCD ]                 [ master volume ]
+[ ▯ ◫ ? ▭ ][ mixer ]  [ ◀◀  ▶▶  ■  ▶  ●  ⟳ ] [ LCD ] [ 1234 ⧍ ]       [ master volume ]
   left                        centered                                right
 ```
 
@@ -21,11 +21,14 @@ buttons, split by hairlines. Glyphs are `#D0D0D0`.
 - **View buttons** (left, one plate), as Logic's: Library, Inspector, Quick Help and Toolbar.
   Each one is lighter while its panel is shown. See [panels.md](panels.md).
 - **Mixer** (left): shows and hides the Mixer. Lighter (`PlateActive`) while it's shown.
-- **Transport** (one plate): Rewind, Forward, Stop, Play, Cycle.
+- **Transport** (one plate): Rewind, Forward, Stop, Play, Record, Cycle.
   - Play turns green (`#1E8A2F`, white glyph) while playing.
+  - Record: a red circle (`#E0392F`) on a dark red plate (`#9A2A24`) while recording, blinking
+    during the count-in. See [recording.md](recording.md).
   - Stop: once stops, again returns to the beginning (or to the cycle's start).
   - Rewind and Forward move by one bar.
   - Cycle turns yellow (`#BA9C44`) while on.
+- **Count-in** (`1234`) and **Metronome** (right of the LCD, one plate): blue glyphs while on.
 - **Master volume** (right): a slider for the output level with the output's meter inside it.
 
 ## LCD

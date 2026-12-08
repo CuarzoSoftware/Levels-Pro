@@ -1,7 +1,7 @@
 # Panels
 
-The four buttons on the left of the control bar open Logic's panels around the Tracks area. All
-start hidden; the View menu has them too, with their keys.
+The four buttons on the left of the control bar open Logic's panels around the Tracks area. The
+Inspector starts shown, the others hidden; the View menu has them too, with their keys.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -47,9 +47,12 @@ of every category that match. For an audio track the browser says there's nothin
 
 The selected channel's strip next to where it goes (Stereo Out, or the aux playing the bus it
 outputs to), as in the Mixer: everything on them works. They share the Inspector's width. Like
-Logic's, clicking one of the track's sends (in the Inspector or the Mixer) shows the aux that send
-feeds at the right instead; clicking it again, or selecting another channel, goes back to the
-output's strip. A double click on a strip's name renames the channel.
+Logic's, pressing the level knob of one of the track's sends (in the Inspector or the Mixer) shows
+the aux that send feeds at the right instead; selecting another channel goes back to the output's
+strip. A double click on a strip's name renames the channel.
+
+The channel shown is the one selected in the Tracks area or the Mixer: clicking in the
+Inspector's strips (the destination's included) never changes it.
 
 ## Quick Help (?)
 

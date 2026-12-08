@@ -54,7 +54,7 @@ private:
 /**
  * @brief The control bar: the Mixer's button, the transport, the LCD and the master volume.
  *
- * [ (library)(inspector)(?)(toolbar) (mixer)    (<<)(>>)(stop)(play)(cycle)  [ LCD ]            (==master volume==o) ]
+ * [ (library)(inspector)(?)(toolbar) (mixer)    (<<)(>>)(stop)(play)(rec)(cycle)  [ LCD ] (1234)(metronome)   (==master volume==o) ]
  */
 class ControlBar final : public CZ::AKSolidColor
 {
@@ -72,6 +72,7 @@ public:
 
 private:
     void sync() noexcept;
+    void syncRecord() noexcept;
     Session &m_session;
 
     CZ::AKContainer m_leftBox { YGFlexDirectionRow, false, this };
@@ -90,8 +91,12 @@ private:
     Button m_forward { Button::Icon::Forward, &m_transportPlate };
     Button m_stop { Button::Icon::Stop, &m_transportPlate };
     Button m_play { Button::Icon::Play, &m_transportPlate };
+    Button m_record { Button::Icon::Record, &m_transportPlate };
     Button m_cycle { Button::Icon::Cycle, &m_transportPlate };
     LCD m_lcd { m_session, &m_center };
+    CZ::AKRoundSolidColor m_modesPlate;
+    Button m_countIn { Button::Icon::CountIn, &m_modesPlate };
+    Button m_metronome { Button::Icon::Metronome, &m_modesPlate };
 
     CZ::AKContainer m_rightBox { YGFlexDirectionRow, false, this };
     VolumeSlider m_master { &m_rightBox };

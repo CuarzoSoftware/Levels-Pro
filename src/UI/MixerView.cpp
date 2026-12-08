@@ -1,6 +1,7 @@
 #include <UI/QuickHelp.h>
 #include <linux/input-event-codes.h>
 #include <UI/MixerView.h>
+#include <CZ/Core/CZTime.h>
 #include <CZ/AK/AKApp.h>
 #include <CZ/skia/effects/SkGradientShader.h>
 #include <CZ/AK/AKScene.h>
@@ -8,6 +9,7 @@
 #include <CZ/Core/Events/CZLayoutEvent.h>
 #include <CZ/Core/Events/CZPointerButtonEvent.h>
 #include <CZ/Core/Events/CZPointerScrollEvent.h>
+#include <CZ/Core/Events/CZPointerLeaveEvent.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -16,6 +18,22 @@ using namespace CZ;
 
 namespace LV
 {
+
+// Selects the track of a strip's part that was clicked. Not in the Inspector's strips: the track it
+// shows is chosen in the Tracks area or the Mixer, clicking in it doesn't change it
+static void SelectFromStrip(const AKNode *node, Session &session, uint64_t id)
+{
+    for (const AKNode *n = node; n; n = n->parent())
+        if (const auto *strip { dynamic_cast<const ChannelStrip*>(n) })
+        {
+            if (strip->inInspector())
+                return;
+
+            break;
+        }
+
+    session.project.selectTrack(id);
+}
 
 using namespace Theme;
 
@@ -147,7 +165,7 @@ void StripLabel::pointerButtonEvent(const CZPointerButtonEvent &e)
     if (!e.pressed || m_id == 0 || m_renaming)
         return;
 
-    m_session.project.selectTrack(m_id);
+    SelectFromStrip(this, m_session, m_id);
 
     if (e.button == BTN_RIGHT)
         m_session.ask("track-menu", &e);
@@ -181,11 +199,14 @@ SendSlots::SendSlots(Session &session, uint64_t trackId, AKNode *parent, bool pl
 
         if (onKnob(pointerPos().x()))
             return { title, FormatDb(s.levelDb) + " dB. Drag up or down for the level sent (Shift: finer); "
-                            "double-click or Option-click: 0 dB." };
+                            "double-click or Option-click: 0 dB. Pressing it shows its aux in the Inspector, at the right of the track." };
+
+        if (onArrow(pointerPos().x()))
+            return { title, "Click to choose its bus, where it's taken from (before or after the fader), or to remove it." };
 
         return { title, FormatDb(s.levelDb) + " dB, " + Modes[int(s.mode)] + (s.bypass ? ", bypassed" : "") +
-                        ". Click to show its aux in the Inspector, at the right of the track (again: hide it). "
-                        "Option-click to bypass it. Right-click for its bus, position, or to remove it." };
+                        ". Click to " + (s.bypass ? "turn it back on" : "bypass it") + ". Click its arrow (or right-click) "
+                        "for its bus, position, or to remove it." };
     });
 
     sync();
@@ -217,6 +238,21 @@ void SendSlots::sync() noexcept
 bool SendSlots::onKnob(float x) const noexcept
 {
     return x >= float(worldRect().width()) - KnobWidth;
+}
+
+bool SendSlots::onArrow(float x) const noexcept
+{
+    const float buttonEnd { float(worldRect().width()) - KnobWidth - 1.f };
+    return x >= buttonEnd - ArrowWidth && x < buttonEnd;
+}
+
+void SendSlots::setHovered(int row) noexcept
+{
+    if (row == m_hovered)
+        return;
+
+    m_hovered = row;
+    redraw();
 }
 
 void SendSlots::draw(SkCanvas &c, const SkSize &s)
@@ -292,14 +328,30 @@ void SendSlots::draw(SkCanvas &c, const SkSize &s)
         const Send &send { (*list)[i] };
         DrawPlate(c, rect.makeInset(0.f, 0.5f).makeOffset(0.f, -0.5f), send.bypass ? InsertBypassed : InsertOn);
 
-        // While its knob is dragged, the level (like Logic's)
+        // While its knob is dragged, the level (like Logic's). Hovered: room for its menu's arrow
+        const bool arrow { m_hovered == int(i) && !m_dragging };
+        const float room { buttonWidth - (arrow ? ArrowWidth + 3.f : 6.f) };
         std::string text { m_dragging == send.id ? FormatDb(send.levelDb) + " dB" : "Bus " + std::to_string(send.bus + 1) };
 
-        if (TextWidth(text, font) > buttonWidth - 6.f)
+        if (TextWidth(text, font) > room)
             text = m_dragging == send.id ? FormatDb(send.levelDb) : "B" + std::to_string(send.bus + 1);
 
-        DrawText(c, Elide(text, font, buttonWidth - 6.f), buttonWidth * 0.5f, CenterBaseline(font, y - 0.5f, RowHeight), font,
+        DrawText(c, Elide(text, font, room), (arrow ? buttonWidth - ArrowWidth + 3.f : buttonWidth) * 0.5f, CenterBaseline(font, y - 0.5f, RowHeight), font,
                  send.bypass ? TextSecondary : Text, Align::Center);
+
+        if (arrow)
+        {
+            SkPaint pen;
+            pen.setAntiAlias(true);
+            pen.setStyle(SkPaint::kStroke_Style);
+            pen.setStrokeWidth(1.2f);
+            pen.setStrokeCap(SkPaint::kRound_Cap);
+            pen.setColor(send.bypass ? TextSecondary : Text);
+            const float ax { buttonWidth - ArrowWidth * 0.5f }, ay { y + RowHeight * 0.5f - 0.5f };
+            c.drawLine(ax - 2.5f, ay - 1.2f, ax, ay + 1.3f, pen);
+            c.drawLine(ax, ay + 1.3f, ax + 2.5f, ay - 1.2f, pen);
+        }
+
         knob(y, send);
     }
 }
@@ -332,7 +384,7 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
     if (row < 0 || row > int(list->size()))
         return;
 
-    m_session.project.selectTrack(m_id);
+    SelectFromStrip(this, m_session, m_id);
     const bool empty { row == int(list->size()) };
     const uint64_t sendId { empty ? 0 : (*list)[size_t(row)].id };
 
@@ -340,9 +392,13 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
     {
         const Send &send { (*list)[size_t(row)] };
 
-        // The knob: dragged, or back to 0 dB with a double click or an Option click
+        // The knob: shows the aux it feeds in the Inspector, at the right of the track (like
+        // Logic's), and is dragged, or back to 0 dB with a double click or an Option click
         if (onKnob(p.x()))
         {
+            if (!m_session.shownSend(m_id, sendId))
+                m_session.toggleShownSend(m_id, sendId);
+
             if (doubleClick() || Alt())
             {
                 m_session.project.setSendLevel(m_id, sendId, 0.f);
@@ -357,16 +413,15 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
             return;
         }
 
-        // The button: Option-click bypasses it, a click toggles the aux it feeds in the Inspector
-        if (Alt())
+        // The button bypasses it (or turns it back on); its arrow opens the menu
+        if (!onArrow(p.x()))
+        {
             m_session.project.setSendBypass(m_id, sendId, !send.bypass);
-        else
-            m_session.toggleShownSend(m_id, sendId);
-
-        return;
+            return;
+        }
     }
 
-    // The menu (a right click on a send, a click on the empty slot), below the row
+    // The menu (a click on a send's arrow, a right click on a send, a click on the empty slot), below the row
     if (empty && p.x() >= float(worldRect().width()) - KnobWidth - 1.f && !list->empty())
         return; // Beside the empty slot: nothing there
 
@@ -383,11 +438,26 @@ void SendSlots::pointerMoveEvent(const CZPointerMoveEvent &e)
     Canvas::pointerMoveEvent(e);
 
     if (!m_dragging)
+    {
+        // Over a send's button (not its knob): its arrow shows
+        const auto *list { sends() };
+        const SkPoint p { pointerPos() };
+        const int row { rowAt(p.y()) };
+        const bool onButton { list && m_id != 0 && p.y() >= 0.f && row < int(list->size()) && !onKnob(p.x())
+                              && p.y() - float(row) * (RowHeight + Gap) < RowHeight };
+        setHovered(onButton ? row : -1);
         return;
+    }
 
     const float dy { m_dragStartY - AKApp::Get()->pointer().pos().y() };
     const float pos { std::clamp(m_dragStartPos + dy / (Canvas::Shift() ? 600.f : 150.f), 0.f, 1.f) };
     m_session.project.setSendLevel(m_id, m_dragging, FaderToDb(pos));
+}
+
+void SendSlots::pointerLeaveEvent(const CZPointerLeaveEvent &e)
+{
+    Canvas::pointerLeaveEvent(e);
+    setHovered(-1);
 }
 
 /* ------------------------------------------- IOSlot -------------------------------------------- */
@@ -525,7 +595,7 @@ void IOSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
     if (!t)
         return;
 
-    project.selectTrack(m_id);
+    SelectFromStrip(this, m_session, m_id);
 
     if (m_input && t->instrumentTrack())
     {
@@ -635,7 +705,7 @@ void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
         return;
 
     if (m_id != 0)
-        m_session.project.selectTrack(m_id);
+        SelectFromStrip(this, m_session, m_id);
 
     const int row { int(pointerPos().y() / (RowHeight + Gap)) };
 
@@ -694,14 +764,21 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
     m_faderRow.layout().setGap(YGGutterColumn, 2.f);
     m_fader.layout().setHeightPercent(100.f);
     m_meter.layout().setHeightPercent(100.f);
+    m_recButtons.layout().setGap(YGGutterColumn, 5.5f);
+    m_recButtons.layout().setMargin(YGEdgeTop, 8.f);
+    m_recButtons.layout().setHeight(17.f);
     m_buttons.layout().setGap(YGGutterColumn, 5.5f);
-    m_buttons.layout().setMargin(YGEdgeVertical, 8.f);
+    m_buttons.layout().setMargin(YGEdgeVertical, 6.f);
 
-    for (Button *b : { &m_mute, &m_solo })
+    for (Button *b : { &m_mute, &m_solo, &m_record, &m_monitor })
     {
         b->layout().setWidth(26.f);
         b->layout().setHeight(17.f);
     }
+
+    m_record.setVisible(false);
+    m_monitor.setVisible(false);
+    m_monitor.setColors(StripButton, MonitorOn);
 
     m_mute.setColors(StripButton, MuteOn);
     m_solo.setColors(StripButton, SoloOn);
@@ -739,6 +816,24 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
             if (const Track *t { project.track(m_id) })
                 project.setTrackSolo(m_id, !t->solo);
         });
+        m_record.onClick.subscribe(this, [this, &project]{
+            const Track *t { project.track(m_id) };
+
+            if (!t)
+                return;
+
+            // Option-click: only this track (as in Logic)
+            if (Canvas::Alt())
+                for (const uint64_t other : project.recordEnabledTracks())
+                    if (other != m_id)
+                        project.setTrackRecordEnabled(other, false);
+
+            project.setTrackRecordEnabled(m_id, Canvas::Alt() ? true : !t->recordEnabled);
+        });
+        m_monitor.onClick.subscribe(this, [this, &project]{
+            if (const Track *t { project.track(m_id) })
+                project.setTrackInputMonitoring(m_id, !t->inputMonitoring);
+        });
     }
 
     const Track *track { m_session.project.track(trackId) };
@@ -754,6 +849,8 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
     QuickHelp::Set(&m_meter, "Level Meter", "The level of the left and right channels. Green is safe, yellow is loud.");
     QuickHelp::Set(&m_mute, "Mute", master ? "Silences the output." : "Silences the track. (M)");
     QuickHelp::Set(&m_solo, "Solo", "Plays only the soloed tracks. (S)");
+    QuickHelp::Set(&m_record, "Record Enable", "Arms the track: Record records its input on it (on an instrument track, what you play on a MIDI keyboard). Option-click arms only this track.");
+    QuickHelp::Set(&m_monitor, "Input Monitoring", "Lets you hear the track's input through this channel strip, whether or not it's armed. On an instrument track: MIDI keyboards play it even when it isn't selected.");
     QuickHelp::Set(&m_label, master ? "Stereo Out" : aux ? "Aux Name" : "Track Name",
         master ? "The output channel." : "The channel's name, on its color. Double-click to rename it.");
 
@@ -782,7 +879,7 @@ float ChannelStrip::ContentHeight(Project &project) noexcept
     const float inserts { float(InsertSlots::Rows(project)) * (InsertSlots::RowHeight + InsertSlots::Gap) - InsertSlots::Gap };
     const float sends { float(SendSlots::Rows(project)) * (SendSlots::RowHeight + SendSlots::Gap) - SendSlots::Gap };
     return 6.f + (IOSlot::Height + 4.f) + (inserts + 8.f) + (sends + 8.f) + (IOSlot::Height + 8.f) + 24.f + (8.f + 38.f) +
-           (8.f + 19.f) + (6.f + FaderHeight) + (8.f + 17.f + 8.f) + 25.f;
+           (8.f + 19.f) + (6.f + FaderHeight) + (8.f + 17.f) + (6.f + 17.f + 6.f) + 25.f;
 }
 
 void ChannelStrip::sync() noexcept
@@ -818,7 +915,11 @@ void ChannelStrip::sync() noexcept
     m_gainBox.setText(FormatDb(t->gainDb), Text);
     m_mute.setOn(t->mute);
     m_solo.setOn(t->solo);
+    m_record.setVisible(t->canRecord());
+    m_monitor.setVisible(t->canRecord());
+    m_monitor.setOn(t->inputMonitoring);
     m_label.set(t->name, ColorsRegion[t->color % ColorCount]);
+    updateLevel();
 }
 
 ChannelStrip::Rows ChannelStrip::rows() const noexcept
@@ -849,6 +950,23 @@ void ChannelStrip::updateLevel() noexcept
         m_peakBox.setText("", PeakText);
     else
         m_peakBox.setText(FormatDb(l.maxDb), l.maxDb > 0.f ? ClipRed : PeakText);
+
+    // R: blinks while armed, red while recording, a red letter on the track Record would record
+    const Track *t { m_id ? m_session.project.track(m_id) : nullptr };
+
+    if (!t || !t->canRecord())
+        return;
+
+    bool recordingHere { false };
+
+    for (const auto &take : m_session.takes())
+        recordingHere |= take.trackId == m_id;
+
+    const bool focused { !t->recordEnabled && !recordingHere && m_session.focusedRecordTrack() == m_id &&
+                         m_session.project.recordEnabledTracks().empty() };
+    m_record.setColors(StripButton, RecordRed);
+    m_record.setGlyphColors(focused ? RecordRed : Text, Text);
+    m_record.setOn(recordingHere || (t->recordEnabled && (CZTime::Ms() / 400) % 2 == 0));
 }
 
 void ChannelStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
@@ -858,7 +976,7 @@ void ChannelStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
     if (!e.pressed || m_id == 0)
         return;
 
-    m_session.project.selectTrack(m_id);
+    SelectFromStrip(this, m_session, m_id);
 
     // Presses reach the strip after the node pressed (its parents get them too): the slots and the
     // name have menus of their own

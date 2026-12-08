@@ -3,15 +3,16 @@
 ```
 src/
   Core/Json           minimal JSON reader and writer (project files)
-  Audio/AudioFile     WAVE and AIFF readers, WAVE writer, resampler, ffmpeg fallback
+  Audio/AudioFile     WAVE and AIFF readers and writers, resampler, ffmpeg fallback
   Audio/Source        an audio file in memory, immutable, with its waveform overview
   Audio/Midi          notes in ticks (960 a quarter), note names (C3 is 60)
   Audio/MidiFile      Standard MIDI File reader, General MIDI programs to built-in sounds
   Audio/Instrument    instruments: the interface, the built-in patches, CLAP instruments
   Audio/Synth, Drums  the built-in instruments
-  Audio/Engine        Mixer (the DSP) and Engine (PipeWire output, transport)
+  Audio/Engine        Mixer (the DSP) and Engine (PipeWire output and input, transport, recording, click)
   Audio/Bounce        offline render with the same Mixer
   Model/Project       the document: tracks, regions, plug-in slots, tempo, undo, file
+  Model/Settings      the app's settings (devices, buffer, monitoring, recording), as JSON
   Plugins/ClapHost    CLAP plug-ins: finding them, loading them, running them
 third_party/clap      CLAP's headers (MIT)
   UI/                 the interface (Marco + Kay), see design/
@@ -63,7 +64,7 @@ latency compensation, since there's nothing with latency yet.
 ## Plug-ins (CLAP)
 
 - **Finding them** loads every `.clap` file to ask what's inside, and a broken plug-in can crash
-  while loading. So the app runs itself (`levels-pro --scan-clap <file>`) once per file and reads
+  while loading. So the app runs itself (`cz-levels-pro --scan-clap <file>`) once per file and reads
   the answer from a pipe: a file that crashes or hangs is only left out. Results are kept in
   `~/.cache/levels-pro/clap.json` until a file's size or date changes.
 - **An instance** (`PluginInstance`) is created, activated and destroyed on the main thread and
@@ -92,7 +93,9 @@ latency compensation, since there's nothing with latency yet.
 
 WAVE (PCM 8 to 32 bit, float, extensible) and AIFF/AIFC are read natively. Anything else (FLAC,
 MP3, Ogg, M4A…) is decoded by running `ffmpeg`, if it's installed. Output goes to PipeWire as
-32 bit float stereo at the project's rate (48 kHz).
+32 bit float at the project's rate (48 kHz), with as many channels as the output device; the
+input device is opened only while a track is armed or monitored. Devices, buffer size and how
+recording and monitoring work are in [design/recording.md](design/recording.md).
 
 ## MIDI
 
@@ -106,9 +109,45 @@ after it (`panic()`). Notes played live (the Piano Roll's keys and drags, Musica
 through `Session::playNote()`, which remembers which instrument each key went to, so its note-off
 finds it even if the track or its instrument changed meanwhile.
 
+MIDI keyboards come in through `MidiInput`: a PipeWire filter with one MIDI port, running its own
+thread loop, that links every MIDI output port in the graph to it (watching the registry, so
+devices plugged in later are linked too; `Settings::midiDisabled` names those left out). Its
+process callback turns PipeWire's UMP (or legacy MIDI) into MIDI 1.0 messages in a lock free ring.
+The audio thread reads the ring at the start of each buffer (`Engine::routeMidi()`) and plays the
+notes on the instrument of the track `Engine::setMidiTrack()` names (the selected one, found by
+`MixTrack::id` in the snapshot) and on those with `MixTrack::midiMonitor` (I on), so they don't
+wait for the main thread. While recording it also copies them into a ring for the tracks with
+`MixTrack::midiRecord`, which the session turns into the take's notes. It remembers which
+instruments each key went to; before a new snapshot replaces the current one, keys held by an
+instrument it no longer has get their note off (the instrument is still alive then). The sustain
+pedal defers note offs. The keys held are published as a bitset that `Session::tick()` merges into
+`liveKeys()`.
+
 The Piano Roll edits notes in place: it calls `pushUndo()` first and `Project::commitNotes()`
 after, which sorts them by start. While a drag lasts it commits without sorting, since it keeps
 track of the notes it moves by their index.
+
+## Project folder
+
+A project is a folder, like Logic's (organized as a folder, with "Copy external audio files to
+project folder" on):
+
+```
+Song/
+  Song.levels       the project file
+  Audio Files/      every audio file it uses: imported files are copied here when it's saved,
+                    recordings are written here (Song#01.wav…)
+  Bounces/          where Bounce suggests saving
+```
+
+Save As picks a name and makes the folder around it (`/Music/Song.levels` → `/Music/Song/Song.levels`).
+A project saved as a loose `.levels` file by an older build moves into its own folder the next time
+it's saved. Opening a folder opens the `.levels` file inside it.
+
+Save As makes the folder from the name chosen (`Project::FileInFolder()`; choosing a file already
+in a folder of its name saves it there). Opening a folder (from the command line or dropped on the
+window) opens the `.levels` file in it. Recordings made before a project is saved go to
+`~/.local/share/levels-pro/Recordings/<date>/` and are moved into Audio Files when it's saved.
 
 ## Project file (`.levels`)
 
@@ -159,8 +198,9 @@ outputs 1-2. Sends add the channel's audio to their bus before the fader, after 
 (each with its own gliding gain). Channels routed to device outputs are added straight to those channels. The stream
 has as many channels as the default output device (asked once at start).
 
-Audio isn't copied: sources are referenced by path, relative when the file is inside the project's
-folder. A source that can't be found is reported when opening and its regions are left out.
+Sources are referenced by path, relative to the project's folder (they're all in its Audio Files
+once it's saved), so the folder can be moved or copied whole. A source that can't be found is
+reported when opening and its regions are left out.
 
 ## Undo
 

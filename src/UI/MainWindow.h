@@ -3,6 +3,7 @@
 
 #include <UI/ControlBar.h>
 #include <UI/FileDialog.h>
+#include <UI/MenuGuard.h>
 #include <UI/MixerView.h>
 #include <UI/MusicalTyping.h>
 #include <UI/NewTrackDialog.h>
@@ -11,6 +12,7 @@
 #include <UI/WindowExport.h>
 #include <UI/PluginWindows.h>
 #include <UI/Session.h>
+#include <UI/SettingsWindow.h>
 #include <UI/TracksArea.h>
 #include <UI/Worker.h>
 #include <CZ/AK/Nodes/AKWindowButtonGroup.h>
@@ -21,6 +23,7 @@
 #include <CZ/Heaven/Client/HNTopbar.h>
 #include <CZ/Heaven/Client/HNMenu.h>
 #include <CZ/Heaven/Client/HNAction.h>
+#include <CZ/Heaven/Client/HNToggle.h>
 #include <CZ/Heaven/Client/HNDivider.h>
 #include <CZ/Marco/MDNDOffer.h>
 #include <functional>
@@ -94,9 +97,12 @@ private:
         bool ctrl { false }, shift { false }, alt { false };
         std::function<void()> run;
         std::function<bool()> enabled;    ///< Empty: always
+        std::function<bool()> checked;    ///< Set: shown with a check mark in the menu bar when true
+        bool radio { false };             ///< Its check is a radio button (one of a set)
     };
 
     void addCommands();
+    void setChecked(const std::string &id, std::function<bool()> checked, bool radio = false) { m_commands[id].checked = std::move(checked); m_commands[id].radio = radio; }
     void add(const std::string &id, const std::string &title, const std::string &shortcut, uint32_t key, int mods, std::function<void()> run, std::function<bool()> enabled = {});
     void buildMenuBar();
     void fillRecentMenu();
@@ -126,6 +132,8 @@ private:
     void openNewTrackDialog();
     void createTracks(const NewTrackChoice &choice);
     void toggleMusicalTyping();
+    void record();
+    void openSettings(SettingsView::Pane pane);
 
     /// The menu of session.instrumentTarget's instrument slot: its window, the patches, the CLAP instruments.
     void showInstrumentMenu(const CZ::CZInputEvent *event);
@@ -177,6 +185,7 @@ private:
     std::map<std::string, Command> m_commands;
     std::vector<std::string> m_commandOrder;
     CZ::MMenu m_menu;
+    MenuGuard m_menuGuard { m_menu };
     std::unique_ptr<CZ::MDialog> m_dialog;
     FileDialog m_fileDialog;
     WindowExport m_export;
@@ -189,6 +198,7 @@ private:
     std::map<uint64_t, std::unique_ptr<PluginWindow>> m_pluginWindows; ///< By slot
     std::map<uint64_t, std::unique_ptr<PluginWindow>> m_instrumentWindows; ///< By track
     std::unique_ptr<NewTrackDialog> m_newTrack;
+    std::unique_ptr<SettingsWindow> m_settings;
     std::unique_ptr<MusicalTyping> m_typing;
     std::string m_status; ///< What the worker is doing, shown in the title
     float m_splitStartHeight { 0.f };
@@ -200,6 +210,7 @@ private:
     std::shared_ptr<CZ::HNClientAPI::HNTopbar> m_topbar;
     std::vector<std::shared_ptr<CZ::HNClientAPI::HNObject>> m_menuObjects;
     std::vector<std::pair<std::string, std::shared_ptr<CZ::HNClientAPI::HNAction>>> m_menuActions;
+    std::vector<std::pair<std::string, std::shared_ptr<CZ::HNClientAPI::HNToggle>>> m_menuToggles;
     std::shared_ptr<CZ::HNClientAPI::HNMenu> m_recentMenu; // File > Open Recent
     std::vector<std::shared_ptr<CZ::HNClientAPI::HNObject>> m_recentItems;
 };

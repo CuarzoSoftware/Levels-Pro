@@ -3,6 +3,7 @@
 
 #include <Audio/Engine.h>
 #include <Model/Project.h>
+#include <Model/Settings.h>
 #include <CZ/Core/CZObject.h>
 #include <CZ/Core/CZSignal.h>
 #include <CZ/Core/CZTimer.h>
@@ -53,6 +54,14 @@ public:
 
     Project project;
     Engine engine;
+    Settings settings; ///< Read at startup
+    MidiInput midi;    ///< MIDI keyboards: they play the selected track's instrument
+
+    /// Starts (or restarts) the engine at the project's rate with the devices of the settings.
+    bool startEngine() noexcept;
+
+    /// After the settings changed: saves them and restarts the engine if its devices or buffer did.
+    void applySettings() noexcept;
 
     /* ---------------------------------------- Transport ---------------------------------------- */
 
@@ -70,6 +79,62 @@ public:
 
     /// Stop: once stops, twice goes back to the start (or the cycle's start).
     void stopOrReturn() noexcept;
+
+    /* ---------------------------------------- Recording ---------------------------------------- */
+
+    /// What's being recorded on a track: what the audio thread passed so far. Audio, or the
+    /// notes played on a software instrument track (midi).
+    struct Take
+    {
+        uint64_t trackId { 0 };
+        std::shared_ptr<RecordBuffer> buffer;
+        std::vector<float> data[2];
+        std::vector<std::pair<float, float>> peaks; ///< Lowest and highest sample of each TakeBlock frames
+        int64_t start { -1 };                       ///< On the timeline (-1: nothing yet)
+        int64_t frames() const noexcept { return int64_t(data[0].size()); }
+
+        // MIDI
+        struct LiveNote
+        {
+            int64_t start { 0 }, end { -1 }; ///< Timeline frames, as played (end -1: still held)
+            uint8_t pitch { 60 }, velocity { 100 };
+        };
+
+        bool midi { false };
+        int64_t from { 0 };          ///< Where the recording started (start, once the count-in is over)
+        std::vector<LiveNote> notes;
+        bool sustain { false };      ///< The pedal is down
+        std::bitset<128> sustained;  ///< Keys let go while it was
+    };
+
+    static constexpr int TakeBlock { 256 };
+
+    /**
+     * @brief Records the record enabled tracks (or, with none, the selected audio track) from the
+     *        playhead, after the count-in if it's on. While playing, recording starts right away.
+     * @return False if no track can record.
+     */
+    bool record() noexcept;
+    bool recording() const noexcept { return m_recording; }
+
+    /// Counting in before recording.
+    bool countingIn() const noexcept { return m_recording && engine.countIn() > 0; }
+
+    const std::vector<Take> &takes() const noexcept { return m_takes; }
+
+    /// Whether a track's input is heard: its I is on (R alone doesn't), with software monitoring on
+    /// for audio tracks. Instrument tracks: MIDI keyboards play them even if they aren't selected.
+    bool monitors(const Track &track) const noexcept;
+
+    /// The track that records when none is record enabled: the selected one, if it can.
+    uint64_t focusedRecordTrack() const noexcept;
+
+    void toggleMetronome() noexcept;
+    void toggleCountIn() noexcept;
+    void setCountInBars(int bars) noexcept;
+
+    /// Something went wrong that the user should know (the window shows it).
+    std::function<void(const std::string &title, const std::string &message)> alert;
 
     /* ------------------------------------- Tracks area view ------------------------------------ */
 
@@ -155,8 +220,9 @@ public:
     /// Stops every key played live.
     void stopNotes() noexcept;
 
-    /// Keys played live, now: Musical Typing and the Piano Roll's keyboard light them.
-    const std::bitset<128> &liveKeys() const noexcept { return m_liveKeys; }
+    /// Keys played live, now (here and on MIDI keyboards): Musical Typing and the Piano Roll's
+    /// keyboard light them.
+    const std::bitset<128> &liveKeys() const noexcept { return m_shownKeys; }
     CZ::CZSignal<> onLiveKeysChanged;
 
     /* ------------------------------------------ Editors ---------------------------------------- */
@@ -168,9 +234,19 @@ public:
 private:
     void tick() noexcept;
     void publish() noexcept;
+    static void Drain(std::vector<Take> &takes) noexcept;
+    void drainMidi() noexcept;
+    static void AddMidi(Take &take, const MidiMessage &message, int64_t frame) noexcept;
+    void finishRecording() noexcept;
+
+    /// The MIDI takes as regions (a take with no notes makes none). @p latency: frames from
+    /// rendering to hearing, which the notes played are moved earlier by.
+    void finishMidiTakes(std::vector<Take> &takes, std::vector<Project::Recording> &recordings, int64_t latency) noexcept;
+    std::vector<Take> m_takes;
+    bool m_recording { false };
     struct { uint64_t trackId { 0 }, sendId { 0 }; } m_shownSend;
     std::array<std::weak_ptr<Instrument>, 128> m_liveTargets;
-    std::bitset<128> m_liveKeys;
+    std::bitset<128> m_liveKeys, m_midiKeys, m_shownKeys;
     CZ::CZTimer m_timer;
     std::unordered_map<ChannelParams*, Level> m_levels;
     uint64_t m_lastTickUs { 0 };

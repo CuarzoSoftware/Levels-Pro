@@ -5,6 +5,7 @@
 #include <CZ/AK/AKApp.h>
 #include <CZ/AK/AKScene.h>
 #include <CZ/AK/AKTheme.h>
+#include <CZ/AK/Nodes/AKCoreTextEditor.h>
 #include <CZ/Core/Events/CZCloseEvent.h>
 #include <CZ/Core/Events/CZKeyboardKeyEvent.h>
 #include <CZ/Core/Events/CZPointerButtonEvent.h>
@@ -173,7 +174,7 @@ MainWindow::MainWindow() noexcept :
 
     setEditorShown(false);
     setMixerShown(false);
-    setPanels(false, false, false, false);
+    setPanels(false, true, false, false); // The Inspector shown, as in a new Logic project
 
     /* Session */
 
@@ -206,6 +207,7 @@ MainWindow::MainWindow() noexcept :
     };
 
     session.showMenu = [this](const std::vector<MenuItem> &items, const CZInputEvent *event){ showItems(items, event); };
+    session.onTransportChanged.subscribe(this, [this]{ updateMenuBar(); }); // Recording, the metronome, the count-in
 
     session.project.onChanged.subscribe(this, [this](uint32_t changes){
         updateTitle();
@@ -273,7 +275,8 @@ MainWindow::MainWindow() noexcept :
 
     /* A new project with one audio track */
 
-    session.engine.start(session.project.sampleRate());
+    session.alert = [this](const std::string &title, const std::string &message){ alert(title, message); };
+    session.startEngine();
     newProject();
     setKeyboardFocus(true);
 }
@@ -386,6 +389,36 @@ void MainWindow::addCommands()
         session.locate(int64_t((std::floor(session.playhead() / bar + 1e-6) + 1.0) * bar));
         m_tracks.revealPlayhead();
     });
+    /* Record */
+    const auto canArm { [this]{ const Track *t { session.project.selectedTrack() }; return t && t->canRecord(); } };
+    add("record", "Record", "R", KEY_R, None, [this]{ record(); }, [this]{ return !session.recording(); });
+    add("metronome", "Metronome", "K", KEY_K, None, [this]{ session.toggleMetronome(); });
+    setChecked("metronome", [this]{ return session.settings.metronome; });
+    add("count-in", "Count-in", "⇧K", KEY_K, ShiftKey, [this]{ session.toggleCountIn(); });
+    setChecked("count-in", [this]{ return session.settings.countIn; });
+
+    for (int bars = 1; bars <= 4; bars++)
+    {
+        const std::string id { "count-in-" + std::to_string(bars) };
+        add(id, std::to_string(bars) + (bars == 1 ? " Bar" : " Bars"), "", 0, None, [this, bars]{ session.setCountInBars(bars); });
+        setChecked(id, [this, bars]{ return session.settings.countInBars == bars; }, true);
+    }
+
+    add("record-enable", "Record Enable Track", "", 0, None, [&p]{
+        if (const Track *t { p.selectedTrack() })
+            p.setTrackRecordEnabled(t->id, !t->recordEnabled);
+    }, canArm);
+    setChecked("record-enable", [&p]{ const Track *t { p.selectedTrack() }; return t && t->recordEnabled; });
+    add("input-monitoring", "Input Monitoring", "", 0, None, [&p]{
+        if (const Track *t { p.selectedTrack() })
+            p.setTrackInputMonitoring(t->id, !t->inputMonitoring);
+    }, canArm);
+    setChecked("input-monitoring", [&p]{ const Track *t { p.selectedTrack() }; return t && t->inputMonitoring; });
+    add("settings", "Settings…", "⌘,", KEY_COMMA, Cmd, [this]{ openSettings(SettingsView::Pane::Audio); });
+    add("audio-settings", "Audio Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Audio); });
+    add("recording-settings", "Recording Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Recording); });
+    add("midi-settings", "MIDI Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Midi); });
+
     add("cycle", "Cycle", "C", KEY_C, None, [this]{
         auto &p { session.project };
         const auto &s { p.state() };
@@ -444,8 +477,15 @@ void MainWindow::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
 {
     MToplevel::keyboardKeyEvent(e);
 
+    // Typing in a text field (a track's name, a search): the keys are its own, no command runs.
+    // Releases still reach Musical Typing, so a note it was holding stops
+    const bool typingText { dynamic_cast<AKCoreTextEditor*>(scene().keyboardFocus()) != nullptr };
+
     // While Musical Typing is shown, the keys it plays are its own (as in Logic)
-    if (m_typing && m_typing->key(e.code, e.isPressed))
+    if (m_typing && (!typingText || !e.isPressed) && m_typing->key(e.code, e.isPressed))
+        return;
+
+    if (typingText)
         return;
 
     if (!e.isPressed)
@@ -482,6 +522,27 @@ void MainWindow::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
 void MainWindow::addTrack()
 {
     session.project.addTrack();
+}
+
+void MainWindow::record()
+{
+    if (session.record())
+        return;
+
+    alert("There's no track to record on",
+          "Select an audio or software instrument track to record on, or turn on the Record Enable button (R) of the tracks to record. "
+          "An audio track records its input, chosen at the top of its channel strip; an instrument track, what's played on a MIDI keyboard.");
+}
+
+void MainWindow::openSettings(SettingsView::Pane pane)
+{
+    if (!m_settings)
+    {
+        m_settings = std::make_unique<SettingsWindow>(session);
+        m_settings->setParentToplevel(this);
+    }
+
+    m_settings->open(pane);
 }
 
 void MainWindow::openNewTrackDialog()
@@ -662,13 +723,43 @@ void MainWindow::buildMenuBar()
     }
 
     const std::vector<std::pair<std::string, std::vector<std::string>>> menus {
-        { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "close" } },
+        { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "settings", "-", "close" } },
         { "Edit", { "undo", "redo", "-", "cut", "copy", "paste", "delete", "select-all", "-", "split", "repeat", "loop", "-",
                     "quantize", "transpose-up", "transpose-down", "octave-up", "octave-down" } },
         { "Track", { "new-track", "new-audio-track", "new-instrument-track", "-", "rename-track", "delete-track", "-", "mute", "solo", "-",
                      "track-plugin", "-", "track-up", "track-down" } },
         { "Navigate", { "play", "return", "rewind", "forward", "-", "cycle", "cycle-regions" } },
+        { "Record", { "record", "-", "metronome", "count-in", ">Count-in Length:count-in-1,count-in-2,count-in-3,count-in-4", "-",
+                      "record-enable", "input-monitoring", "-", "recording-settings", "audio-settings", "midi-settings" } },
         { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "-", "toggle-mixer", "toggle-editor", "show-plugins", "musical-typing", "-", "zoom-in", "zoom-out", "-", "snap" } } };
+
+    // A command as an item: a toggle if it has a check, an action otherwise
+    const auto addItem { [this](const std::string &id, HNMenu *menu) {
+        const auto &c { m_commands[id] };
+
+        if (c.checked)
+        {
+            auto toggle { HNToggle::Make(c.title, "", c.shortcut, c.checked(), true, menu) };
+
+            if (!toggle)
+                return;
+
+            if (c.radio)
+                toggle->setStyle(HNToggle::Style::Radio);
+
+            toggle->onClicked.subscribe(this, [this, id](HNObject*){ command(id); });
+            m_menuToggles.emplace_back(id, toggle);
+            return;
+        }
+
+        auto action { HNAction::Make(c.title, "", c.shortcut, true, menu) };
+
+        if (!action)
+            return;
+
+        action->onClicked.subscribe(this, [this, id](HNObject*){ command(id); });
+        m_menuActions.emplace_back(id, action);
+    } };
 
     for (const auto &[title, ids] : menus)
     {
@@ -687,6 +778,28 @@ void MainWindow::buildMenuBar()
                 continue;
             }
 
+            // A submenu: ">Title:id,id…"
+            if (id[0] == '>')
+            {
+                const size_t colon { id.find(':') };
+                auto sub { HNMenu::Make(id.substr(1, colon - 1), "", true, menu.get()) };
+
+                if (!sub)
+                    continue;
+
+                m_menuObjects.emplace_back(sub);
+                std::string rest { id.substr(colon + 1) };
+
+                for (size_t start = 0; start <= rest.size(); )
+                {
+                    const size_t comma { std::min(rest.find(',', start), rest.size()) };
+                    addItem(rest.substr(start, comma - start), sub.get());
+                    start = comma + 1;
+                }
+
+                continue;
+            }
+
             if (id == "recent")
             {
                 // Filled each time it opens: the list may have changed in another instance
@@ -700,14 +813,7 @@ void MainWindow::buildMenuBar()
                 continue;
             }
 
-            const auto &c { m_commands[id] };
-            auto action { HNAction::Make(c.title, "", c.shortcut, true, menu.get()) };
-
-            if (!action)
-                continue;
-
-            action->onClicked.subscribe(this, [this, id](HNObject*){ command(id); });
-            m_menuActions.emplace_back(id, action);
+            addItem(id, menu.get());
         }
     }
 
@@ -718,6 +824,7 @@ void MainWindow::buildMenuBar()
         m_heaven->commit();
     });
     m_heaven->onQuit.subscribe(this, [this]{ close(); });
+    m_heaven->onSettings.subscribe(this, [this]{ later([this]{ openSettings(SettingsView::Pane::Audio); }); });
     m_heaven->setActiveTopbar(m_topbar.get());
     updateMenuBar();
 }
@@ -793,6 +900,13 @@ void MainWindow::updateMenuBar()
             action->setTitle(m_toolbarShown ? "Hide Toolbar" : "Show Toolbar");
     }
 
+    for (const auto &[id, toggle] : m_menuToggles)
+    {
+        const auto &c { m_commands[id] };
+        toggle->setEnabled(!c.enabled || c.enabled());
+        toggle->setChecked(c.checked());
+    }
+
     m_heaven->commit();
 }
 
@@ -819,6 +933,13 @@ void MainWindow::showMenu(const std::vector<std::string> &ids, const CZInputEven
 
 void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEvent *event)
 {
+    // What opened it pressed again: the press only closes it. Menus at the pointer always open
+    if (!m_menuGuard.open(session.menuBelow))
+    {
+        session.menuBelow.setEmpty();
+        return;
+    }
+
     m_menu.clear();
 
     for (const MenuItem &item : items)
@@ -1139,8 +1260,17 @@ void MainWindow::chooseProject()
     });
 }
 
-void MainWindow::openProject(const fs::path &path)
+void MainWindow::openProject(const fs::path &chosen)
 {
+    // A project folder opens the project in it
+    const fs::path path { Project::ResolveProjectPath(chosen) };
+
+    if (path.empty())
+    {
+        alert("“" + chosen.filename().string() + "” has no project.", "A project folder has its " + std::string(Project::Extension) + " file inside.");
+        return;
+    }
+
     struct Result
     {
         ProjectState state;
@@ -1206,15 +1336,37 @@ void MainWindow::save(std::function<void()> then)
         return;
     }
 
-    std::string error;
+    // A project from before project folders (a .levels file on its own): it goes into a folder of
+    // its name next to where it was, the old file stays
+    fs::path path { session.project.path() };
 
-    if (!session.project.save(session.project.path(), error))
+    if (const fs::path inFolder { Project::FileInFolder(path) }; inFolder != path)
+    {
+        std::error_code ec;
+
+        if (fs::exists(inFolder, ec))
+        {
+            saveAs(std::move(then));
+            return;
+        }
+
+        fs::create_directories(inFolder.parent_path(), ec);
+        path = inFolder;
+    }
+
+    std::string error;
+    const bool moved { path != session.project.path() };
+
+    if (!session.project.save(path, error))
     {
         alert("The project couldn’t be saved.", error);
         return;
     }
 
     updateTitle();
+
+    if (moved)
+        addRecent(path);
 
     if (then)
         then();
@@ -1223,16 +1375,23 @@ void MainWindow::save(std::function<void()> then)
 void MainWindow::saveAs(std::function<void()> then)
 {
     m_fileDialog.parentWindow = m_export.parentWindow();
-    m_fileDialog.save("Save Project", session.project.name() + Project::Extension, ProjectFilters, [this, then](const std::vector<fs::path> &files){
+    m_fileDialog.save("Save Project", session.project.name(), ProjectFilters, [this, then](const std::vector<fs::path> &files){
         if (files.empty())
             return;
 
-        fs::path path { files.front() };
+        // In a project folder of its name: Song/Song.levels, Song/Audio Files, Song/Bounces
+        const fs::path path { Project::FileInFolder(files.front()) };
+        std::error_code ec;
 
-        if (path.extension() != Project::Extension)
-            path += Project::Extension;
+        if (path != session.project.path() && fs::exists(path, ec))
+        {
+            alert("There's already a project named “" + path.stem().string() + "” there.",
+                  "Its folder, “" + path.parent_path().string() + "”, has a project of that name. Choose another name or place.");
+            return;
+        }
 
         std::string error;
+        fs::create_directories(path.parent_path(), ec);
 
         if (!session.project.save(path, error))
         {
@@ -1397,7 +1556,7 @@ void MainWindow::bounce()
             if (!result->ok)
                 alert("The project couldn’t be bounced.", result->error);
         });
-    });
+    }, p.path().empty() ? fs::path() : p.path().parent_path() / Project::BouncesFolder); // The project's Bounces folder
 }
 
 /* ------------------------------------------- Plug-ins ------------------------------------------ */
@@ -1580,7 +1739,8 @@ void MainWindow::handleDrop(MDNDOffer &offer, const SkPoint &pos)
     if (files.empty())
         return;
 
-    if (files.front().extension() == Project::Extension)
+    // A project file or a project folder
+    if (std::error_code ec; files.front().extension() == Project::Extension || fs::is_directory(files.front(), ec))
     {
         const fs::path project { files.front() };
         later([this, project]{ confirmDiscard([this, project]{ openProject(project); }); });

@@ -107,7 +107,7 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
 
     m_controls.layout().setAlignItems(YGAlignCenter);
 
-    for (Button *b : { &m_mute, &m_solo })
+    for (Button *b : { &m_mute, &m_solo, &m_record, &m_monitor })
     {
         b->layout().setWidth(20.f);
         b->layout().setHeight(16.f);
@@ -117,6 +117,10 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     m_mute.setJoin(false, true);
     m_solo.setJoin(true, false);
     m_solo.layout().setMargin(YGEdgeLeft, 1.f);
+    m_record.setJoin(false, true);
+    m_record.layout().setMargin(YGEdgeLeft, 5.f);
+    m_monitor.setJoin(true, false);
+    m_monitor.layout().setMargin(YGEdgeLeft, 1.f);
     m_mute.setColors(HeaderButton, MuteOn);
     m_solo.setColors(HeaderButton, SoloOn);
     m_volume.layout().setFlex(1.f);
@@ -139,6 +143,9 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     QuickHelp::Set(&m_name, "Track Name", "Double-click to rename the track (or Shift-Return).");
     QuickHelp::Set(&m_mute, "Mute", "Silences the track. (M)");
     QuickHelp::Set(&m_solo, "Solo", "Plays only the soloed tracks. (S)");
+    QuickHelp::Set(&m_record, "Record Enable", "Arms the track: Record records its input on it (on an instrument track, what you play on a MIDI keyboard). It blinks while armed and stays red while recording. "
+                                               "With no track armed, the selected one records (its R shows a red letter). Option-click arms only this track.");
+    QuickHelp::Set(&m_monitor, "Input Monitoring", "Lets you hear the track's input through its channel strip (with its plug-ins), whether or not it's armed. On an instrument track: MIDI keyboards play it even when it isn't selected.");
     QuickHelp::Set(&m_volume, "Volume", "The track's volume, with its level inside. Drag to change it; double-click or Option-click to go back to 0 dB.");
     QuickHelp::Set(&m_pan, "Pan", "Where the track sits between the left and right speakers. Drag up or down; double-click to center it.");
     QuickHelp::Set(&m_grip, "Track Height", "Drag to change the height of the track. With Shift, every track's.");
@@ -163,6 +170,27 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     m_solo.onClick.subscribe(this, [this]{
         if (const Track *t { m_session.project.track(m_id) })
             m_session.project.setTrackSolo(m_id, !t->solo);
+    });
+
+    m_record.onClick.subscribe(this, [this]{
+        Project &p { m_session.project };
+        const Track *t { p.track(m_id) };
+
+        if (!t)
+            return;
+
+        // Option-click: only this track (as in Logic)
+        if (Canvas::Alt())
+            for (const uint64_t other : p.recordEnabledTracks())
+                if (other != m_id)
+                    p.setTrackRecordEnabled(other, false);
+
+        p.setTrackRecordEnabled(m_id, Canvas::Alt() ? true : !t->recordEnabled);
+    });
+
+    m_monitor.onClick.subscribe(this, [this]{
+        if (const Track *t { m_session.project.track(m_id) })
+            m_session.project.setTrackInputMonitoring(m_id, !t->inputMonitoring);
     });
 
     m_volume.onChanged.subscribe(this, [this](float pos){ m_session.project.setTrackGain(m_id, FaderToDb(pos)); });
@@ -192,17 +220,45 @@ void TrackHeader::sync() noexcept
     m_solo.setColors(selected ? HeaderButtonSel : HeaderButton, SoloOn);
     m_mute.setOn(t->mute);
     m_solo.setOn(t->solo);
+
+    // R and I only where there's an input to record (as in Logic: hidden with No Input)
+    const bool canRecord { t->canRecord() };
+    m_record.setVisible(canRecord);
+    m_monitor.setVisible(canRecord);
+    m_monitor.setColors(selected ? HeaderButtonSel : HeaderButton, MonitorOn);
+    m_monitor.setOn(t->inputMonitoring);
+    updateLevel();
     m_volume.setValue(DbToFader(t->gainDb));
     m_pan.setValue(t->pan);
 }
 
 void TrackHeader::updateLevel() noexcept
 {
-    if (const Track *t { m_session.project.track(m_id) })
-    {
-        const Level &l { m_session.level(t->params) };
-        m_volume.setLevels(l.db[0], l.db[1]);
-    }
+    const Track *t { m_session.project.track(m_id) };
+
+    if (!t)
+        return;
+
+    const Level &l { m_session.level(t->params) };
+    m_volume.setLevels(l.db[0], l.db[1]);
+
+    if (!t->canRecord())
+        return;
+
+    // R: blinks while armed, red while recording. Unarmed on the selected track when none is armed:
+    // a red letter (Record would record it)
+    const bool selected { m_session.project.selectedTrackId() == m_id };
+    bool recordingHere { false };
+
+    for (const auto &take : m_session.takes())
+        recordingHere |= take.trackId == m_id;
+
+    const bool lit { recordingHere || (t->recordEnabled && (CZTime::Ms() / 400) % 2 == 0) };
+    const bool focused { !t->recordEnabled && !recordingHere && selected && m_session.focusedRecordTrack() == m_id &&
+                         m_session.project.recordEnabledTracks().empty() };
+    m_record.setColors(selected ? HeaderButtonSel : HeaderButton, RecordRed);
+    m_record.setGlyphColors(focused ? RecordRed : Text, Text);
+    m_record.setOn(lit);
 }
 
 void TrackHeader::rename() noexcept
@@ -695,6 +751,123 @@ void Workspace::drawNotes(SkCanvas &c, const Region &r, double x0, double x1, fl
     }
 }
 
+void Workspace::drawTake(SkCanvas &c, const Session::Take &take, float laneY, float laneHeight, float width)
+{
+    const int64_t end { std::max(take.start + take.frames(), m_session.playhead()) };
+    const double x0d { m_session.frameToX(take.start) }, x1d { m_session.frameToX(end) };
+
+    if (x1d < 0.0 || x0d > width)
+        return;
+
+    const float x0 { float(std::max(x0d, -8.0)) }, x1 { float(std::min(x1d, double(width) + 8.0)) };
+    const SkRect rect { SkRect::MakeLTRB(x0, laneY + 1.f, std::max(x1, x0 + 2.f), laneY + laneHeight - 2.f) };
+    const SkRRect rr { SkRRect::MakeRectXY(rect, 4.f, 4.f) };
+    const SkColor fillColor { Mix(0xFF000000, RecordRed, 0.25f) }, pale { Pale(RecordRed) };
+
+    c.save();
+    c.clipRRect(rr, true);
+    SkPaint fill;
+    fill.setColor(fillColor);
+    c.drawPaint(fill);
+
+    // The waveform, from the take's overview (a block of samples per entry)
+    const float waveTop { rect.top() + RegionNameStrip }, waveBottom { rect.bottom() - 2.f };
+    const float mid { (waveTop + waveBottom) * 0.5f }, amp { (waveBottom - waveTop) * 0.5f };
+    const double framesPerPx { double(m_session.project.sampleRate()) / m_session.pxPerSecond };
+    const int first { int(std::floor(std::max(x0d, 0.0))) }, last { int(std::ceil(std::min(m_session.frameToX(take.start + take.frames()), double(width)))) };
+
+    if (take.midi && !take.notes.empty() && waveBottom - waveTop > 4.f)
+    {
+        // The notes played so far, as dashes (those still held reach the playhead)
+        int lo { 127 }, hi { 0 };
+
+        for (const auto &n : take.notes)
+        {
+            lo = std::min(lo, int(n.pitch));
+            hi = std::max(hi, int(n.pitch));
+        }
+
+        const int span { std::max(hi - lo + 1, 12) };
+        lo -= (span - (hi - lo + 1)) / 2;
+        const float row { (waveBottom - waveTop) / float(span) };
+        const float thick { std::clamp(row * 0.8f, 1.5f, 4.f) };
+        const int64_t now { m_session.playhead() };
+        SkPaint dash;
+        dash.setAntiAlias(true);
+        dash.setColor(pale);
+
+        for (const auto &n : take.notes)
+        {
+            const float nx0 { float(m_session.frameToX(n.start)) }, nx1 { float(m_session.frameToX(n.end < 0 ? now : n.end)) };
+
+            if (nx1 < 0.f || nx0 > width)
+                continue;
+
+            const float y { waveBottom - (float(n.pitch - lo) + 0.5f) * row };
+            const SkRect note { SkRect::MakeLTRB(std::max(nx0, -4.f), y - thick * 0.5f, std::max(nx1, nx0 + 1.5f), y + thick * 0.5f) };
+            c.drawRRect(SkRRect::MakeRectXY(note, thick * 0.3f, thick * 0.3f), dash);
+        }
+    }
+    else if (amp > 2.f && last > first && !take.peaks.empty())
+    {
+        std::vector<SkPoint> top, bottom;
+
+        for (int px = first; px < last; px++)
+        {
+            const double f0 { (double(px) - x0d) * framesPerPx };
+            const size_t b0 { size_t(std::max(0.0, f0) / Session::TakeBlock) };
+            const size_t b1 { std::min(take.peaks.size(), std::max(b0 + 1, size_t((f0 + framesPerPx) / Session::TakeBlock))) };
+
+            if (b0 >= b1)
+                continue;
+
+            float mn { 0.f }, mx { 0.f };
+
+            for (size_t b = b0; b < b1; b++)
+            {
+                mn = std::min(mn, take.peaks[b].first);
+                mx = std::max(mx, take.peaks[b].second);
+            }
+
+            top.push_back({ float(px), mid - std::clamp(mx, -1.f, 1.f) * amp - 0.5f });
+            bottom.push_back({ float(px), mid - std::clamp(mn, -1.f, 1.f) * amp + 0.5f });
+        }
+
+        if (top.size() > 1)
+        {
+            SkPathBuilder path;
+            path.moveTo(top.front());
+
+            for (size_t i = 1; i < top.size(); i++)
+                path.lineTo(top[i]);
+
+            for (size_t i = bottom.size(); i-- > 0; )
+                path.lineTo(bottom[i]);
+
+            path.close();
+            SkPaint wave;
+            wave.setAntiAlias(true);
+            wave.setColor(pale);
+            c.drawPath(path.detach(), wave);
+        }
+    }
+
+    if (rect.width() > 24.f)
+    {
+        const SkFont font { Font(10.5f, Weight::Medium) };
+        const float tx { std::max(rect.left(), 0.f) + 5.f };
+        DrawText(c, Elide("Recording", font, rect.right() - tx - 4.f), tx, CenterBaseline(font, rect.top(), RegionNameStrip), font, 0xFFFFFCF2);
+    }
+
+    c.restore();
+    SkPaint border;
+    border.setAntiAlias(true);
+    border.setStyle(SkPaint::kStroke_Style);
+    border.setStrokeWidth(1.f);
+    border.setColor(RecordRed);
+    c.drawRRect(SkRRect::MakeRectXY(rect.makeInset(0.5f, 0.5f), 4.f, 4.f), border);
+}
+
 void Workspace::draw(SkCanvas &c, const SkSize &s)
 {
     const Project &p { m_session.project };
@@ -772,6 +945,18 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
                 drawRegion(c, tracks[i], r, y, h, s.width(), true, at, std::min(r.length, loopEnd - at));
             }
         }
+    }
+
+    // What's being recorded
+    for (const Session::Take &take : m_session.takes())
+    {
+        const int index { p.trackIndex(take.trackId) };
+
+        if (index < 0 || take.start < 0)
+            continue;
+
+        const float h { tracks[size_t(index)].height };
+        drawTake(c, take, float(p.trackTop(index) - m_session.scrollY), h, s.width());
     }
 
     // The cycle's ends, down the workspace
@@ -1146,7 +1331,8 @@ PlayheadMarker::PlayheadMarker(AKNode *parent) noexcept : Canvas(parent)
 void PlayheadMarker::draw(SkCanvas &c, const SkSize &s)
 {
     const float cx { std::floor(s.width() * 0.5f) + 0.5f };
-    FillRect(c, SkRect::MakeXYWH(cx - 0.5f, RulerHeight - 2.f, 1.f, s.height()), SkColorSetA(Playhead, 0xB0));
+    const SkColor line { m_recording ? RecordRed : Playhead }, headColor { m_recording ? RecordRed : PlayheadHead };
+    FillRect(c, SkRect::MakeXYWH(cx - 0.5f, RulerHeight - 2.f, 1.f, s.height()), SkColorSetA(line, 0xB0));
 
     // The head: a rounded top and a pointed bottom, on the lower half of the ruler
     const float top { RulerUpperHeight + 1.f }, bottom { RulerHeight - 1.f }, half { 6.5f };
@@ -1161,9 +1347,9 @@ void PlayheadMarker::draw(SkCanvas &c, const SkSize &s)
     head.close();
     SkPaint p;
     p.setAntiAlias(true);
-    p.setColor(PlayheadHead);
+    p.setColor(headColor);
     c.drawPath(head.detach(), p);
-    FillRect(c, SkRect::MakeXYWH(cx - 0.5f, top + 3.f, 1.f, bottom - top - 5.f), Playhead);
+    FillRect(c, SkRect::MakeXYWH(cx - 0.5f, top + 3.f, 1.f, bottom - top - 5.f), m_recording ? 0xFFFFD0CC : Playhead);
 }
 
 /* ------------------------------------------ TracksArea ----------------------------------------- */
@@ -1243,7 +1429,7 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
         if (changes & Project::Structure)
             rebuildHeaders();
 
-        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Layout))
+        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Layout | Project::Routing))
             syncHeaders();
 
         if (changes & (Project::Structure | Project::Regions | Project::Selection | Project::Tempo | Project::Cycle | Project::MixerCh | Project::Layout))
@@ -1269,6 +1455,14 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
 
         for (auto &h : m_headers)
             h->updateLevel();
+
+        // The recording grows
+        m_playhead.setRecording(m_session.recording());
+
+        if (m_session.recording() || m_hadTakes)
+            m_workspace.redraw();
+
+        m_hadTakes = m_session.recording();
     });
 
     /* Gliding (see Axis) and pinch to zoom */

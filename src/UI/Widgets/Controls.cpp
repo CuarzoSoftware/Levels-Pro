@@ -75,6 +75,9 @@ void Button::setEnabled(bool enabled) noexcept
 
 void Button::setColors(SkColor off, SkColor on) noexcept
 {
+    if (m_off == off && m_onColor == on)
+        return;
+
     m_off = off;
     m_onColor = on;
     redraw();
@@ -82,6 +85,9 @@ void Button::setColors(SkColor off, SkColor on) noexcept
 
 void Button::setGlyphColors(SkColor off, SkColor on) noexcept
 {
+    if (m_glyphOff == off && m_glyphOn == on)
+        return;
+
     m_glyphOff = off;
     m_glyphOn = on;
     redraw();
@@ -164,6 +170,31 @@ static void DrawIcon(SkCanvas &c, Button::Icon icon, float cx, float cy, SkColor
         ring.setStyle(SkPaint::kStroke_Style);
         c.drawCircle(cx - 3.6f, cy + 4.6f, 2.4f, ring);
         c.drawCircle(cx + 3.6f, cy + 4.6f, 2.4f, ring);
+        break;
+    }
+    case Button::Icon::Record:
+        c.drawCircle(cx, cy, 6.f, fill);
+        break;
+    case Button::Icon::Metronome:
+    {
+        // Logic's: a pyramid with its pendulum tilted
+        SkPathBuilder body;
+        body.moveTo(cx - 3.f, cy - 7.f); body.lineTo(cx + 3.f, cy - 7.f);
+        body.lineTo(cx + 6.5f, cy + 7.f); body.lineTo(cx - 6.5f, cy + 7.f); body.close();
+        SkPaint thin { stroke };
+        thin.setStrokeWidth(1.4f);
+        c.drawPath(body.detach(), thin);
+        c.drawLine(cx - 4.f, cy + 3.5f, cx + 4.f, cy + 3.5f, thin);
+        c.drawLine(cx, cy + 3.5f, cx + 5.5f, cy - 6.f, thin);
+        break;
+    }
+    case Button::Icon::CountIn:
+    {
+        // 1234, the 1 brighter (Logic's count-in button)
+        const SkFont font { Font(10.f, Theme::Weight::Semibold) };
+        const float y { CenterBaseline(font, cy - 8.f, 16.f) };
+        DrawText(c, "1", cx - 10.f, y, font, color);
+        DrawText(c, "234", cx - 4.5f, y, font, Mix(0xFF000000, color, 0.4f));
         break;
     }
     case Button::Icon::Plus:

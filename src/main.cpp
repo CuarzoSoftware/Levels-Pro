@@ -41,7 +41,8 @@ int main(int argc, char **argv)
     {
         const auto path { std::filesystem::absolute(argv[i]) };
 
-        if (path.extension() == LV::Project::Extension)
+        // A project file, or a project folder
+        if (path.extension() == LV::Project::Extension || std::filesystem::is_directory(path))
         {
             window.openProject(path);
             audio.clear();

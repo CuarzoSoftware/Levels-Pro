@@ -81,16 +81,17 @@ is a button with its bus and, outside it at its right, its level knob.
   A click lists the buses.
 - **The empty row**: a click lists the buses; choosing one adds a send to it at 0 dB. A bus no aux
   plays yet gets one, as with outputs.
-- **A send's button**: blue while it sends, gray while bypassed (Option-click toggles that, like
-  Logic's). A click shows the aux it feeds in the Inspector, at the right of the track, instead of
-  where the track's output goes; another click (or selecting another channel) puts the output
-  back. That doesn't change the button's color.
+- **A send's button**: blue while it sends, gray while bypassed: a click toggles that. With the
+  pointer over it, a down arrow shows at its right: a click on the arrow (or a right click on the
+  button) opens its menu.
 - **The knob**: like Logic's, a wide dark band with the level on it as a green arc (the fader's
   law, −∞ to +6 dB; 0 dB at three quarters), around a light gray disc; no pointer line. Gray arc
-  while bypassed. Drag it up or down (Shift: finer); while dragging, the button shows the level.
+  while bypassed. Pressing it shows the aux the send feeds in the Inspector, at the right of the
+  track, instead of where the track's output goes (selecting another channel puts the output
+  back). Drag it up or down (Shift: finer); while dragging, the button shows the level.
   Double-click or Option-click: 0 dB. Levels aren't undo steps, like faders.
-- **Its menu** (right-click the button): No Send (removes it), Pre Fader / Post Fader / Post Pan, Bypass,
-  and the buses to move it to.
+- **Its menu** (the button's arrow, or a right click): No Send (removes it), Pre Fader / Post Fader /
+  Post Pan, Bypass, and the buses to move it to.
   - **Pre Fader**: after the inserts, before the fader: heard even with the fader down.
   - **Post Fader**: after the fader, before the pan.
   - **Post Pan** (the default): what the channel outputs, fader and pan included.

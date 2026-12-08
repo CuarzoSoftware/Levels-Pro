@@ -2,6 +2,7 @@
 #include <Audio/MidiFile.h>
 #include <Core/Json.h>
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -1164,6 +1165,112 @@ void Project::setTrackMute(uint64_t id, bool mute) noexcept
     changed(MixerCh);
 }
 
+void Project::setTrackRecordEnabled(uint64_t id, bool enabled) noexcept
+{
+    Track *t { track(id) };
+
+    if (!t || t->recordEnabled == enabled || (enabled && !t->canRecord()))
+        return;
+
+    t->recordEnabled = enabled;
+    changed(Routing);
+}
+
+void Project::setTrackInputMonitoring(uint64_t id, bool monitoring) noexcept
+{
+    Track *t { track(id) };
+
+    if (!t || t->inputMonitoring == monitoring || (monitoring && !t->canRecord()))
+        return;
+
+    t->inputMonitoring = monitoring;
+    changed(Routing);
+}
+
+std::vector<uint64_t> Project::recordEnabledTracks() const
+{
+    std::vector<uint64_t> ids;
+
+    for (const Track &t : m_state.tracks)
+        if (t.recordEnabled && t.canRecord())
+            ids.push_back(t.id);
+
+    return ids;
+}
+
+void Project::addRecordings(const std::vector<Recording> &recordings)
+{
+    if (recordings.empty())
+        return;
+
+    pushUndo();
+    m_undoHeld++;
+    std::vector<uint64_t> ids;
+
+    for (const Recording &r : recordings)
+        if (const uint64_t id { r.midi ? addMidiRegion(r.trackId, r.position, r.length, r.notes) : addRegion(r.trackId, r.source, r.position) })
+            ids.push_back(id);
+
+    m_undoHeld--;
+
+    // All of them selected (addRegion() leaves only its own)
+    for (const uint64_t id : ids)
+        if (Region *region { findRegion(id) })
+            region->selected = true;
+
+    changed(Regions | Selection);
+}
+
+fs::path Project::FileInFolder(const fs::path &chosen)
+{
+    fs::path name { chosen.filename() };
+
+    if (name.extension() != Extension)
+        name += Extension;
+
+    const std::string stem { name.stem().string() };
+
+    // Already in a folder of its name (saved again where it was)
+    if (chosen.parent_path().filename() == stem)
+        return chosen.parent_path() / name;
+
+    return chosen.parent_path() / stem / name;
+}
+
+fs::path Project::ResolveProjectPath(const fs::path &path)
+{
+    std::error_code ec;
+
+    if (!fs::is_directory(path, ec))
+        return path;
+
+    const fs::path named { path / (path.filename().string() + Extension) };
+
+    if (fs::exists(named, ec))
+        return named;
+
+    fs::path found;
+
+    for (const auto &entry : fs::directory_iterator(path, ec))
+        if (entry.path().extension() == Extension)
+        {
+            if (!found.empty())
+                return {}; // More than one: which?
+
+            found = entry.path();
+        }
+
+    return found;
+}
+
+fs::path Project::UnsavedRecordingsDir()
+{
+    const char *data { getenv("XDG_DATA_HOME") };
+    const char *home { getenv("HOME") };
+    const fs::path base { data && *data ? fs::path(data) : fs::path(home ? home : "/tmp") / ".local/share" };
+    return base / "levels-pro" / "Recordings";
+}
+
 void Project::setTrackSolo(uint64_t id, bool solo) noexcept
 {
     Track *t { track(id) };
@@ -1597,6 +1704,8 @@ void Project::restore(ProjectState &&state)
                 t.pan = now->pan;
                 t.mute = now->mute;
                 t.solo = now->solo;
+                t.recordEnabled = now->recordEnabled;
+                t.inputMonitoring = now->inputMonitoring;
 
                 for (auto &send : t.sends)
                     for (const auto &nowSend : now->sends)
@@ -1660,6 +1769,71 @@ void Project::changed(uint32_t changes) noexcept
 bool Project::save(const fs::path &path, std::string &error)
 {
     const fs::path dir { path.parent_path() };
+
+    // Everything the project uses lives in its folder (like Logic's, with "Copy external audio
+    // files to project folder"): audio from elsewhere is copied into Audio Files, recordings of a
+    // project that wasn't saved yet are moved there
+    {
+        std::error_code ec;
+        const fs::path folder { dir / AudioFolder };
+        fs::create_directories(folder, ec);
+        fs::create_directories(dir / BouncesFolder, ec);
+
+        if (!fs::is_directory(folder))
+        {
+            error = "Can't create the folder “" + folder.string() + "”";
+            return false;
+        }
+
+        const std::string unsaved { UnsavedRecordingsDir().lexically_normal().string() + "/" };
+        const std::string inside { fs::weakly_canonical(dir, ec).string() + "/" };
+
+        for (const auto &t : m_state.tracks)
+            for (const auto &r : t.regions)
+            {
+                if (!r.source || r.source->path.empty())
+                    continue;
+
+                const fs::path from { r.source->path };
+
+                if (fs::weakly_canonical(from, ec).string().rfind(inside, 0) == 0)
+                    continue; // Already in the folder (in an earlier region, or saved before)
+
+                fs::path dest { folder / from.filename() };
+
+                for (int n = 2; fs::exists(dest, ec); n++)
+                    dest = folder / (from.stem().string() + "-" + std::to_string(n) + from.extension().string());
+
+                if (from.lexically_normal().string().rfind(unsaved, 0) == 0)
+                {
+                    ec.clear();
+                    fs::rename(from, dest, ec);
+
+                    if (ec) // Another file system: copied below, then removed
+                    {
+                        ec.clear();
+
+                        if (fs::copy_file(from, dest, ec))
+                            fs::remove(from, ec);
+                    }
+                }
+                else
+                {
+                    ec.clear();
+                    fs::copy_file(from, dest, ec);
+                }
+
+                if (ec)
+                {
+                    error = "Can't copy “" + from.filename().string() + "” into the project's Audio Files folder: " + ec.message();
+                    return false;
+                }
+
+                // Only the main thread reads a source's path (the audio thread, its samples)
+                const_cast<Source&>(*r.source).path = dest;
+            }
+    }
+
     Json root { Json::Object() };
     root.set("format", "levels-pro-project");
     root.set("version", 1);
@@ -1713,6 +1887,12 @@ bool Project::save(const fs::path &path, std::string &error)
         jt.set("pan", double(t.pan));
         jt.set("mute", t.mute);
         jt.set("solo", t.solo);
+
+        if (t.recordEnabled)
+            jt.set("recordEnabled", true);
+
+        if (t.inputMonitoring)
+            jt.set("inputMonitoring", true);
         jt.set("height", double(t.height));
         jt.set("channels", t.stereo ? "stereo" : "mono");
         jt.set("input", RouteToJson(t.input));
@@ -1900,6 +2080,8 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
         t.mute = jt["mute"].boolean();
         t.height = std::clamp(float(jt["height"].number(DefaultTrackHeight)), MinTrackHeight, MaxTrackHeight);
         t.solo = jt["solo"].boolean();
+        t.recordEnabled = jt["recordEnabled"].boolean();
+        t.inputMonitoring = jt["inputMonitoring"].boolean();
 
         for (const Json &jr : jt["regions"].items())
         {
@@ -2047,11 +2229,14 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
 {
     auto snap { std::make_unique<MixSnapshot>() };
     snap->sampleRate = m_state.sampleRate;
+    snap->framesPerBeat = framesPerBeat();
+    snap->beatsPerBar = m_state.sigNum;
     snap->master = masterParams;
     snap->tracks.reserve(m_state.tracks.size());
 
     const auto channel { [&snap](const Track &t) {
         MixTrack mt;
+        mt.id = t.id;
         mt.params = t.params;
         mt.stereo = t.stereo;
         mt.output = t.output;
@@ -2117,6 +2302,10 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
             snap->tracks.emplace_back(std::move(mt));
             continue;
         }
+
+        // Its input (monitoring and recording are set by the session, which knows the settings)
+        if (t.recordsAudio())
+            mt.input = t.input.index;
 
         mt.regions.reserve(t.regions.size());
 
