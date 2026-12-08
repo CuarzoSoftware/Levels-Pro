@@ -57,19 +57,26 @@ int main(int argc, char **argv)
         window.importFiles(audio, 0, 0);
 
     // For scripts and tests: commands to run a moment after startup ("toggle-mixer,play"), when
-    // a project given to open has been read
+    // a project given to open has been read. "wait:500" waits that many milliseconds
     CZTimer commandsTimer;
+    size_t commandsAt { 0 };
 
     if (const char *commands { getenv("LEVELS_PRO_COMMANDS") })
     {
-        commandsTimer.setCallback([&window, list = std::string(commands)](CZTimer*){
-            size_t start { 0 };
-
-            while (start <= list.size())
+        commandsTimer.setCallback([&window, &commandsAt, list = std::string(commands)](CZTimer *timer){
+            while (commandsAt <= list.size())
             {
-                const size_t end { std::min(list.find(',', start), list.size()) };
-                window.command(list.substr(start, end - start));
-                start = end + 1;
+                const size_t end { std::min(list.find(',', commandsAt), list.size()) };
+                const std::string command { list.substr(commandsAt, end - commandsAt) };
+                commandsAt = end + 1;
+
+                if (command.starts_with("wait:"))
+                {
+                    timer->start(std::max(1, std::atoi(command.c_str() + 5)));
+                    return;
+                }
+
+                window.command(command);
             }
         });
         commandsTimer.start(1200);
