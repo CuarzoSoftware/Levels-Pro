@@ -1,0 +1,989 @@
+#include <UI/QuickHelp.h>
+#include <linux/input-event-codes.h>
+#include <UI/MixerView.h>
+#include <CZ/AK/AKApp.h>
+#include <CZ/skia/effects/SkGradientShader.h>
+#include <CZ/AK/AKScene.h>
+#include <cstring>
+#include <CZ/Core/Events/CZLayoutEvent.h>
+#include <CZ/Core/Events/CZPointerButtonEvent.h>
+#include <CZ/Core/Events/CZPointerScrollEvent.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+using namespace CZ;
+
+namespace LV
+{
+
+using namespace Theme;
+
+static const SkRegion NoInput;
+
+static std::string FormatDb(float db) noexcept
+{
+    if (db <= MinGainDb + 0.5f)
+        return "-∞";
+
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%.1f", std::abs(db) < 0.05f ? 0.0 : double(db));
+    return buf;
+}
+
+/* ------------------------------------------- ValueBox ------------------------------------------ */
+
+ValueBox::ValueBox(AKNode *parent) noexcept : Canvas(parent)
+{
+    layout().setWidth(29.f);
+    layout().setHeight(19.f);
+    layout().setFlexShrink(0.f);
+}
+
+void ValueBox::setText(const std::string &text, SkColor color) noexcept
+{
+    if (m_text == text && m_color == color)
+        return;
+
+    m_text = text;
+    m_color = color;
+    redraw();
+}
+
+void ValueBox::draw(SkCanvas &c, const SkSize &s)
+{
+    FillRect(c, SkRect::MakeWH(s.width(), s.height()), Theme::ValueBox);
+    const SkFont font { Font(10.f) };
+    DrawText(c, m_text, s.width() * 0.5f, CenterBaseline(font, 0.f, s.height()), font, m_color, Align::Center);
+}
+
+void ValueBox::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+
+    if (e.button == BTN_LEFT && e.pressed)
+        onClick.notify();
+}
+
+/* ------------------------------------------ StripLabel ----------------------------------------- */
+
+StripLabel::StripLabel(Session &session, uint64_t trackId, AKNode *parent) noexcept :
+    Canvas(parent), m_session(session), m_id(trackId)
+{
+    layout().setHeight(25.f);
+    layout().setFlexShrink(0.f);
+    layout().setAlignSelf(YGAlignStretch);
+
+    m_edit.setVisible(false);
+    m_edit.layout().setPositionType(YGPositionTypeAbsolute);
+    m_edit.layout().setPosition(YGEdgeLeft, 2.f);
+    m_edit.layout().setPosition(YGEdgeRight, 2.f);
+    m_edit.layout().setPosition(YGEdgeTop, 2.f);
+    m_edit.layout().setHeight(21.f);
+    m_edit.onSubmit.subscribe(this, [this](const std::string &){ endRename(true); });
+    m_edit.onCancel.subscribe(this, [this]{ endRename(false); });
+    m_edit.editor.onEditingFinished.subscribe(this, [this]{ endRename(true); }); // A click elsewhere
+    m_session.onEndEditing.subscribe(this, [this]{ endRename(true); });
+
+    if (trackId == 0)
+        setInputRegion(&NoInput); // Stereo Out's name can't change: the strip gets the clicks
+}
+
+void StripLabel::set(const std::string &text, SkColor color) noexcept
+{
+    if (m_text == text && m_color == color)
+        return;
+
+    m_text = text;
+    m_color = color;
+    redraw();
+}
+
+void StripLabel::draw(SkCanvas &c, const SkSize &s)
+{
+    FillRect(c, SkRect::MakeWH(s.width(), s.height()), m_color);
+
+    if (m_renaming)
+        return;
+
+    const SkFont font { Font(11.f) };
+    DrawText(c, Elide(m_text, font, s.width() - 6.f), s.width() * 0.5f, CenterBaseline(font, 0.f, s.height()), font, Text, Align::Center);
+}
+
+void StripLabel::rename() noexcept
+{
+    const Track *t { m_session.project.track(m_id) };
+
+    if (!t || m_renaming)
+        return;
+
+    m_renaming = true;
+    m_edit.setVisible(true);
+    m_edit.setText(t->name);
+    m_edit.editor.selectAll();
+    m_edit.focus();
+    redraw();
+}
+
+void StripLabel::endRename(bool apply) noexcept
+{
+    if (!m_renaming)
+        return;
+
+    m_renaming = false;
+    const std::string name { m_edit.text() };
+    m_edit.editor.setKeyboardFocus(false);
+    m_edit.setVisible(false);
+    redraw();
+
+    if (apply && !name.empty())
+        m_session.project.renameTrack(m_id, name);
+}
+
+void StripLabel::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+
+    if (!e.pressed || m_id == 0 || m_renaming)
+        return;
+
+    m_session.project.selectTrack(m_id);
+
+    if (e.button == BTN_RIGHT)
+        m_session.ask("track-menu", &e);
+    else if (e.button == BTN_LEFT && doubleClick())
+        rename();
+}
+
+/* ------------------------------------------ SendSlots ------------------------------------------ */
+
+SendSlots::SendSlots(Session &session, uint64_t trackId, AKNode *parent, bool placeholderText) noexcept :
+    Canvas(parent), m_session(session), m_id(trackId), m_placeholderText(placeholderText)
+{
+    layout().setFlexShrink(0.f);
+    layout().setMargin(YGEdgeBottom, 8.f);
+
+    QuickHelp::SetDynamic(this, [this]() -> HelpText {
+        if (m_id == 0)
+            return {};
+
+        const auto *list { sends() };
+        const int row { rowAt(pointerPos().y()) };
+
+        if (!list || row >= int(list->size()))
+            return { "Sends", "Click to send a copy of the channel's audio to a bus (an aux plays it: reverbs, delays, "
+                              "parallel effects). A bus no aux plays yet gets one." };
+
+        const Send &s { (*list)[size_t(row)] };
+        const Track *aux { m_session.project.busReceiver(s.bus) };
+        static const char *Modes[] { "before the fader", "after the fader, before the pan", "after the fader and the pan" };
+        const std::string title { "Send to Bus " + std::to_string(s.bus + 1) + (aux ? " → " + aux->name : "") };
+
+        if (onKnob(pointerPos().x()))
+            return { title, FormatDb(s.levelDb) + " dB. Drag up or down for the level sent (Shift: finer); "
+                            "double-click or Option-click: 0 dB." };
+
+        return { title, FormatDb(s.levelDb) + " dB, " + Modes[int(s.mode)] + (s.bypass ? ", bypassed" : "") +
+                        ". Click to show its aux in the Inspector, at the right of the track (again: hide it). "
+                        "Option-click to bypass it. Right-click for its bus, position, or to remove it." };
+    });
+
+    sync();
+}
+
+const std::vector<Send> *SendSlots::sends() noexcept
+{
+    const Track *t { m_session.project.track(m_id) };
+    return t ? &t->sends : nullptr;
+}
+
+int SendSlots::Rows(Project &project) noexcept
+{
+    size_t most { 0 };
+
+    for (const auto *list : { &project.tracks(), &project.auxes() })
+        for (const Track &t : *list)
+            most = std::max(most, t.sends.size());
+
+    return int(most) + 1;
+}
+
+void SendSlots::sync() noexcept
+{
+    layout().setHeight(float(Rows(m_session.project)) * (RowHeight + Gap) - Gap);
+    redraw();
+}
+
+bool SendSlots::onKnob(float x) const noexcept
+{
+    return x >= float(worldRect().width()) - KnobWidth;
+}
+
+void SendSlots::draw(SkCanvas &c, const SkSize &s)
+{
+    const auto *list { sends() };
+
+    if (!list) // Stereo Out has no sends: just the room, so the strips line up
+        return;
+
+    const SkFont font { Font(9.5f, Weight::Medium) };
+    const float buttonWidth { s.width() - KnobWidth - 1.f };
+    SkPaint paint;
+    paint.setAntiAlias(true);
+
+    // The level knob, like Logic's: a wide dark band with the level on it in green, around a light disc
+    const auto knob = [&](float y, const Send &send) {
+        const SkPoint centre { s.width() - KnobWidth * 0.5f, y + RowHeight * 0.5f - 0.5f };
+        const float r { 7.5f }, band { 2.6f };
+        paint.setStyle(SkPaint::kFill_Style);
+        paint.setColor(0xFF242424);
+        c.drawCircle(centre.x(), centre.y() + 0.6f, r, paint); // Its shadow
+        paint.setColor(0xFF2B2B2B);
+        c.drawCircle(centre, r, paint);
+
+        // The level: from the bottom left, the fader's law (0 dB at three quarters)
+        if (const float pos { DbToFader(send.levelDb) }; pos > 0.f)
+        {
+            const float mid { r - band * 0.5f };
+            paint.setStyle(SkPaint::kStroke_Style);
+            paint.setStrokeWidth(band);
+            paint.setStrokeCap(SkPaint::kButt_Cap);
+            paint.setColor(send.bypass ? 0xFF7A7A7A : MeterGreen);
+            c.drawArc(SkRect::MakeXYWH(centre.x() - mid, centre.y() - mid, mid * 2.f, mid * 2.f), 135.f, 270.f * pos, false, paint);
+            paint.setStyle(SkPaint::kFill_Style);
+        }
+
+        const float disc { r - band - 0.3f };
+        const SkPoint pts[2] { { 0.f, centre.y() - disc }, { 0.f, centre.y() + disc } };
+        const SkColor colors[] { 0xFFAAAAAA, 0xFF7E7E7E };
+        paint.setShader(SkGradientShader::MakeLinear(pts, colors, nullptr, 2, SkTileMode::kClamp));
+        c.drawCircle(centre, disc, paint);
+        paint.setShader(nullptr);
+    };
+
+    // No sends yet: an empty slot (saying "Sends" where there's no label column: the Inspector),
+    // and an empty circle of its color where the knob goes
+    if (list->empty())
+    {
+        const SkRect rect { SkRect::MakeWH(buttonWidth, RowHeight) };
+        FillRRect(c, rect, 3.f, InsertEmpty);
+
+        if (m_placeholderText)
+            DrawText(c, "Sends", buttonWidth * 0.5f, CenterBaseline(font, 0.f, RowHeight), font, PlaceholderText, Align::Center);
+
+        paint.setColor(InsertEmpty);
+        c.drawCircle(s.width() - KnobWidth * 0.5f, RowHeight * 0.5f, 7.5f, paint);
+        return;
+    }
+
+    for (size_t i = 0; i <= list->size(); i++)
+    {
+        const float y { float(i) * (RowHeight + Gap) };
+        const SkRect rect { SkRect::MakeXYWH(0.f, y, buttonWidth, RowHeight) };
+
+        // The empty slot below the sends, to add another
+        if (i == list->size())
+        {
+            FillRRect(c, rect, 3.f, InsertEmpty);
+            break;
+        }
+
+        // The send's button: blue, gray while bypassed; its knob at the right, outside it
+        const Send &send { (*list)[i] };
+        DrawPlate(c, rect.makeInset(0.f, 0.5f).makeOffset(0.f, -0.5f), send.bypass ? InsertBypassed : InsertOn);
+
+        // While its knob is dragged, the level (like Logic's)
+        std::string text { m_dragging == send.id ? FormatDb(send.levelDb) + " dB" : "Bus " + std::to_string(send.bus + 1) };
+
+        if (TextWidth(text, font) > buttonWidth - 6.f)
+            text = m_dragging == send.id ? FormatDb(send.levelDb) : "B" + std::to_string(send.bus + 1);
+
+        DrawText(c, Elide(text, font, buttonWidth - 6.f), buttonWidth * 0.5f, CenterBaseline(font, y - 0.5f, RowHeight), font,
+                 send.bypass ? TextSecondary : Text, Align::Center);
+        knob(y, send);
+    }
+}
+
+void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+    const auto *list { sends() };
+
+    if (e.button != BTN_LEFT && e.button != BTN_RIGHT)
+        return;
+
+    if (!e.pressed)
+    {
+        if (m_dragging)
+        {
+            m_dragging = 0;
+            grabPointer(false);
+            redraw();
+        }
+        return;
+    }
+
+    if (!list || m_id == 0)
+        return;
+
+    const SkPoint p { pointerPos() };
+    const int row { rowAt(p.y()) };
+
+    if (row < 0 || row > int(list->size()))
+        return;
+
+    m_session.project.selectTrack(m_id);
+    const bool empty { row == int(list->size()) };
+    const uint64_t sendId { empty ? 0 : (*list)[size_t(row)].id };
+
+    if (!empty && e.button == BTN_LEFT)
+    {
+        const Send &send { (*list)[size_t(row)] };
+
+        // The knob: dragged, or back to 0 dB with a double click or an Option click
+        if (onKnob(p.x()))
+        {
+            if (doubleClick() || Alt())
+            {
+                m_session.project.setSendLevel(m_id, sendId, 0.f);
+                return;
+            }
+
+            m_dragging = sendId;
+            m_dragStartY = AKApp::Get()->pointer().pos().y();
+            m_dragStartPos = DbToFader(send.levelDb);
+            grabPointer(true);
+            redraw();
+            return;
+        }
+
+        // The button: Option-click bypasses it, a click toggles the aux it feeds in the Inspector
+        if (Alt())
+            m_session.project.setSendBypass(m_id, sendId, !send.bypass);
+        else
+            m_session.toggleShownSend(m_id, sendId);
+
+        return;
+    }
+
+    // The menu (a right click on a send, a click on the empty slot), below the row
+    if (empty && p.x() >= float(worldRect().width()) - KnobWidth - 1.f && !list->empty())
+        return; // Beside the empty slot: nothing there
+
+    m_session.sendTarget = { m_id, sendId };
+    SkIRect rect { worldRect() };
+    rect.fTop += int(float(row) * (RowHeight + Gap));
+    rect.fBottom = rect.fTop + int(RowHeight);
+    m_session.menuBelow = rect;
+    m_session.ask("send-menu", &e);
+}
+
+void SendSlots::pointerMoveEvent(const CZPointerMoveEvent &e)
+{
+    Canvas::pointerMoveEvent(e);
+
+    if (!m_dragging)
+        return;
+
+    const float dy { m_dragStartY - AKApp::Get()->pointer().pos().y() };
+    const float pos { std::clamp(m_dragStartPos + dy / (Canvas::Shift() ? 600.f : 150.f), 0.f, 1.f) };
+    m_session.project.setSendLevel(m_id, m_dragging, FaderToDb(pos));
+}
+
+/* ------------------------------------------- IOSlot -------------------------------------------- */
+
+IOSlot::IOSlot(Session &session, uint64_t trackId, bool input, AKNode *parent) noexcept :
+    Canvas(parent), m_session(session), m_id(trackId), m_input(input)
+{
+    layout().setHeight(Height);
+    layout().setFlexShrink(0.f);
+    layout().setMargin(YGEdgeBottom, input ? 4.f : 8.f);
+
+    QuickHelp::SetDynamic(this, [this]() -> HelpText {
+        if (m_id == 0)
+            return m_input ? HelpText {} : HelpText { "Output", "Stereo Out plays through the audio interface's outputs 1-2." };
+
+        const Track *t { m_session.project.track(m_id) };
+
+        if (m_input && t && pointerPos().x() < FormatWidth)
+            return { "Format", std::string("The channel is ") + (t->stereo ? "stereo" : "mono") +
+                ". Click to make it " + (t->stereo ? "mono (both sides of what it plays are summed)." : "stereo.") };
+
+        if (m_input)
+            return { "Input", t && t->aux() ? "The bus this aux plays. Click to choose another one, or an input of the audio interface."
+                                            : "What the track would record: an input of the audio interface or a bus. Click to choose. (Recording isn't there yet.)" };
+
+        return { "Output", "Where the channel's audio goes: Stereo Out, an output of the audio interface, or a bus. "
+                           "Choosing a bus no aux plays yet adds one, playing it." };
+    });
+}
+
+void IOSlot::draw(SkCanvas &c, const SkSize &s)
+{
+    Project &project { m_session.project };
+    std::string text;
+    bool none { false };
+
+    if (m_id == 0)
+    {
+        // Stereo Out: no input, its output is the interface's first pair
+        if (m_input)
+            return;
+
+        text = "Output 1-2";
+    }
+    else if (const Track *t { project.track(m_id) })
+    {
+        const Route route { m_input ? t->input : t->output };
+        text = Project::RouteName(route, m_input, t->stereo);
+        none = route.kind == Route::None;
+    }
+    else
+        return;
+
+    const SkRect rect { SkRect::MakeWH(s.width(), s.height() - 1.f) }; // The shadow takes the bottom point
+    DrawPlate(c, rect, IOSlotFill);
+    float textLeft { 0.f };
+
+    if (m_input && m_id != 0)
+    {
+        // The format button: ○ mono, ⚭ stereo
+        const Track *t { project.track(m_id) };
+        SkPaint pen;
+        pen.setAntiAlias(true);
+        pen.setStyle(SkPaint::kStroke_Style);
+        pen.setStrokeWidth(1.2f);
+        pen.setColor(TextSecondary);
+        const float cx { FormatWidth * 0.5f + 1.f }, cy { rect.height() * 0.5f }, r { 3.6f };
+
+        if (t->stereo)
+        {
+            c.drawCircle(cx - 2.4f, cy, r, pen);
+            c.drawCircle(cx + 2.4f, cy, r, pen);
+        }
+        else
+            c.drawCircle(cx, cy, r, pen);
+
+        FillRect(c, SkRect::MakeXYWH(FormatWidth + 1.f, 2.f, 1.f, rect.height() - 4.f), IOSlotDivider);
+        textLeft = FormatWidth + 2.f;
+    }
+
+    const SkFont font { Font(9.5f, Weight::Medium) };
+    const float width { s.width() - textLeft };
+
+    // Narrow strips: "In 1-2", "Out 3-4"
+    if (TextWidth(text, font) > width - 6.f)
+        for (const auto &[from, to] : { std::pair { "Input ", "In " }, std::pair { "Output ", "Out " } })
+            if (text.starts_with(from))
+                text = to + text.substr(strlen(from));
+
+    DrawText(c, Elide(text, font, width - 6.f), textLeft + width * 0.5f, CenterBaseline(font, 0.f, rect.height()), font,
+             none || m_id == 0 ? TextSecondary : Text, Align::Center);
+}
+
+void IOSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+
+    if (!e.pressed || m_id == 0 || (e.button != BTN_LEFT && e.button != BTN_RIGHT))
+        return;
+
+    Project &project { m_session.project };
+    const Track *t { project.track(m_id) };
+
+    if (!t)
+        return;
+
+    project.selectTrack(m_id);
+
+    if (m_input && e.button == BTN_LEFT && pointerPos().x() < FormatWidth)
+    {
+        project.setTrackStereo(m_id, !t->stereo);
+        return;
+    }
+
+    m_session.ioTarget = { m_id, m_input };
+    m_session.menuBelow = worldRect();
+    m_session.ask("io-menu", &e);
+}
+
+/* ----------------------------------------- ChannelStrip ---------------------------------------- */
+
+/* ----------------------------------------- InsertSlots ----------------------------------------- */
+
+InsertSlots::InsertSlots(Session &session, uint64_t trackId, AKNode *parent, float width) noexcept : Canvas(parent), m_session(session), m_id(trackId)
+{
+    layout().setWidth(width);
+    layout().setFlexShrink(0.f);
+    layout().setMargin(YGEdgeBottom, 8.f);
+
+    QuickHelp::SetDynamic(this, [this]() -> HelpText {
+        const auto *slots { m_session.project.plugins(m_id) };
+        const int row { int(pointerPos().y() / (RowHeight + Gap)) };
+
+        if (!slots || row >= int(slots->size()))
+            return { "Audio FX", "Click the empty slot to add a CLAP effect. Effects process the audio in order, before the fader." };
+
+        const PluginSlot &slot { (*slots)[size_t(row)] };
+
+        if (!slot.instance)
+            return { slot.name, "This plug-in couldn't be loaded. Its settings are kept in the project, for when it's installed again." };
+
+        return { slot.name, std::string(slot.bypass ? "Bypassed. " : "") + "Click to open its controls. Right-click to bypass or remove it." };
+    });
+
+    sync();
+}
+
+int InsertSlots::Rows(Project &project) noexcept
+{
+    size_t most { project.state().masterPlugins.size() };
+
+    for (const auto *list : { &project.tracks(), &project.auxes() })
+        for (const Track &t : *list)
+            most = std::max(most, t.plugins.size());
+
+    return std::max(2, int(most) + 1);
+}
+
+void InsertSlots::sync() noexcept
+{
+    layout().setHeight(float(Rows(m_session.project)) * (RowHeight + Gap) - Gap);
+    redraw();
+}
+
+void InsertSlots::draw(SkCanvas &c, const SkSize &s)
+{
+    const auto *slots { m_session.project.plugins(m_id) };
+
+    if (!slots)
+        return;
+
+    const SkFont font { Font(9.5f, Weight::Medium) };
+
+    for (size_t i = 0; i <= slots->size(); i++)
+    {
+        const SkRect rect { SkRect::MakeXYWH(0.f, float(i) * (RowHeight + Gap), s.width(), RowHeight) };
+
+        // The empty slot after the last plug-in
+        if (i == slots->size())
+        {
+            FillRRect(c, rect, 3.f, InsertEmpty);
+            break;
+        }
+
+        const PluginSlot &slot { (*slots)[i] };
+        DrawPlate(c, rect.makeInset(0.f, 0.5f).makeOffset(0.f, -0.5f), !slot.instance ? InsertMissing : slot.bypass ? InsertBypassed : InsertOn);
+        DrawText(c, Elide(slot.name, font, s.width() - 8.f), s.width() * 0.5f, CenterBaseline(font, rect.top(), RowHeight), font,
+                 slot.instance && !slot.bypass ? Text : TextSecondary, Align::Center);
+    }
+}
+
+void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+    const auto *slots { m_session.project.plugins(m_id) };
+
+    if (!slots || !e.pressed || (e.button != BTN_LEFT && e.button != BTN_RIGHT))
+        return;
+
+    if (m_id != 0)
+        m_session.project.selectTrack(m_id);
+
+    const int row { int(pointerPos().y() / (RowHeight + Gap)) };
+
+    if (row < 0 || row > int(slots->size()))
+        return;
+
+    const bool empty { row == int(slots->size()) };
+    m_session.pluginTarget = { m_id, empty ? 0 : (*slots)[size_t(row)].id };
+
+    if (empty)
+        m_session.ask("plugin-add", &e);
+    else
+        m_session.ask(e.button == BTN_RIGHT ? "plugin-menu" : "plugin-open", &e);
+}
+
+/* ----------------------------------------- ChannelStrip ---------------------------------------- */
+
+ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, bool inInspector) noexcept :
+    AKSolidColor(Strip, parent),
+    m_session(session),
+    m_id(trackId),
+    m_inInspector(inInspector)
+{
+    const bool master { trackId == 0 };
+    layout().setFlexShrink(0.f);
+
+    for (Canvas *slot : std::initializer_list<Canvas*> { &m_inputSlot, &m_inserts, &m_sends, &m_outputSlot })
+    {
+        if (inInspector)
+        {
+            // As wide as the Inspector lets it be (it's resizable)
+            slot->layout().setWidthAuto();
+            slot->layout().setAlignSelf(YGAlignStretch);
+            slot->layout().setMargin(YGEdgeHorizontal, 5.f);
+        }
+        else
+            slot->layout().setWidth(StripWidth - 10.f);
+    }
+
+    if (!inInspector)
+        layout().setWidth(StripWidth);
+    layout().setAlignItems(YGAlignCenter);
+    layout().setPadding(YGEdgeTop, 6.f);
+    layout().setJustifyContent(YGJustifyFlexEnd); // Taller strips: the room goes above the controls
+
+    m_icon.layout().setWidth(34.f);
+    m_icon.layout().setHeight(24.f);
+    m_panBox.layout().setHeight(38.f);
+    m_panBox.layout().setMargin(YGEdgeTop, 8.f);
+    m_pan.setVisible(!master);
+    m_values.layout().setGap(YGGutterColumn, 2.f);
+    m_values.layout().setMargin(YGEdgeTop, 8.f);
+    m_faderRow.layout().setHeight(FaderHeight);
+    m_faderRow.layout().setFlexShrink(0.f);
+    m_faderRow.layout().setMargin(YGEdgeTop, 6.f);
+    m_faderRow.layout().setGap(YGGutterColumn, 2.f);
+    m_fader.layout().setHeightPercent(100.f);
+    m_meter.layout().setHeightPercent(100.f);
+    m_buttons.layout().setGap(YGGutterColumn, 5.5f);
+    m_buttons.layout().setMargin(YGEdgeVertical, 8.f);
+
+    for (Button *b : { &m_mute, &m_solo })
+    {
+        b->layout().setWidth(26.f);
+        b->layout().setHeight(17.f);
+    }
+
+    m_mute.setColors(StripButton, MuteOn);
+    m_solo.setColors(StripButton, SoloOn);
+    m_solo.setVisible(!master);
+
+    m_separator.setInputRegion(&NoInput);
+    m_separator.layout().setPositionType(YGPositionTypeAbsolute);
+    m_separator.layout().setPosition(YGEdgeRight, 0.f);
+    m_separator.layout().setPosition(YGEdgeTop, 0.f);
+    m_separator.layout().setWidth(1.f);
+    m_separator.layout().setHeightPercent(100.f);
+    m_separator.setVisible(!master);
+
+    Project &project { m_session.project };
+
+    if (master)
+    {
+        m_fader.onChanged.subscribe(this, [&project](float pos){ project.setMasterGain(FaderToDb(pos)); });
+        m_fader.onReset.subscribe(this, [&project]{ project.setMasterGain(0.f); });
+        m_mute.onClick.subscribe(this, [this, &project]{
+            project.masterParams->mute.store(!project.masterParams->mute.load());
+            sync();
+        });
+    }
+    else
+    {
+        m_fader.onChanged.subscribe(this, [this, &project](float pos){ project.setTrackGain(m_id, FaderToDb(pos)); });
+        m_fader.onReset.subscribe(this, [this, &project]{ project.setTrackGain(m_id, 0.f); });
+        m_pan.onChanged.subscribe(this, [this, &project](float pan){ project.setTrackPan(m_id, pan); });
+        m_mute.onClick.subscribe(this, [this, &project]{
+            if (const Track *t { project.track(m_id) })
+                project.setTrackMute(m_id, !t->mute);
+        });
+        m_solo.onClick.subscribe(this, [this, &project]{
+            if (const Track *t { project.track(m_id) })
+                project.setTrackSolo(m_id, !t->solo);
+        });
+    }
+
+    const Track *track { m_session.project.track(trackId) };
+    const bool aux { track && track->aux() };
+    QuickHelp::Set(this, master ? "Stereo Out" : aux ? "Aux" : "Channel Strip",
+        master ? "The output: what's sent to it goes through its inserts and fader to the audio interface's outputs 1-2."
+        : aux ? "A channel playing a bus: what the channels send to that bus (effect returns, submixes). Click to select it."
+              : "The track's mixing controls. Click to select the track.");
+    QuickHelp::Set(&m_pan, "Pan", "Where the track sits between the left and right speakers. Drag up or down; double-click to center it.");
+    QuickHelp::Set(&m_gainBox, "Volume", "The fader's level, in decibels.");
+    QuickHelp::Set(&m_peakBox, "Peak", "The highest level reached since it was cleared. Red: it went over 0 dB and may distort. Click to clear it.");
+    QuickHelp::Set(&m_fader, "Volume Fader", "Drag to change the volume (Shift for fine changes); double-click or Option-click to go back to 0 dB.");
+    QuickHelp::Set(&m_meter, "Level Meter", "The level of the left and right channels. Green is safe, yellow is loud.");
+    QuickHelp::Set(&m_mute, "Mute", master ? "Silences the output." : "Silences the track. (M)");
+    QuickHelp::Set(&m_solo, "Solo", "Plays only the soloed tracks. (S)");
+    QuickHelp::Set(&m_label, master ? "Stereo Out" : aux ? "Aux Name" : "Track Name",
+        master ? "The output channel." : "The channel's name, on its color. Double-click to rename it.");
+
+    // A click on the peak box clears it
+    m_peakBox.onClick.subscribe(this, [this]{
+        if (auto p { params() })
+            m_session.level(p).maxDb = -120.f;
+    });
+
+    sync();
+}
+
+std::shared_ptr<ChannelParams> ChannelStrip::params() noexcept
+{
+    if (m_id == 0)
+        return m_session.project.masterParams;
+
+    const Track *t { m_session.project.track(m_id) };
+    return t ? t->params : nullptr;
+}
+
+float ChannelStrip::ContentHeight(Project &project) noexcept
+{
+    // Padding, input slot, inserts, sends, output slot, icon, pan, values, fader, M/S, name
+    // (each with its margins). Keep in step with the constructor
+    const float inserts { float(InsertSlots::Rows(project)) * (InsertSlots::RowHeight + InsertSlots::Gap) - InsertSlots::Gap };
+    const float sends { float(SendSlots::Rows(project)) * (SendSlots::RowHeight + SendSlots::Gap) - SendSlots::Gap };
+    return 6.f + (IOSlot::Height + 4.f) + (inserts + 8.f) + (sends + 8.f) + (IOSlot::Height + 8.f) + 24.f + (8.f + 38.f) +
+           (8.f + 19.f) + (6.f + FaderHeight) + (8.f + 17.f + 8.f) + 25.f;
+}
+
+void ChannelStrip::sync() noexcept
+{
+    m_inserts.sync();
+    m_sends.sync();
+    m_inputSlot.sync();
+    m_outputSlot.sync();
+
+    Project &project { m_session.project };
+
+    if (m_id == 0)
+    {
+        m_icon.setColor(ColorsFull[8]);
+        m_fader.setValue(DbToFader(project.state().masterGainDb));
+        m_gainBox.setText(FormatDb(project.state().masterGainDb), Text);
+        m_mute.setOn(project.masterParams->mute.load());
+        m_label.set("Stereo Out", MasterLabel);
+        return;
+    }
+
+    const Track *t { project.track(m_id) };
+
+    if (!t)
+        return;
+
+    const bool selected { project.selectedTrackId() == m_id };
+    setColor(CZAdaptiveColor(selected && !m_inInspector ? StripSelected : Strip));
+    m_icon.setColor(ColorsFull[t->color % ColorCount]);
+    m_pan.setValue(t->pan);
+    m_fader.setValue(DbToFader(t->gainDb));
+    m_gainBox.setText(FormatDb(t->gainDb), Text);
+    m_mute.setOn(t->mute);
+    m_solo.setOn(t->solo);
+    m_label.set(t->name, ColorsRegion[t->color % ColorCount]);
+}
+
+ChannelStrip::Rows ChannelStrip::rows() const noexcept
+{
+    const auto middle = [](const AKNode &n, float height){ return float(n.worldRect().y()) + height * 0.5f; };
+    return {
+        .input   = middle(m_inputSlot, IOSlot::Height - 1.f),
+        .inserts = middle(m_inserts, InsertSlots::RowHeight - 1.f),
+        .sends   = middle(m_sends, SendSlots::RowHeight - 1.f),
+        .output  = middle(m_outputSlot, IOSlot::Height - 1.f),
+        .pan     = middle(m_panBox, float(m_panBox.worldRect().height())),
+        .values  = middle(m_values, float(m_values.worldRect().height())),
+        .fader   = SkRect::Make(m_fader.worldRect()) };
+}
+
+void ChannelStrip::updateLevel() noexcept
+{
+    auto p { params() };
+
+    if (!p)
+        return;
+
+    const Level &l { m_session.level(p) };
+    m_meter.setLevels(l.db[0], l.db[1], l.hold[0], l.hold[1]);
+
+    // The highest peak so far: red once it went over full scale
+    if (l.maxDb <= -100.f)
+        m_peakBox.setText("", PeakText);
+    else
+        m_peakBox.setText(FormatDb(l.maxDb), l.maxDb > 0.f ? ClipRed : PeakText);
+}
+
+void ChannelStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    AKSolidColor::pointerButtonEvent(e);
+
+    if (!e.pressed || m_id == 0)
+        return;
+
+    m_session.project.selectTrack(m_id);
+
+    // Presses reach the strip after the node pressed (its parents get them too): the slots and the
+    // name have menus of their own
+    const AKNode *pressed { scene() ? scene()->pointerFocus() : nullptr };
+
+    for (const AKNode *n : std::initializer_list<const AKNode*> { &m_inputSlot, &m_inserts, &m_sends, &m_outputSlot, &m_label })
+        if (pressed == n)
+            return;
+
+    if (e.button == BTN_RIGHT)
+        m_session.ask("track-menu", &e);
+}
+
+/* ----------------------------------------- MixerLabels ----------------------------------------- */
+
+MixerLabels::MixerLabels(const ChannelStrip &reference, AKNode *parent) noexcept : Canvas(parent), m_ref(reference)
+{
+    layout().setWidth(Width);
+    layout().setFlexShrink(0.f);
+    layout().setAlignSelf(YGAlignStretch);
+    setInputRegion(&NoInput);
+}
+
+void MixerLabels::draw(SkCanvas &c, const SkSize &s)
+{
+    const ChannelStrip::Rows rows { m_ref.rows() };
+    const float top { float(worldRect().y()) }, right { s.width() - 6.f };
+    const SkFont font { Font(11.f) };
+
+    for (const auto &[name, y] : { std::pair { "Input", rows.input }, { "Audio FX", rows.inserts }, { "Sends", rows.sends },
+                                   { "Output", rows.output }, { "Pan", rows.pan }, { "dB", rows.values } })
+        DrawText(c, name, right, CenterBaseline(font, y - top - 8.f, 16.f), font, LabelText, Align::Right);
+
+    // The faders' scale: gains above and below 0 dB (no signs, like Logic's), a tick at each
+    static constexpr float Marks[] { 6.f, 3.f, 0.f, -3.f, -6.f, -10.f, -15.f, -20.f, -30.f, -40.f, MinGainDb };
+    const SkFont small { Font(7.5f) };
+    const float faderTop { rows.fader.top() - top };
+
+    for (const float db : Marks)
+    {
+        const float y { std::round(faderTop + Fader::YForValue(DbToFader(db), rows.fader.height())) };
+        const std::string text { db <= MinGainDb ? "∞" : std::to_string(int(std::abs(db))) };
+        DrawText(c, text, right - 7.f, y + 2.5f, small, ScaleText, Align::Right);
+        FillRect(c, SkRect::MakeXYWH(right - 5.f, y, 5.f, 1.f), db == 0.f ? Text : FaderTick);
+    }
+}
+
+/* ------------------------------------------ MixerView ------------------------------------------ */
+
+MixerView::MixerView(Session &session, AKNode *parent) noexcept :
+    AKContainer(YGFlexDirectionColumn, true, parent),
+    m_session(session)
+{
+    layout().setHeight(MixerHeight);
+    layout().setFlexShrink(0.f);
+    m_line.layout().setHeight(1.f);
+    m_line.layout().setFlexShrink(0.f);
+    m_bar.layout().setFlexDirection(YGFlexDirectionRow);
+    m_bar.layout().setAlignItems(YGAlignCenter);
+    m_bar.layout().setHeight(PaneBarHeight);
+    m_bar.layout().setFlexShrink(0.f);
+    m_bar.layout().setPadding(YGEdgeHorizontal, 12.f);
+    m_title.setFontSize(11.5f);
+    m_title.setTextColor(CZAdaptiveColor(TextSecondary));
+    m_title.setInputRegion(&NoInput);
+    m_barLine.layout().setHeight(1.f);
+    m_barLine.layout().setFlexShrink(0.f);
+
+    m_body.layout().setFlexDirection(YGFlexDirectionRow);
+    m_body.layout().setFlex(1.f);
+    m_body.layout().setMinHeight(0.f);
+    m_clip.layout().setFlex(1.f);
+    m_clip.layout().setMinWidth(0.f);
+    m_list.layout().setPositionType(YGPositionTypeAbsolute);
+    m_list.layout().setPosition(YGEdgeTop, 0.f);
+    m_list.layout().setHeightPercent(100.f);
+    m_masterDivider.layout().setWidth(1.f);
+    m_masterDivider.layout().setFlexShrink(0.f);
+
+    // The label column, at the left of the strips
+    m_labelsDivider.layout().setWidth(1.f);
+    m_labelsDivider.layout().setFlexShrink(0.f);
+    m_labels.insertBefore(&m_clip);
+    m_labelsDivider.insertBefore(&m_clip);
+
+    m_session.project.onChanged.subscribe(this, [this](uint32_t changes){
+        if (changes & Project::Structure)
+            rebuild();
+
+        // More insert or send rows: taller, if needed to show the strips whole
+        if (changes & (Project::Structure | Project::Plugins | Project::Routing))
+        {
+            if (const float min { minHeight() }; layout().height().value < min)
+                layout().setHeight(min);
+
+            m_labels.redraw(); // Rows moved
+        }
+
+        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Plugins | Project::Routing))
+        {
+            for (auto &s : m_strips)
+                s->sync();
+
+            m_master.sync();
+        }
+    });
+
+    m_session.onTick.subscribe(this, [this]{
+        if (!visible())
+            return;
+
+        for (auto &s : m_strips)
+            s->updateLevel();
+
+        m_master.updateLevel();
+    });
+
+    rebuild();
+}
+
+float MixerView::minHeight() noexcept
+{
+    return std::max(MixerMinHeight, std::ceil(ChannelStrip::ContentHeight(m_session.project)) + PaneBarHeight + 2.f);
+}
+
+void MixerView::rebuild() noexcept
+{
+    // The tracks, then the auxes
+    std::vector<uint64_t> ids;
+
+    for (const auto *list : { &m_session.project.tracks(), &m_session.project.auxes() })
+        for (const Track &t : *list)
+            ids.push_back(t.id);
+
+    bool same { ids.size() == m_strips.size() };
+
+    for (size_t i = 0; same && i < ids.size(); i++)
+        same = m_strips[i]->trackId() == ids[i];
+
+    if (same)
+        return;
+
+    m_strips.clear();
+
+    for (uint64_t id : ids)
+        m_strips.emplace_back(std::make_unique<ChannelStrip>(m_session, id, &m_list));
+
+    applyScroll();
+}
+
+void MixerView::applyScroll() noexcept
+{
+    const double content { double(m_strips.size()) * StripWidth };
+    m_scroll = std::clamp(m_scroll, 0.0, std::max(0.0, content - double(m_clip.worldRect().width())));
+    m_list.layout().setPosition(YGEdgeLeft, float(-std::round(m_scroll)));
+}
+
+void MixerView::layoutEvent(const CZLayoutEvent &e)
+{
+    AKContainer::layoutEvent(e);
+    m_labels.redraw();
+    applyScroll();
+}
+
+void MixerView::pointerScrollEvent(const CZPointerScrollEvent &e)
+{
+    AKContainer::pointerScrollEvent(e);
+    const float speed { e.source == CZPointerScrollEvent::Wheel || e.source == CZPointerScrollEvent::WheelLegacy ? 4.f : 1.f };
+
+    // Either axis: a mouse wheel scrolls the strips sideways
+    const float d { e.hasX && e.axes.x() != 0.f ? e.axes.x() : e.hasY ? e.axes.y() : 0.f };
+    m_scroll += double(d * speed);
+    applyScroll();
+}
+
+}

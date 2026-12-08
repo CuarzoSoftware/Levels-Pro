@@ -1,0 +1,71 @@
+#include <Audio/Bounce.h>
+#include <map>
+#include <vector>
+
+namespace LV
+{
+
+static std::shared_ptr<ChannelParams> Clone(const ChannelParams &p)
+{
+    auto c { std::make_shared<ChannelParams>() };
+    c->gain.store(p.gain.load());
+    c->pan.store(p.pan.load());
+    c->mute.store(p.mute.load());
+    c->solo.store(p.solo.load());
+    return c;
+}
+
+void DetachParams(MixSnapshot &snapshot)
+{
+    // The solo chains point at the params: they're pointed at the copies
+    std::map<const ChannelParams*, std::shared_ptr<ChannelParams>> copies;
+
+    for (auto *list : { &snapshot.tracks, &snapshot.auxes })
+        for (auto &t : *list)
+        {
+            auto copy { Clone(*t.params) };
+            copies[t.params.get()] = copy;
+            t.params = std::move(copy);
+
+            for (auto &send : t.sends)
+            {
+                auto sp { std::make_shared<SendParams>() };
+                sp->gain.store(send.params->gain.load());
+                send.params = std::move(sp);
+            }
+        }
+
+    for (auto *list : { &snapshot.tracks, &snapshot.auxes })
+        for (auto &t : *list)
+            for (auto *chain : { &t.downstream, &t.upstream })
+                for (const ChannelParams *&p : *chain)
+                    if (const auto it { copies.find(p) }; it != copies.end())
+                        p = it->second.get();
+
+    snapshot.master = Clone(*snapshot.master);
+}
+
+bool Bounce(MixSnapshot &snapshot, int64_t start, int64_t end, const std::filesystem::path &path, WavFormat format, std::string &error)
+{
+    if (end <= start)
+    {
+        error = "There's nothing to bounce";
+        return false;
+    }
+
+    const int64_t frames { end - start };
+    std::vector<float> l(static_cast<size_t>(frames)), r(static_cast<size_t>(frames));
+    auto mixer { std::make_unique<Mixer>() };
+
+    for (int64_t done = 0; done < frames; )
+    {
+        const int n { int(std::min<int64_t>(Mixer::MaxBlock, frames - done)) };
+        mixer->process(snapshot, start + done, n, l.data() + done, r.data() + done);
+        done += n;
+    }
+
+    const float *channels[2] { l.data(), r.data() };
+    return WriteWav(path, channels, 2, frames, snapshot.sampleRate, format, error);
+}
+
+}

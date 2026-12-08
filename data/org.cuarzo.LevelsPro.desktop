@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Levels Pro
+GenericName=Digital Audio Workstation
+Comment=Edit and mix audio
+Exec=levels-pro %f
+Icon=org.cuarzo.LevelsPro
+Categories=AudioVideo;Audio;Sequencer;
+MimeType=application/x-levels-pro-project;
+StartupWMClass=org.cuarzo.LevelsPro

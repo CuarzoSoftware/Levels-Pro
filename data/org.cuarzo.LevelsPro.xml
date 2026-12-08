@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-levels-pro-project">
+    <comment>Levels Pro project</comment>
+    <sub-class-of type="application/json"/>
+    <icon name="org.cuarzo.LevelsPro"/>
+    <glob pattern="*.levels"/>
+  </mime-type>
+</mime-info>

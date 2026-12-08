@@ -1,0 +1,276 @@
+#ifndef LV_TRACKSAREA_H
+#define LV_TRACKSAREA_H
+
+#include <UI/Session.h>
+#include <UI/Widgets/Controls.h>
+#include <CZ/AK/Nodes/AKContainer.h>
+#include <CZ/AK/Nodes/AKSolidColor.h>
+#include <CZ/AK/Nodes/AKText.h>
+#include <CZ/AK/Nodes/AKTextInput.h>
+#include <CZ/Core/CZLinearAnimation.h>
+#include <UI/PinchGesture.h>
+#include <CZ/Core/Events/CZPointerScrollEvent.h>
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace LV
+{
+
+/// The bottom edge of a track header: dragged, it resizes the track.
+class ResizeGrip final : public Canvas
+{
+public:
+    static constexpr float Height { 6.f };
+    explicit ResizeGrip(CZ::AKNode *parent) noexcept;
+    std::function<void()> onBegin;
+    std::function<void(float dy)> onDrag; ///< How far the pointer is from where the drag began
+
+protected:
+    void draw(SkCanvas &, const SkSize &) override {}
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+
+private:
+    bool m_dragging { false };
+    float m_startY { 0.f };
+};
+
+/**
+ * @brief A track's header: number, icon, name, Mute and Solo, the volume slider and the pan knob.
+ *
+ * [ 1 | icon | Audio 1                        ]
+ * [   |      | [M][S] (====volume====o) (pan) ]
+ */
+class TrackHeader final : public CZ::AKSolidColor
+{
+public:
+    TrackHeader(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
+
+    uint64_t trackId() const noexcept { return m_id; }
+
+    /// Shows the track's current state (number, name, color, mixer values, selection).
+    void sync() noexcept;
+
+    /// Moves the meter inside the volume slider.
+    void updateLevel() noexcept;
+
+    /// Replaces the name with a text field to type a new one.
+    void rename() noexcept;
+
+protected:
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+
+private:
+    void endRename(bool apply) noexcept;
+
+    Session &m_session;
+    uint64_t m_id;
+    bool m_renaming { false };
+    uint64_t m_lastPressMs { 0 };
+
+    CZ::AKContainer m_numberBox { YGFlexDirectionRow, false, this };
+    CZ::AKText m_number { "", &m_numberBox };
+    TrackIcon m_icon { this };
+    CZ::AKContainer m_column { YGFlexDirectionColumn, false, this };
+    CZ::AKText m_name { "", &m_column };
+    CZ::AKTextInput m_nameEdit { "", &m_column };
+    CZ::AKContainer m_controls { YGFlexDirectionRow, false, &m_column };
+    Button m_mute { "M", &m_controls };
+    Button m_solo { "S", &m_controls };
+    VolumeSlider m_volume { &m_controls };
+    Knob m_pan { 24.f, &m_controls };
+    CZ::AKSolidColor m_separator { Theme::HeaderSeparator, this };
+    ResizeGrip m_grip { this };
+    float m_gripStartHeight { 0.f };
+};
+
+/**
+ * @brief The ruler: bar numbers and the cycle strip on its upper half, tick marks on the lower one.
+ *
+ * Upper half: a click on the cycle strip turns the cycle on and off, a drag sets its range (or
+ * moves one of its ends). Lower half: a click or drag moves the playhead.
+ */
+class Ruler final : public Canvas
+{
+public:
+    Ruler(Session &session, CZ::AKNode *parent) noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+
+private:
+    enum class Drag { None, Playhead, CyclePending, CycleNew, CycleStart, CycleEnd };
+    Session &m_session;
+    Drag m_drag { Drag::None };
+    float m_pressX { 0.f };
+    int64_t m_anchor { 0 };
+};
+
+/**
+ * @brief The workspace: the grid, and every track's regions with their waveforms.
+ *
+ * With the pointer: click selects (Shift adds), drag moves (to other tracks too; Alt copies), the
+ * left and right edges resize, the right edge of the name strip loops. Everything snaps to the grid unless Ctrl is held. Regions never
+ * overlap on a track: what a moved region covers is cut away when it's dropped.
+ */
+class Workspace final : public Canvas
+{
+public:
+    Workspace(Session &session, CZ::AKNode *parent) noexcept;
+
+    /// The index of the track whose lane is at @p y (may be past the last one), -1 above the first.
+    int trackAt(float y) const noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+    void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
+
+private:
+    enum class Part { None, Body, Left, Right, Loop };
+    enum class Drag { None, Pending, Move, TrimLeft, TrimRight, Loop };
+
+    struct Hit
+    {
+        uint64_t regionId { 0 };
+        int track { -1 };
+        Part part { Part::None };
+    };
+
+    // A region as it was when the drag began
+    struct Origin
+    {
+        uint64_t id;
+        int track;
+        int64_t position, offset, length;
+    };
+
+    Hit hitTest(const SkPoint &p) noexcept;
+    void drawRegion(SkCanvas &c, const Track &track, const Region &region, float laneY, float laneHeight, float width, bool repetition = false);
+    void beginDrag() noexcept;
+    void updateDrag() noexcept;
+    void endDrag() noexcept;
+
+    Session &m_session;
+    Drag m_drag { Drag::None };
+    Part m_pressPart { Part::None };
+    SkPoint m_press {};
+    uint64_t m_grabbed { 0 };
+    bool m_pressWasSelected { false }, m_copy { false };
+    /// The Loop pointer (a circular arrow) as the cursor, or back to the node's shape. The standard
+    /// cursor shapes have none like it: it's an image (MApp::setCursorImage()).
+    void showLoopPointer(bool show) noexcept;
+    bool m_loopPointerShown { false };
+    std::vector<Origin> m_origins;
+};
+
+/// The playhead: its head on the lower half of the ruler and a line down the workspace.
+class PlayheadMarker final : public Canvas
+{
+public:
+    static constexpr float Width { 17.f };
+    explicit PlayheadMarker(CZ::AKNode *parent) noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+};
+
+/**
+ * @brief The Tracks area: its bar (snap, zoom), the track headers on the left and, on the right,
+ *        the ruler over the workspace, with the playhead across both.
+ *
+ * [ Snap                                          - zoom + ]
+ * [ +            | 1     2     3     4     5     6        ]
+ * [ 1 Audio 1    | [region~~~~~~]   [region~~~]           ]
+ * [ 2 Audio 2    |        [region~~~~~~~~~~~~]            ]
+ */
+class TracksArea final : public CZ::AKContainer
+{
+public:
+    TracksArea(Session &session, CZ::AKNode *parent) noexcept;
+
+    /// The workspace's rect in the window, to place what's dropped on it.
+    SkIRect workspaceRect() const noexcept { return m_workspace.worldRect(); }
+    Workspace &workspace() noexcept { return m_workspace; }
+
+    /// Starts renaming the selected track.
+    void renameSelectedTrack() noexcept;
+
+    /// Scrolls so the playhead is in view.
+    void revealPlayhead() noexcept;
+
+protected:
+    void pointerScrollEvent(const CZ::CZPointerScrollEvent &e) override;
+    void layoutEvent(const CZ::CZLayoutEvent &e) override;
+
+private:
+    void rebuildHeaders() noexcept;
+    void syncHeaders() noexcept;
+    void applyScroll() noexcept;
+    void updatePlayhead() noexcept;
+
+    /*
+     * Kinetic scrolling, per axis (0: along the timeline, 1: across the tracks), like AKScroll's:
+     * the fingers move the view 1:1 and, once lifted, it keeps going and slows down; a wheel step
+     * glides to where it leads. No rubber band: the view just stops at its ends.
+     */
+    struct Axis
+    {
+        enum class Phase { Idle, Tracking, Momentum, Wheel };
+        Phase phase { Phase::Idle };
+        double vel { 0.0 };         // Points per ms
+        double wheelTarget { 0.0 };
+        uint64_t lastEventUs { 0 };
+    };
+
+    void scrollAxis(int axis, double delta, CZ::CZPointerScrollEvent::Source source, bool stop) noexcept;
+    void glide() noexcept;
+    void stopGliding() noexcept;
+    double scroll(int axis) const noexcept { return axis == 0 ? m_session.scrollX : m_session.scrollY; }
+    double pointerX() const noexcept;
+    bool pointerInside() const noexcept;
+
+    Axis m_axes[2];
+    CZ::CZLinearAnimation m_glider;
+    uint64_t m_lastGlideUs { 0 };
+    double m_glided[2] { 0.0, 0.0 }; // Where gliding left the view (it stops if something else moved it)
+    PinchGesture m_pinch;
+
+    Session &m_session;
+
+    // Bar
+    CZ::AKSolidColor m_bar { Theme::PaneBar, this };
+    Button m_snap { "Snap", &m_bar };
+    CZ::AKContainer m_barSpacer { YGFlexDirectionRow, false, &m_bar };
+    CZ::AKText m_zoomLabel { "Zoom", &m_bar };
+    Button m_zoomOut { "−", &m_bar };
+    Button m_zoomIn { "+", &m_bar };
+    CZ::AKSolidColor m_barLine { Theme::Divider, this };
+
+    CZ::AKContainer m_body { YGFlexDirectionRow, false, this };
+
+    // Left: the header toolbar over the headers
+    CZ::AKSolidColor m_left { Theme::Header, &m_body };
+    CZ::AKSolidColor m_headerToolbar { Theme::HeaderToolbar, &m_left };
+    Button m_add { Button::Icon::Plus, &m_headerToolbar };
+    CZ::AKContainer m_headersClip { YGFlexDirectionColumn, true, &m_left };
+    CZ::AKContainer m_headersList { YGFlexDirectionColumn, false, &m_headersClip };
+    std::vector<std::unique_ptr<TrackHeader>> m_headers;
+
+    CZ::AKSolidColor m_divider { Theme::Divider, &m_body };
+
+    // Right: the ruler over the workspace, the playhead over both
+    CZ::AKContainer m_right { YGFlexDirectionColumn, true, &m_body };
+    Ruler m_ruler { m_session, &m_right };
+    Workspace m_workspace { m_session, &m_right };
+    PlayheadMarker m_playhead { &m_right };
+    double m_playheadX { -1e9 };
+};
+
+}
+
+#endif

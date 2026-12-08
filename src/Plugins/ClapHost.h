@@ -1,0 +1,145 @@
+#ifndef LV_CLAPHOST_H
+#define LV_CLAPHOST_H
+
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct clap_plugin;
+struct clap_host;
+struct clap_plugin_params;
+struct clap_plugin_state;
+
+namespace LV
+{
+
+/// A plug-in found in a CLAP file.
+struct PluginInfo
+{
+    std::string id;      ///< Its CLAP id ("com.vendor.reverb")
+    std::string name, vendor;
+    std::string path;    ///< The .clap file it's in
+    std::vector<std::string> features;
+
+    /// An audio effect (not an instrument or a note effect): what can be inserted on a channel for now.
+    bool effect() const noexcept;
+};
+
+/// A parameter of a plug-in.
+struct PluginParam
+{
+    uint32_t id { 0 };
+    std::string name, module; ///< module: the group it's in ("Filter/Envelope"), often empty
+    double min { 0.0 }, max { 1.0 }, def { 0.0 };
+    bool stepped { false }, readOnly { false }, hidden { false }, bypass { false };
+    void *cookie { nullptr };
+};
+
+/// The plug-ins in a .clap file. Loads it in this process: a broken one can take the process down
+/// (see PluginCatalog, which does it in another).
+std::vector<PluginInfo> ScanClapFile(const std::filesystem::path &file, std::string &error);
+
+/// Every .clap file in the standard places ($CLAP_PATH, ~/.clap, /usr/lib64/clap, /usr/lib/clap, /usr/local/lib…/clap).
+std::vector<std::filesystem::path> FindClapFiles();
+
+/**
+ * @brief The plug-ins installed, found by running @p scanner (this program with `--scan-clap`) on
+ *        each file, so one that crashes while loading is only left out. Results are remembered
+ *        (~/.cache/levels-pro/clap.json) until a file changes.
+ *
+ * Slow the first time: meant for a worker thread.
+ */
+std::vector<PluginInfo> ScanPlugins(const std::filesystem::path &scanner);
+
+/// What `--scan-clap <file>` does: prints the file's plug-ins, one per line. Returns the exit code.
+int ScanClapMain(const char *file);
+
+/**
+ * @brief A CLAP plug-in loaded and ready to process stereo audio.
+ *
+ * Threads, as CLAP wants them: everything is called from the main thread except process(), which
+ * belongs to whatever thread is rendering (the audio thread, or a bounce's). The two talk through
+ * lock free queues: parameter changes go to process() as events.
+ *
+ * Only one thread may call process() at a time: the Engine and a bounce never render the same
+ * instance at once (see MainWindow::bounce()).
+ */
+class PluginInstance
+{
+public:
+    static constexpr int MaxBlock { 4096 };
+
+    /// Main thread. Null (and @p error) if the file or the plug-in can't be loaded, or has no audio output.
+    static std::shared_ptr<PluginInstance> Create(const std::string &path, const std::string &id, int sampleRate, std::string &error);
+    ~PluginInstance();
+
+    PluginInstance(const PluginInstance&) = delete;
+    PluginInstance &operator=(const PluginInstance&) = delete;
+
+    const std::string &name() const noexcept { return m_name; }
+    const std::string &vendor() const noexcept { return m_vendor; }
+
+    /* --------------------------------------- Main thread --------------------------------------- */
+
+    const std::vector<PluginParam> &params() const noexcept { return m_params; }
+
+    /// Changes every time the list of parameters does (the plug-in asked for it): views rebuild.
+    uint32_t paramsGeneration() const noexcept { return m_paramsGeneration; }
+
+    double paramValue(size_t index) const noexcept;
+    std::string paramText(size_t index, double value) const;
+    void setParam(size_t index, double value) noexcept;
+
+    std::vector<uint8_t> saveState() const;
+    bool loadState(const std::vector<uint8_t> &state);
+
+    /// What the plug-in asked to be done on the main thread. Call it often (a timer).
+    void idle();
+
+    /// Skips process(): the audio passes through.
+    std::atomic<bool> bypass { false };
+
+    /* ------------------------------------- Rendering thread ------------------------------------ */
+
+    /// Processes @p frames (at most MaxBlock) in place. Does nothing if it's bypassed or failed.
+    void process(float *left, float *right, int frames) noexcept;
+
+    /* Used by the host callbacks */
+    std::atomic<bool> callbackRequested { false }, rescanRequested { false };
+
+private:
+    PluginInstance() = default;
+    void readParams();
+
+    struct Port
+    {
+        uint32_t channels { 0 };
+        std::vector<std::vector<float>> data;
+        std::vector<float*> pointers;
+    };
+
+    struct Change { uint32_t id; void *cookie; double value; };
+
+    const clap_plugin *m_plugin { nullptr };
+    std::unique_ptr<clap_host> m_host;
+    const clap_plugin_params *m_paramsExt { nullptr };
+    const clap_plugin_state *m_stateExt { nullptr };
+    std::string m_name, m_vendor;
+    std::vector<PluginParam> m_params;
+    uint32_t m_paramsGeneration { 1 };
+    std::vector<Port> m_inputs, m_outputs;
+    bool m_active { false };
+    bool m_processing { false }, m_failed { false }; // Rendering thread
+
+    // Parameter changes on their way to process(): written by the main thread, read by the rendering one
+    static constexpr uint32_t QueueSize { 512 };
+    Change m_queue[QueueSize];
+    std::atomic<uint32_t> m_queueHead { 0 }, m_queueTail { 0 };
+};
+
+}
+
+#endif

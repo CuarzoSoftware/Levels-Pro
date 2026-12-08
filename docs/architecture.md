@@ -1,0 +1,139 @@
+# Architecture
+
+```
+src/
+  Core/Json           minimal JSON reader and writer (project files)
+  Audio/AudioFile     WAVE and AIFF readers, WAVE writer, resampler, ffmpeg fallback
+  Audio/Source        an audio file in memory, immutable, with its waveform overview
+  Audio/Engine        Mixer (the DSP) and Engine (PipeWire output, transport)
+  Audio/Bounce        offline render with the same Mixer
+  Model/Project       the document: tracks, regions, plug-in slots, tempo, undo, file
+  Plugins/ClapHost    CLAP plug-ins: finding them, loading them, running them
+third_party/clap      CLAP's headers (MIT)
+  UI/                 the interface (Marco + Kay), see design/
+tests/core.cpp        headless checks of everything but the UI
+```
+
+`levels-core` (Core, Audio, Model) has no UI dependency and is what the tests link.
+
+## Threads
+
+- **Main**: the interface and the `Project`. Everything in `Model/` and `UI/` is main thread only.
+- **Audio** (PipeWire's real-time thread): `Engine`'s process callback and `Mixer`. It never locks,
+  allocates or frees.
+- **Worker**: one background thread for decoding files and bouncing (`UI/Worker.h`); its results
+  come back to the main thread.
+
+## What was learned from Ardour
+
+Ardour's source (`libs/ardour`, `libs/pbd`) was read as the reference for how a DAW handles audio.
+No code was taken from it; these are its ideas as used here:
+
+- **The audio thread reads immutable snapshots.** Ardour shares its routes and playlists with the
+  process thread through RCU. Here the main thread builds a `MixSnapshot` (tracks, regions, shared
+  pointers to sources) after every edit and hands it over with an atomic pointer swap. The audio
+  thread takes it at the start of a cycle; the old one goes to a small lock-free list the main
+  thread frees later, so memory is never freed in real time.
+- **Controls are atomics, smoothed in the audio thread.** Gain, pan, mute and solo live in
+  `ChannelParams` and are read every cycle; the applied gain follows the target with a one-pole
+  filter (25 Hz), so moving a fader never clicks. Mute and solo are gain targets too.
+- **Pan law**: −3 dB at the center for mono sources, with Ardour's quadratic approximation of the
+  equal-power curve; stereo sources use a balance control.
+- **Fader law**: Ardour's `gain_to_slider_position` shape (a power curve over dB), scaled so the
+  top is +6 dB as in Logic.
+- **Declick everywhere**: 64-sample fades at region edges, a short ramp when the transport starts,
+  stops or jumps.
+- **Loops are split cycles**: when the cycle's end falls inside a buffer, the buffer is rendered in
+  two parts, so the loop is sample accurate.
+- **Denormals** are flushed to zero (FTZ/DAZ) in the audio thread.
+- **Meters** are peaks the audio thread leaves in atomics and the interface collects at its own
+  rate, with the falloff done on the interface's side.
+- **Files are converted when imported**, not while playing: sources are resampled once to the
+  project's rate (windowed sinc, Kaiser) and kept in memory as float, with a min/max overview for
+  drawing (Ardour's peak files).
+
+What differs: audio is held in memory instead of streamed from disk (Ardour's disk reader and
+butler thread), which is simple and fine for songs, not for hours of multitrack. There's no
+latency compensation, since there's nothing with latency yet.
+
+## Plug-ins (CLAP)
+
+- **Finding them** loads every `.clap` file to ask what's inside, and a broken plug-in can crash
+  while loading. So the app runs itself (`levels-pro --scan-clap <file>`) once per file and reads
+  the answer from a pipe: a file that crashes or hangs is only left out. Results are kept in
+  `~/.cache/levels-pro/clap.json` until a file's size or date changes.
+- **An instance** (`PluginInstance`) is created, activated and destroyed on the main thread and
+  processed by whatever thread is rendering, as CLAP's threading rules ask. Parameter changes go
+  from the interface to `process()` through a lock free queue and arrive as events at the start of
+  the next block; the interface reads values back with `get_value` on the main thread.
+- **In the mix**: a `MixSnapshot` carries shared pointers to the instances of each channel. They
+  run in place on the track's buffer after its regions and before its fader; the output's run on
+  the sum, before the master fader. Mono plug-ins get the sum of both sides. Extra ports (side
+  chains) are given silence. Anything not finite coming out is silenced.
+- **While stopped** the mixer keeps running the plug-ins on silence, so reverbs ring out and
+  parameter changes still reach them.
+- **Lifetime** follows the snapshots: an instance removed from the project lives until the audio
+  thread has let go of every snapshot holding it (and the undo history of it), then it's destroyed
+  on the main thread.
+- **Bounce**: a plug-in can only be rendered by one thread. Before bouncing a project with
+  plug-ins the engine is handed an empty snapshot and waited for (`Engine::waitForSwap()`); it
+  gets the project back when the bounce is done.
+- **State** is saved with `clap.state` as base64 in the project file. Plug-ins are loaded when the
+  project is given to `Project::reset()` (main thread), not while its file is read (a worker). One
+  that can't be loaded keeps its slot and its saved state.
+- The host offers `thread-check`, `log`, `params`, `state`, `latency` and `audio-ports`, and no
+  `gui` (see design/plugins.md).
+
+## Audio files
+
+WAVE (PCM 8 to 32 bit, float, extensible) and AIFF/AIFC are read natively. Anything else (FLAC,
+MP3, Ogg, M4A…) is decoded by running `ffmpeg`, if it's installed. Output goes to PipeWire as
+32 bit float stereo at the project's rate (48 kHz).
+
+## Project file (`.levels`)
+
+JSON, written atomically (temporary file, then rename). Times are in frames at the project's rate.
+
+```json
+{
+  "format": "levels-pro-project",
+  "version": 1,
+  "sampleRate": 48000,
+  "tempo": 120,
+  "signature": "4/4",
+  "masterGainDb": 0,
+  "cycle": { "enabled": false, "start": 0, "end": 384000 },
+  "sources": [ { "id": 1, "file": "audio/drums.wav" } ],
+  "tracks": [
+    {
+      "name": "Audio 1", "color": 0, "gainDb": 0, "pan": 0, "mute": false, "solo": false, "height": 64,
+      "channels": "stereo", "input": { "kind": "device", "index": 0 }, "output": { "kind": "bus", "index": 0 },
+      "sends": [ { "bus": 1, "levelDb": -6, "mode": "postPan" } ],
+      "plugins": [ { "clap": "michaelwillis.dragonfly.room", "path": "/home/me/.clap/DragonflyRoomReverb.clap",
+                     "name": "Dragonfly Room Reverb", "bypass": false, "state": "<base64>" } ],
+      "regions": [ { "name": "drums", "source": 1, "position": 0, "offset": 0, "length": 384000, "gainDb": 0, "loop": true, "loopSpan": 768000 } ]
+    }
+  ],
+  "auxes": [
+    { "name": "Aux 1", "color": 1, "gainDb": 0, "pan": 0, "mute": false, "solo": false, "channels": "stereo",
+      "input": { "kind": "bus", "index": 0 }, "output": { "kind": "master" } }
+  ]
+}
+```
+
+Routes are `none`, `master` (Stereo Out), `device` (the interface's channel, from 0: the first of a
+pair) or `bus` (from 0). Bus indexes and device channels are shown from 1.
+
+The mixer (`Mixer::process()`) runs the tracks, then the auxes (sorted so each comes after the
+auxes feeding it; a loop of buses is never fed back: what arrives late is lost), then Stereo Out to
+outputs 1-2. Sends add the channel's audio to their bus before the fader, after it, or after the pan
+(each with its own gliding gain). Channels routed to device outputs are added straight to those channels. The stream
+has as many channels as the default output device (asked once at start).
+
+Audio isn't copied: sources are referenced by path, relative when the file is inside the project's
+folder. A source that can't be found is reported when opening and its regions are left out.
+
+## Undo
+
+`Project` keeps whole copies of its state (cheap: regions only point to their sources). Every edit
+of tracks and regions is a step. Mixer values and the selection are not.

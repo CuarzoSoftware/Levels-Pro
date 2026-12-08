@@ -1,30 +1,34 @@
-<img src="https://i.imgur.com/Gtymxm0.png" width="100"></img><br>
+<img src="design/logo/app.png" width="128" alt="Levels Pro">
+
 # Levels Pro
-A free, open source and multi-platform DAW, targeted to Logic Pro and Pro Tools users.<br>
 
-## Plaforms
-* **Mac OS X** *(Currently in development)*
-* **Windows** *(Not in development yet)*
-* **Linux** *(Not in development yet)*
+A digital audio workstation for the Cuarzo desktop, built with Marco and Kay, following the visual
+design of Logic Pro.
 
-## Audio Libraries
-Levels Pro uses the best audio libraries avaliable for each platform, in order to get the best performance results.
+![Levels Pro](docs/design/levels-pro.png)
 
-* **Mac OS X:** [CoreAudio/AudioUnits.](https://developer.apple.com/documentation/coreaudio?language=objc)
-* **Windows:** [ASIO.](http://www.asio4all.org)
-* **Linux:** [ALSA/JACK.](https://alsa-project.org)
+For now it does the basics:
 
-## GUI
-The QT framework was choosen to deliver a standar graphical user interface for each platform release.
+- Projects: new, open, save (`.levels`).
+- Audio tracks with volume, pan, mute and solo.
+- Regions: import (WAVE and AIFF natively, anything else through ffmpeg), move, trim, split, copy,
+  repeat, with snapping to the grid and undo.
+- A Tracks area and a Mixer.
+- CLAP audio effects as inserts on tracks and on the output, with their parameters drawn by the app.
+- Cycle playback, and bouncing to a WAVE file.
+
+## Build
+
+CLAP's headers are included (`third_party/clap`, MIT). Needs the Cuarzo framework (cz-core, cz-skia, cz-ream, cz-kay, cz-marco, cz-heaven) and PipeWire.
+
+```sh
+meson setup build
+meson compile -C build
+./build/levels-tests          # headless checks of the engine and the project
+./build/levels-pro [project.levels | audio files…]
+```
 
 ## Documentation
 
-* [User Manual](https://ehopperdietzel.github.io/Levels-Pro/build)
-* [C++ Classes](https://ehopperdietzel.github.io/Levels-Pro/build)
-
-## Learn
-
-[https://manual.audacityteam.org/man/sample_format_bit_depth.html](https://manual.audacityteam.org/man/sample_format_bit_depth.html)<br>
-[https://es.wikipedia.org/wiki/Endianness](https://es.wikipedia.org/wiki/Endianness)<br>
-[https://forum.juce.com/t/opencl-gpu-acceleration/19583](https://forum.juce.com/t/opencl-gpu-acceleration/19583)
-[https://www.fransabsil.nl/archpdf/advquant.pdf](https://www.fransabsil.nl/archpdf/advquant.pdf)
+- [Design](docs/design/README.md): layout, colors, every view, key commands.
+- [Architecture](docs/architecture.md): code layout, the audio engine, the project file.

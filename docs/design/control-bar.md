@@ -1,0 +1,46 @@
+# Title bar and control bar
+
+Code: `src/UI/MainWindow.cpp` (title bar), `src/UI/ControlBar.cpp`.
+
+## Title bar (28 pt)
+
+Same gray as the control bar, so both read as one surface. The window buttons on the left and the
+title centered: `<project> - Tracks`, followed by `— Edited` while there are unsaved changes and by
+what's being done in the background (`(Importing drums.wav…)`). The whole bar moves the window.
+
+## Control bar (52 pt)
+
+```
+[ ▯ ◫ ? ▭ ][ mixer ]  [ ◀◀  ▶▶  ■  ▶  ⟳ ] [ LCD ]                 [ master volume ]
+  left                        centered                                right
+```
+
+Buttons sit on **plates**: rounded rectangles (radius 7, 30 pt tall, `#4A4A4C`) that group related
+buttons, split by hairlines. Glyphs are `#D0D0D0`.
+
+- **View buttons** (left, one plate), as Logic's: Library, Inspector, Quick Help and Toolbar.
+  Each one is lighter while its panel is shown. See [panels.md](panels.md).
+- **Mixer** (left): shows and hides the Mixer. Lighter (`PlateActive`) while it's shown.
+- **Transport** (one plate): Rewind, Forward, Stop, Play, Cycle.
+  - Play turns green (`#1E8A2F`, white glyph) while playing.
+  - Stop: once stops, again returns to the beginning (or to the cycle's start).
+  - Rewind and Forward move by one bar.
+  - Cycle turns yellow (`#BA9C44`) while on.
+- **Master volume** (right): a slider for the output level with the output's meter inside it.
+
+## LCD
+
+A dark blue-gray display (`#24262E`, radius 6) in Logic's *Beats & Project* mode:
+
+```
+ 001  1  1  001 │ 120.0 │ 4/4
+ BAR BEAT DIV TICK│ TEMPO │ TIME
+```
+
+- **Position**: bar, beat, division (sixteenths) and tick (240 per division, 960 per quarter).
+  Leading zeros are dim (`#454955`). It follows the playhead.
+- **Tempo**: drag up or down (Shift: tenths), scroll, or double click to go back to 120.
+  From 20 to 400 bpm. Changing it moves nothing: regions are placed in samples, the grid moves
+  under them.
+- **Time signature**: a click cycles through 4/4, 3/4, 2/4, 5/4, 6/8, 7/8, 12/8.
+- Captions are 7 pt upper case in `#566778`.

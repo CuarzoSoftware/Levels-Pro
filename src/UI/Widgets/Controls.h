@@ -1,0 +1,207 @@
+#ifndef LV_CONTROLS_H
+#define LV_CONTROLS_H
+
+#include <UI/Widgets/Canvas.h>
+#include <UI/Theme.h>
+#include <CZ/Core/CZSignal.h>
+#include <functional>
+#include <string>
+
+namespace LV
+{
+
+/**
+ * @brief A push button drawn as a rounded rectangle with a letter, a word or an icon.
+ *
+ * It doesn't toggle by itself: its owner calls setOn() when what it stands for changes (the mute of
+ * a track, the transport playing…), so the button always shows the model's state.
+ */
+class Button final : public Canvas
+{
+public:
+    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar };
+
+    Button(const std::string &label, CZ::AKNode *parent = nullptr) noexcept;
+    Button(Icon icon, CZ::AKNode *parent = nullptr) noexcept;
+
+    void setLabel(const std::string &label) noexcept;
+    void setOn(bool on) noexcept;
+    bool on() const noexcept { return m_on; }
+    void setEnabled(bool enabled) noexcept;
+
+    /// Fill while off (transparent: only shown on hover) and while on.
+    void setColors(SkColor off, SkColor on) noexcept;
+    /// Text or icon color while off and while on.
+    void setGlyphColors(SkColor off, SkColor on) noexcept;
+    void setRadius(float radius) noexcept { m_radius = radius; redraw(); }
+    void setFont(float size, Theme::Weight weight) noexcept { m_fontSize = size; m_weight = weight; redraw(); }
+
+    /// Which corners are rounded (pairs of joined buttons round only their outer ones).
+    void setJoin(bool left, bool right) noexcept { m_joinLeft = left; m_joinRight = right; redraw(); }
+
+    CZ::CZSignal<> onClick;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerEnterEvent(const CZ::CZPointerEnterEvent &e) override;
+    void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+
+private:
+    std::string m_label;
+    Icon m_icon { Icon::None };
+    SkColor m_off { Theme::HeaderButton }, m_onColor { Theme::Accent };
+    SkColor m_glyphOff { Theme::Text }, m_glyphOn { Theme::Text };
+    float m_radius { 4.f }, m_fontSize { 11.f };
+    Theme::Weight m_weight { Theme::Weight::Medium };
+    bool m_on { false }, m_hover { false }, m_pressed { false }, m_enabled { true };
+    bool m_joinLeft { false }, m_joinRight { false };
+};
+
+/**
+ * @brief The pan knob: a ring open at the bottom, lit in green from the top to its value.
+ *
+ * Dragged up and down (Shift: finer). A double click or an Alt click centers it.
+ */
+class Knob final : public Canvas
+{
+public:
+    explicit Knob(float diameter, CZ::AKNode *parent = nullptr) noexcept;
+    void setValue(float value) noexcept; ///< -1 … 1
+    float value() const noexcept { return m_value; }
+    CZ::CZSignal<float> onChanged;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+
+private:
+    float m_value { 0.f }, m_dragValue { 0.f }, m_dragY { 0.f };
+    bool m_dragging { false };
+};
+
+/**
+ * @brief The volume fader of a channel strip: a silver cap on a groove, with its tick marks.
+ *
+ * Its value is the cap's travel (0 bottom, 1 top), see DbToFader(). Dragged from anywhere on it,
+ * without jumping (Shift: finer). A double click or an Alt click emits onReset (0 dB).
+ */
+class Fader final : public Canvas
+{
+public:
+    static constexpr float CapWidth { 18.f }, CapHeight { 37.f }, Width { 30.f };
+
+    explicit Fader(CZ::AKNode *parent = nullptr) noexcept;
+    void setValue(float pos) noexcept;
+    float value() const noexcept { return m_value; }
+    CZ::CZSignal<float> onChanged;
+    CZ::CZSignal<> onReset;
+
+    /// The y of the cap's center for a travel @p pos in a fader @p height tall (meters line up with it).
+    static float YForValue(float pos, float height) noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+
+private:
+    float m_value { 0.f }, m_dragValue { 0.f }, m_dragY { 0.f };
+    bool m_dragging { false };
+};
+
+/**
+ * @brief The stereo level meter of a channel strip, with its dB scale on the left.
+ */
+class Meter final : public Canvas
+{
+public:
+    static constexpr float BarsWidth { 12.f }, ScaleWidth { 16.f };
+
+    explicit Meter(CZ::AKNode *parent = nullptr) noexcept;
+
+    /// Levels and held peaks in dBFS, per side.
+    void setLevels(float left, float right, float holdLeft, float holdRight) noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+
+private:
+    float m_db[2] { -120.f, -120.f }, m_hold[2] { -120.f, -120.f };
+};
+
+/**
+ * @brief The volume slider of a track header: a dark pill with the track's level inside and a
+ *        round knob. Same value and gestures as Fader.
+ */
+class VolumeSlider final : public Canvas
+{
+public:
+    explicit VolumeSlider(CZ::AKNode *parent = nullptr) noexcept;
+    void setValue(float pos) noexcept;
+    float value() const noexcept { return m_value; }
+    void setLevels(float left, float right) noexcept; ///< dBFS
+    CZ::CZSignal<float> onChanged;
+    CZ::CZSignal<> onReset;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+
+private:
+    float m_value { 0.f }, m_dragValue { 0.f }, m_dragX { 0.f };
+    float m_db[2] { -120.f, -120.f };
+    bool m_dragging { false };
+};
+
+/**
+ * @brief An invisible strip on the edge of a panel that resizes it when dragged.
+ *
+ * The owner positions it (absolute, over its edge) and applies the drag: onDrag gives how far
+ * the pointer is from where it was pressed, along the axis the panel resizes in. A double click
+ * calls onReset.
+ */
+class EdgeGrip final : public Canvas
+{
+public:
+    enum Axis { Horizontal, Vertical };
+    static constexpr float Thickness { 6.f };
+
+    EdgeGrip(Axis axis, CZ::AKNode *parent) noexcept;
+    std::function<void()> onBegin, onReset;
+    std::function<void(float delta)> onDrag;
+
+protected:
+    void draw(SkCanvas &, const SkSize &) override {}
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+
+private:
+    float axisPos() const noexcept;
+    Axis m_axis;
+    bool m_dragging { false };
+    float m_start { 0.f };
+};
+
+/// The rounded tile with a waveform that stands for an audio track, in the track's color.
+class TrackIcon final : public Canvas
+{
+public:
+    explicit TrackIcon(CZ::AKNode *parent = nullptr) noexcept;
+    void setColor(SkColor color) noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+
+private:
+    SkColor m_color { Theme::ColorsFull[0] };
+};
+
+/// Where a level in dBFS falls on a meter (0: its bottom, -60 dB or less; 1: its top, 0 dB).
+float MeterPosition(float db) noexcept;
+
+}
+
+#endif

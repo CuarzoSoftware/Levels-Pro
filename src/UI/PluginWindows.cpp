@@ -1,0 +1,540 @@
+#include <UI/PluginWindows.h>
+#include <CZ/AK/AKTheme.h>
+#include <CZ/Core/CZTime.h>
+#include <CZ/Core/Events/CZPointerButtonEvent.h>
+#include <CZ/Core/Events/CZPointerMoveEvent.h>
+#include <CZ/Core/Events/CZPointerScrollEvent.h>
+#include <linux/input-event-codes.h>
+#include <algorithm>
+#include <cmath>
+
+using namespace CZ;
+using namespace LV::Theme;
+
+namespace LV
+{
+
+static constexpr SkColor WindowBackground { 0xFF3C3C3C }, RowHover { 0xFF4C4C4C }, SliderGroove { 0xFF272727 }, SliderFill { 0xFF3F8AE0 };
+
+static float ScrollDelta(const CZPointerScrollEvent &e) noexcept
+{
+    const float speed { e.source == CZPointerScrollEvent::Wheel || e.source == CZPointerScrollEvent::WheelLegacy ? 4.f : 1.5f };
+    return e.hasY ? e.axes.y() * speed : 0.f;
+}
+
+static std::string Lower(std::string s)
+{
+    for (char &c : s)
+        c = char(std::tolower(static_cast<unsigned char>(c)));
+
+    return s;
+}
+
+/* ------------------------------------------ ToolWindow ----------------------------------------- */
+
+ToolWindow::ToolWindow(const std::string &title, int width, int height) noexcept
+{
+    setColor(WindowBackground);
+    layout().setFlexDirection(YGFlexDirectionColumn);
+    layout().setWidth(float(width));
+    layout().setHeight(float(height));
+    setMinSize(SkISize::Make(320, 160));
+
+    titleBar.userCaps.add(UCWindowMove);
+    titleBar.layout().setFlexDirection(YGFlexDirectionRow);
+    titleBar.layout().setHeight(TitleBarHeight);
+    titleBar.layout().setFlexShrink(0.f);
+    titleBar.layout().setAlignItems(YGAlignCenter);
+    titleBar.layout().setPadding(YGEdgeHorizontal, 10.f);
+    titleBar.layout().setGap(YGGutterColumn, 8.f);
+    windowButtons.layout().setFlexShrink(0.f);
+    titleBox.layout().setFlex(1.f);
+    titleBox.layout().setMinWidth(0.f);
+    titleBox.layout().setJustifyContent(YGJustifyCenter);
+    titleText.setFontSize(13.f);
+    titleText.setTextColor(0xFFDCDCDC);
+    titleText.setTruncates(true);
+    titleText.layout().setFlexShrink(1.f);
+    titleRight.layout().setFlexShrink(0.f);
+    titleRight.layout().setWidth(3 * AKTheme::WindowButtonSize.width() + 2 * AKTheme::WindowButtonGap);
+
+    // The title and the spaces around it take no input: a drag anywhere on the bar moves the window
+    static const SkRegion NoTitleInput;
+    titleBox.setInputRegion(&NoTitleInput);
+    titleText.setInputRegion(&NoTitleInput);
+    titleRight.setInputRegion(&NoTitleInput);
+    titleLine.layout().setHeight(1.f);
+    titleLine.layout().setFlexShrink(0.f);
+    body.layout().setFlex(1.f);
+    body.layout().setMinHeight(0.f);
+    setWindowTitle(title);
+}
+
+void ToolWindow::setWindowTitle(const std::string &title) noexcept
+{
+    titleText.setText(title);
+    setTitle(title);
+}
+
+/* ------------------------------------------ PickerList ----------------------------------------- */
+
+PickerList::PickerList(AKNode *parent) noexcept : Canvas(parent)
+{
+    layout().setFlex(1.f);
+    layout().setMinHeight(0.f);
+}
+
+void PickerList::setRows(std::vector<const PluginInfo*> rows, const std::string &emptyText) noexcept
+{
+    m_rows = std::move(rows);
+    m_emptyText = emptyText;
+    m_scroll = 0.f;
+    m_hover = -1;
+    redraw();
+}
+
+int PickerList::rowAt(float y) const noexcept
+{
+    const int row { int(std::floor((y + m_scroll) / RowHeight)) };
+    return row >= 0 && row < int(m_rows.size()) ? row : -1;
+}
+
+void PickerList::draw(SkCanvas &c, const SkSize &s)
+{
+    const SkFont font { Font(12.5f) }, small { Font(11.f) };
+
+    if (m_rows.empty())
+    {
+        DrawText(c, m_emptyText, s.width() * 0.5f, 40.f, font, TextTertiary, Align::Center);
+        return;
+    }
+
+    // The scroll is kept in range here: the size is only known now
+    m_scroll = std::clamp(m_scroll, 0.f, std::max(0.f, float(m_rows.size()) * RowHeight - s.height()));
+
+    for (int i = std::max(0, int(m_scroll / RowHeight)); i < int(m_rows.size()); i++)
+    {
+        const float y { float(i) * RowHeight - m_scroll };
+
+        if (y > s.height())
+            break;
+
+        if (i == m_hover)
+            FillRRect(c, SkRect::MakeXYWH(6.f, y + 1.f, s.width() - 12.f, RowHeight - 2.f), 5.f, RowHover);
+
+        const PluginInfo &p { *m_rows[size_t(i)] };
+        const float vendorWidth { std::min(TextWidth(p.vendor, small), s.width() * 0.4f) };
+        DrawText(c, Elide(p.name, font, s.width() - vendorWidth - 44.f), 16.f, CenterBaseline(font, y, RowHeight), font, Text);
+        DrawText(c, Elide(p.vendor, small, s.width() * 0.4f), s.width() - 16.f, CenterBaseline(small, y, RowHeight), small, TextTertiary, Align::Right);
+    }
+}
+
+void PickerList::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+
+    if (e.button != BTN_LEFT || e.pressed)
+        return;
+
+    // On release, so the window that closes doesn't leave a press without its release
+    if (const int row { rowAt(pointerPos().y()) }; row >= 0 && onPick)
+        onPick(*m_rows[size_t(row)]);
+}
+
+void PickerList::pointerMoveEvent(const CZPointerMoveEvent &e)
+{
+    Canvas::pointerMoveEvent(e);
+
+    if (const int row { rowAt(pointerPos().y()) }; row != m_hover)
+    {
+        m_hover = row;
+        redraw();
+    }
+}
+
+void PickerList::pointerLeaveEvent(const CZPointerLeaveEvent &e)
+{
+    Canvas::pointerLeaveEvent(e);
+
+    if (m_hover != -1)
+    {
+        m_hover = -1;
+        redraw();
+    }
+}
+
+void PickerList::pointerScrollEvent(const CZPointerScrollEvent &e)
+{
+    Canvas::pointerScrollEvent(e);
+    m_scroll = std::max(0.f, m_scroll + ScrollDelta(e));
+    m_hover = rowAt(pointerPos().y());
+    redraw();
+}
+
+/* ----------------------------------------- PluginPicker ---------------------------------------- */
+
+PluginPicker::PluginPicker() noexcept : ToolWindow("Audio FX", 440, 520)
+{
+    m_searchBox.layout().setPadding(YGEdgeAll, 10.f);
+    m_searchBox.layout().setFlexShrink(0.f);
+    m_search.layout().setFlex(1.f);
+    m_search.onTextChanged.subscribe(this, [this](const std::string &){ filter(); });
+    m_search.onCancel.subscribe(this, [this]{ setMapped(false); });
+    m_search.onSubmit.subscribe(this, [this](const std::string &){
+        if (const PluginInfo *first { m_list.first() }; first && m_list.onPick)
+            m_list.onPick(*first);
+    });
+
+    m_list.onPick = [this](const PluginInfo &info){
+        // A copy: the list may change while the plug-in loads
+        const PluginInfo picked { info };
+        const auto onPick { m_onPick };
+        setMapped(false);
+
+        if (onPick)
+            onPick(picked);
+    };
+}
+
+void PluginPicker::setPlugins(const std::vector<PluginInfo> *plugins, bool scanning) noexcept
+{
+    m_plugins = plugins;
+    m_scanning = scanning;
+    filter();
+}
+
+void PluginPicker::open(std::function<void(const PluginInfo&)> onPick) noexcept
+{
+    m_onPick = std::move(onPick);
+    m_search.setText("");
+    filter();
+    setMapped(true);
+    m_search.focus();
+}
+
+void PluginPicker::filter() noexcept
+{
+    std::vector<const PluginInfo*> rows;
+    const std::string query { Lower(m_search.text()) };
+
+    if (m_plugins)
+        for (const PluginInfo &p : *m_plugins)
+            if (p.effect() && (query.empty() || Lower(p.name).find(query) != std::string::npos || Lower(p.vendor).find(query) != std::string::npos))
+                rows.emplace_back(&p);
+
+    m_list.setRows(std::move(rows), m_scanning ? "Looking for plug-ins…" : query.empty() ? "No CLAP audio effects are installed" : "No plug-in matches");
+}
+
+/* ------------------------------------------ ParamList ------------------------------------------ */
+
+ParamList::ParamList(std::shared_ptr<PluginInstance> plugin, AKNode *parent) noexcept : Canvas(parent), m_plugin(std::move(plugin))
+{
+    layout().setFlex(1.f);
+    layout().setMinHeight(0.f);
+    rebuild();
+}
+
+void ParamList::rebuild() noexcept
+{
+    m_rows.clear();
+    m_dragging = -1;
+    float y { 6.f };
+    std::string module;
+
+    if (m_plugin)
+        for (size_t i = 0; i < m_plugin->params().size(); i++)
+        {
+            const PluginParam &p { m_plugin->params()[i] };
+
+            if (p.hidden)
+                continue;
+
+            // A title whenever the group changes
+            if (p.module != module)
+            {
+                module = p.module;
+
+                if (!module.empty())
+                {
+                    Row header;
+                    header.header = true;
+                    header.title = module;
+                    std::replace(header.title.begin(), header.title.end(), '/', ' ');
+                    header.y = y;
+                    m_rows.emplace_back(std::move(header));
+                    y += HeaderHeight;
+                }
+            }
+
+            Row row;
+            row.param = i;
+            row.y = y;
+            row.value = m_plugin->paramValue(i);
+            m_rows.emplace_back(std::move(row));
+            y += RowHeight;
+        }
+
+    m_contentHeight = y + 6.f;
+    redraw();
+}
+
+void ParamList::refresh() noexcept
+{
+    if (!m_plugin)
+        return;
+
+    const uint64_t now { CZTime::Ms() };
+    const float height { size().height() };
+    bool changed { false };
+
+    for (Row &row : m_rows)
+    {
+        // Only what's in view, and not what was just moved here (it reaches the plug-in a block later)
+        if (row.header || row.y - m_scroll > height || row.y + RowHeight - m_scroll < 0.f || now - row.editedMs < 250)
+            continue;
+
+        if (const double value { m_plugin->paramValue(row.param) }; value != row.value)
+        {
+            row.value = value;
+            changed = true;
+        }
+    }
+
+    if (changed)
+        redraw();
+}
+
+SkRect ParamList::sliderRect(const Row &row, float width) const noexcept
+{
+    const float left { std::min(180.f, width * 0.36f) }, right { width - std::min(110.f, width * 0.26f) };
+    return SkRect::MakeLTRB(left, row.y - m_scroll, std::max(right, left + 20.f), row.y - m_scroll + RowHeight);
+}
+
+int ParamList::rowAt(float y) const noexcept
+{
+    for (size_t i = 0; i < m_rows.size(); i++)
+        if (!m_rows[i].header && y + m_scroll >= m_rows[i].y && y + m_scroll < m_rows[i].y + RowHeight)
+            return int(i);
+
+    return -1;
+}
+
+void ParamList::draw(SkCanvas &c, const SkSize &s)
+{
+    m_scroll = std::clamp(m_scroll, 0.f, std::max(0.f, m_contentHeight - s.height()));
+    const SkFont font { Font(12.f) }, title { Font(11.f, Weight::Semibold) };
+
+    if (m_rows.empty())
+    {
+        DrawText(c, "This plug-in has no parameters", s.width() * 0.5f, 40.f, font, TextTertiary, Align::Center);
+        return;
+    }
+
+    for (const Row &row : m_rows)
+    {
+        const float y { row.y - m_scroll };
+
+        if (y > s.height())
+            break;
+
+        if (y + RowHeight < 0.f)
+            continue;
+
+        if (row.header)
+        {
+            DrawText(c, Elide(row.title, title, s.width() - 28.f), 14.f, CenterBaseline(title, y + 4.f, HeaderHeight - 4.f), title, TextSecondary);
+            continue;
+        }
+
+        const PluginParam &p { m_plugin->params()[row.param] };
+        const SkRect slider { sliderRect(row, s.width()) };
+        const float cy { slider.centerY() };
+        const double range { p.max - p.min };
+        const float t { range > 0.0 ? float(std::clamp((row.value - p.min) / range, 0.0, 1.0)) : 0.f };
+        const float x { slider.left() + 7.f + (slider.width() - 14.f) * t };
+
+        DrawText(c, Elide(p.name, font, slider.left() - 26.f), 14.f, CenterBaseline(font, y, RowHeight), font, p.readOnly ? TextTertiary : Text);
+        FillRRect(c, SkRect::MakeLTRB(slider.left(), cy - 2.f, slider.right(), cy + 2.f), 2.f, SliderGroove);
+        FillRRect(c, SkRect::MakeLTRB(slider.left(), cy - 2.f, x, cy + 2.f), 2.f, p.readOnly ? 0xFF5A6B80 : SliderFill);
+
+        // Read-only values (meters, mostly) have no handle to grab
+        if (!p.readOnly)
+        {
+            SkPaint knob;
+            knob.setAntiAlias(true);
+            knob.setColor(0x60000000);
+            c.drawCircle(x, cy + 0.5f, 7.f, knob);
+            knob.setColor(0xFFD9D9D9);
+            c.drawCircle(x, cy, 6.f, knob);
+        }
+
+        DrawText(c, Elide(m_plugin->paramText(row.param, row.value), font, s.width() - slider.right() - 22.f), s.width() - 14.f,
+                 CenterBaseline(font, y, RowHeight), font, TextSecondary, Align::Right);
+    }
+}
+
+void ParamList::setFromPointer(Row &row) noexcept
+{
+    const PluginParam &p { m_plugin->params()[row.param] };
+    const SkRect slider { sliderRect(row, size().width()) };
+    const double t { std::clamp(double(pointerPos().x() - slider.left() - 7.f) / std::max(1.0, double(slider.width() - 14.f)), 0.0, 1.0) };
+    double value { p.min + (p.max - p.min) * t };
+
+    if (p.stepped)
+        value = std::round(value);
+
+    if (value == row.value)
+        return;
+
+    row.value = value;
+    row.editedMs = CZTime::Ms();
+    m_plugin->setParam(row.param, value);
+    redraw();
+}
+
+void ParamList::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+
+    if (e.button != BTN_LEFT)
+        return;
+
+    if (!e.pressed)
+    {
+        m_dragging = -1;
+        grabPointer(false);
+        return;
+    }
+
+    const SkPoint pos { pointerPos() };
+    const int index { rowAt(pos.y()) };
+
+    if (index < 0)
+        return;
+
+    Row &row { m_rows[size_t(index)] };
+    const PluginParam &p { m_plugin->params()[row.param] };
+    const SkRect slider { sliderRect(row, size().width()) };
+
+    if (p.readOnly || pos.x() < slider.left() - 8.f || pos.x() > slider.right() + 8.f)
+        return;
+
+    // A double click (or Alt) goes back to the default, a click on an on/off switches it
+    if (doubleClick() || Alt() || (p.stepped && p.max - p.min == 1.0))
+    {
+        const double value { p.stepped && p.max - p.min == 1.0 && !Alt() ? (row.value > p.min ? p.min : p.max) : p.def };
+        row.value = value;
+        row.editedMs = CZTime::Ms();
+        m_plugin->setParam(row.param, value);
+        redraw();
+        return;
+    }
+
+    m_dragging = index;
+    grabPointer(true);
+    setFromPointer(row);
+}
+
+void ParamList::pointerMoveEvent(const CZPointerMoveEvent &e)
+{
+    Canvas::pointerMoveEvent(e);
+
+    if (m_dragging >= 0 && m_dragging < int(m_rows.size()))
+        setFromPointer(m_rows[size_t(m_dragging)]);
+}
+
+void ParamList::pointerScrollEvent(const CZPointerScrollEvent &e)
+{
+    Canvas::pointerScrollEvent(e);
+
+    if (m_dragging >= 0)
+        return;
+
+    m_scroll = std::max(0.f, m_scroll + ScrollDelta(e));
+    redraw();
+}
+
+/* ----------------------------------------- PluginWindow ---------------------------------------- */
+
+static std::shared_ptr<PluginInstance> InstanceOf(Session &session, uint64_t trackId, uint64_t slotId) noexcept
+{
+    const PluginSlot *slot { session.project.plugin(trackId, slotId) };
+    return slot ? slot->instance : nullptr;
+}
+
+PluginWindow::PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) noexcept :
+    ToolWindow("", 500, 400),
+    m_session(session),
+    m_trackId(trackId),
+    m_slotId(slotId),
+    m_plugin(InstanceOf(session, trackId, slotId)),
+    m_list(m_plugin, &body)
+{
+    m_bar.layout().setFlexDirection(YGFlexDirectionRow);
+    m_bar.layout().setAlignItems(YGAlignCenter);
+    m_bar.layout().setHeight(34.f);
+    m_bar.layout().setFlexShrink(0.f);
+    m_bar.layout().setPadding(YGEdgeHorizontal, 10.f);
+    m_bypass.layout().setWidth(64.f);
+    m_bypass.layout().setHeight(20.f);
+    m_bypass.setFont(11.5f, Weight::Regular);
+    m_bypass.setColors(PaneBarButton, SoloOn);
+    m_barSpacer.layout().setFlex(1.f);
+    m_count.setFontSize(11.f);
+    m_count.setTextColor(TextTertiary);
+    m_barLine.layout().setHeight(1.f);
+    m_barLine.layout().setFlexShrink(0.f);
+
+    m_bypass.onClick.subscribe(this, [this]{
+        if (const PluginSlot *slot { m_session.project.plugin(m_trackId, m_slotId) })
+            m_session.project.setPluginBypass(m_trackId, m_slotId, !slot->bypass);
+    });
+
+    m_session.project.onChanged.subscribe(this, [this](uint32_t changes){
+        if (changes & (Project::Plugins | Project::Structure))
+            sync();
+    });
+
+    // A few times a second: the plug-in may move its own parameters, or change the list of them
+    m_session.onTick.subscribe(this, [this]{
+        if (!m_plugin || !mapped() || ++m_ticks % 5)
+            return;
+
+        if (m_generation != m_plugin->paramsGeneration())
+        {
+            m_generation = m_plugin->paramsGeneration();
+            m_list.rebuild();
+        }
+        else
+            m_list.refresh();
+    });
+
+    if (m_plugin)
+        m_generation = m_plugin->paramsGeneration();
+
+    // As tall as its parameters, up to a point: past it they scroll
+    layout().setHeight(std::clamp(TitleBarHeight + 36.f + m_list.contentHeight(), 220.f, 660.f));
+    sync();
+}
+
+void PluginWindow::sync() noexcept
+{
+    const PluginSlot *slot { m_session.project.plugin(m_trackId, m_slotId) };
+
+    if (!slot)
+        return;
+
+    const Track *track { m_session.project.track(m_trackId) };
+    setWindowTitle(slot->name + " - " + (m_trackId == 0 ? "Stereo Out" : track ? track->name : ""));
+    m_bypass.setOn(slot->bypass);
+
+    size_t shown { 0 };
+
+    if (m_plugin)
+        for (const auto &p : m_plugin->params())
+            shown += !p.hidden;
+
+    m_count.setText(std::to_string(shown) + (shown == 1 ? " parameter" : " parameters"));
+}
+
+}

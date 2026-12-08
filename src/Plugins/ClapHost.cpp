@@ -1,0 +1,790 @@
+#include <Plugins/ClapHost.h>
+#include <Core/Json.h>
+#include <clap/clap.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <fstream>
+#include <map>
+#include <poll.h>
+#include <set>
+#include <signal.h>
+#include <spawn.h>
+#include <sstream>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+
+extern char **environ;
+namespace fs = std::filesystem;
+
+namespace LV
+{
+
+/* ------------------------------------------- Libraries ----------------------------------------- */
+
+namespace
+{
+
+// A .clap file loaded. Never unloaded: plug-ins leave threads and static state behind more often
+// than they should, and there are only so many files.
+struct Library
+{
+    void *handle { nullptr };
+    const clap_plugin_entry_t *entry { nullptr };
+    const clap_plugin_factory_t *factory { nullptr };
+};
+
+Library *OpenLibrary(const std::string &path, std::string &error)
+{
+    static std::map<std::string, Library> libraries;
+
+    if (const auto it { libraries.find(path) }; it != libraries.end())
+        return &it->second;
+
+    Library lib;
+    lib.handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+
+    if (!lib.handle)
+    {
+        const char *why { dlerror() };
+        error = why ? why : "It couldn't be loaded";
+        return nullptr;
+    }
+
+    lib.entry = static_cast<const clap_plugin_entry_t*>(dlsym(lib.handle, "clap_entry"));
+
+    if (!lib.entry || !clap_version_is_compatible(lib.entry->clap_version) || !lib.entry->init || !lib.entry->get_factory)
+    {
+        error = "It isn't a CLAP plug-in this version can use";
+        dlclose(lib.handle);
+        return nullptr;
+    }
+
+    if (!lib.entry->init(path.c_str()))
+    {
+        error = "The plug-in file failed to start";
+        dlclose(lib.handle);
+        return nullptr;
+    }
+
+    lib.factory = static_cast<const clap_plugin_factory_t*>(lib.entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
+
+    if (!lib.factory)
+    {
+        error = "It has no plug-ins";
+        return nullptr;
+    }
+
+    return &(libraries[path] = lib);
+}
+
+std::string Str(const char *s) { return s ? s : ""; }
+
+// The main thread is the one that loads the first plug-in
+std::thread::id &MainThread()
+{
+    static std::thread::id id { std::this_thread::get_id() };
+    return id;
+}
+
+// While a plug-in is torn down the main thread plays the audio thread's part (stop_processing)
+thread_local bool ActingAsAudioThread { false };
+
+/* ----------------------------------------- Host callbacks -------------------------------------- */
+
+PluginInstance *Self(const clap_host_t *host) { return static_cast<PluginInstance*>(host->host_data); }
+
+const clap_host_thread_check_t ThreadCheck {
+    .is_main_thread = [](const clap_host_t *) { return std::this_thread::get_id() == MainThread() && !ActingAsAudioThread; },
+    .is_audio_thread = [](const clap_host_t *) { return std::this_thread::get_id() != MainThread() || ActingAsAudioThread; }
+};
+
+const clap_host_log_t Log {
+    .log = [](const clap_host_t *, clap_log_severity severity, const char *msg) {
+        if (severity >= CLAP_LOG_WARNING && getenv("LEVELS_PRO_PLUGIN_LOG"))
+            fprintf(stderr, "[plug-in] %s\n", msg ? msg : "");
+    }
+};
+
+const clap_host_params_t Params {
+    .rescan = [](const clap_host_t *host, clap_param_rescan_flags) { Self(host)->rescanRequested.store(true); },
+    .clear = [](const clap_host_t *, clap_id, clap_param_clear_flags) {},
+    .request_flush = [](const clap_host_t *) {} // The engine always processes: events are never left waiting
+};
+
+const clap_host_state_t State { .mark_dirty = [](const clap_host_t *) {} };
+const clap_host_latency_t Latency { .changed = [](const clap_host_t *) {} };
+
+const clap_host_audio_ports_t AudioPorts {
+    .is_rescan_flag_supported = [](const clap_host_t *, uint32_t) { return false; },
+    .rescan = [](const clap_host_t *, uint32_t) {}
+};
+
+const void *GetExtension(const clap_host_t *, const char *id)
+{
+    if (!strcmp(id, CLAP_EXT_THREAD_CHECK)) return &ThreadCheck;
+    if (!strcmp(id, CLAP_EXT_LOG)) return &Log;
+    if (!strcmp(id, CLAP_EXT_PARAMS)) return &Params;
+    if (!strcmp(id, CLAP_EXT_STATE)) return &State;
+    if (!strcmp(id, CLAP_EXT_LATENCY)) return &Latency;
+    if (!strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &AudioPorts;
+    return nullptr; // No GUI: the host draws the parameters itself
+}
+
+}
+
+/* -------------------------------------------- Scanning ----------------------------------------- */
+
+bool PluginInfo::effect() const noexcept
+{
+    bool effect { false };
+
+    for (const auto &f : features)
+    {
+        if (f == CLAP_PLUGIN_FEATURE_INSTRUMENT || f == CLAP_PLUGIN_FEATURE_NOTE_EFFECT || f == CLAP_PLUGIN_FEATURE_NOTE_DETECTOR)
+            return false;
+
+        effect |= f == CLAP_PLUGIN_FEATURE_AUDIO_EFFECT || f == CLAP_PLUGIN_FEATURE_ANALYZER;
+    }
+
+    return effect;
+}
+
+std::vector<PluginInfo> ScanClapFile(const fs::path &file, std::string &error)
+{
+    std::vector<PluginInfo> found;
+    Library *lib { OpenLibrary(file.string(), error) };
+
+    if (!lib)
+        return found;
+
+    const uint32_t count { lib->factory->get_plugin_count(lib->factory) };
+
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const clap_plugin_descriptor_t *d { lib->factory->get_plugin_descriptor(lib->factory, i) };
+
+        if (!d || !d->id || !d->name || !clap_version_is_compatible(d->clap_version))
+            continue;
+
+        PluginInfo info;
+        info.id = d->id;
+        info.name = d->name;
+        info.vendor = Str(d->vendor);
+        info.path = file.string();
+
+        for (const char *const *f = d->features; f && *f; f++)
+            info.features.emplace_back(*f);
+
+        found.emplace_back(std::move(info));
+    }
+
+    return found;
+}
+
+std::vector<fs::path> FindClapFiles()
+{
+    std::vector<fs::path> dirs;
+
+    if (const char *env { getenv("CLAP_PATH") })
+    {
+        std::stringstream paths { env };
+
+        for (std::string dir; std::getline(paths, dir, ':'); )
+            if (!dir.empty())
+                dirs.emplace_back(dir);
+    }
+
+    if (const char *home { getenv("HOME") })
+        dirs.emplace_back(fs::path(home) / ".clap");
+
+    for (const char *dir : { "/usr/local/lib64/clap", "/usr/local/lib/clap", "/usr/lib64/clap", "/usr/lib/clap" })
+        dirs.emplace_back(dir);
+
+    std::vector<fs::path> files;
+    std::set<std::string> seen;
+
+    for (const auto &dir : dirs)
+    {
+        std::error_code ec;
+
+        for (fs::recursive_directory_iterator it { dir, fs::directory_options::follow_directory_symlink | fs::directory_options::skip_permission_denied, ec }, end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".clap" && it->is_regular_file(ec))
+                if (const auto real { fs::weakly_canonical(it->path(), ec).string() }; seen.insert(real).second)
+                    files.emplace_back(it->path());
+    }
+
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+int ScanClapMain(const char *file)
+{
+    // Whatever the plug-ins print while loading stays out of the answer
+    const int out { dup(STDOUT_FILENO) };
+    dup2(STDERR_FILENO, STDOUT_FILENO);
+    std::string error;
+    const auto found { ScanClapFile(file, error) };
+    std::string text;
+
+    const auto clean { [](std::string s){
+        for (char &c : s)
+            if (c == '\t' || c == '\n' || c == '\r')
+                c = ' ';
+
+        return s;
+    } };
+
+    for (const auto &p : found)
+    {
+        text += clean(p.id) + '\t' + clean(p.name) + '\t' + clean(p.vendor) + '\t';
+
+        for (size_t i = 0; i < p.features.size(); i++)
+            text += (i ? "," : "") + clean(p.features[i]);
+
+        text += '\n';
+    }
+
+    text += "END\n";
+    const ssize_t written { write(out, text.data(), text.size()) };
+
+    // No destructors: some plug-ins crash in theirs
+    _exit(written == ssize_t(text.size()) ? 0 : 1);
+}
+
+// Runs the scanner on a file and reads its answer. False if it crashed, hung or made no sense.
+static bool ScanInChild(const fs::path &scanner, const fs::path &file, std::vector<PluginInfo> &found)
+{
+    int fds[2];
+
+    if (pipe(fds) != 0)
+        return false;
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&actions, fds[0]);
+    posix_spawn_file_actions_addclose(&actions, fds[1]);
+    const std::string exe { scanner.string() }, arg { file.string() };
+    char *const argv[] { const_cast<char*>(exe.c_str()), const_cast<char*>("--scan-clap"), const_cast<char*>(arg.c_str()), nullptr };
+    pid_t pid { -1 };
+    const int spawned { posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, environ) };
+    posix_spawn_file_actions_destroy(&actions);
+    close(fds[1]);
+
+    if (spawned != 0)
+    {
+        close(fds[0]);
+        return false;
+    }
+
+    // 20 seconds for a file, however many plug-ins it has
+    std::string text;
+    char buf[4096];
+    int left { 20000 };
+
+    while (left > 0)
+    {
+        pollfd pfd { fds[0], POLLIN, 0 };
+        const int r { poll(&pfd, 1, 100) };
+        left -= 100;
+
+        if (r <= 0)
+            continue;
+
+        const ssize_t n { read(fds[0], buf, sizeof(buf)) };
+
+        if (n <= 0)
+            break;
+
+        text.append(buf, size_t(n));
+    }
+
+    close(fds[0]);
+
+    if (left <= 0)
+        kill(pid, SIGKILL);
+
+    int status { 0 };
+    waitpid(pid, &status, 0);
+
+    if (text.size() < 4 || text.compare(text.size() - 4, 4, "END\n") != 0)
+        return false;
+
+    std::stringstream lines { text };
+
+    for (std::string line; std::getline(lines, line) && line != "END"; )
+    {
+        std::vector<std::string> cols;
+        std::stringstream fields { line };
+
+        for (std::string col; std::getline(fields, col, '\t'); )
+            cols.emplace_back(col);
+
+        if (cols.size() < 3 || cols[0].empty())
+            continue;
+
+        PluginInfo info;
+        info.id = cols[0];
+        info.name = cols[1];
+        info.vendor = cols[2];
+        info.path = file.string();
+
+        if (cols.size() > 3)
+        {
+            std::stringstream features { cols[3] };
+
+            for (std::string f; std::getline(features, f, ','); )
+                info.features.emplace_back(f);
+        }
+
+        found.emplace_back(std::move(info));
+    }
+
+    return true;
+}
+
+std::vector<PluginInfo> ScanPlugins(const fs::path &scanner)
+{
+    // What's known from the last time, by file: valid while its size and date are the same
+    const char *home { getenv("HOME") }, *xdg { getenv("XDG_CACHE_HOME") };
+    const fs::path cacheFile { (xdg && *xdg ? fs::path(xdg) : fs::path(home ? home : "/tmp") / ".cache") / "levels-pro" / "clap.json" };
+    std::map<std::string, Json> known;
+
+    {
+        std::ifstream in { cacheFile };
+        std::stringstream text;
+        text << in.rdbuf();
+        std::string error;
+
+        const Json root { Json::Parse(text.str(), error) };
+
+        for (const Json &f : root["files"].items())
+            known[f["path"].string()] = f;
+    }
+
+    std::vector<PluginInfo> all;
+    Json files { Json::Array() };
+
+    for (const fs::path &file : FindClapFiles())
+    {
+        struct stat st {};
+
+        if (stat(file.c_str(), &st) != 0)
+            continue;
+
+        std::vector<PluginInfo> found;
+        const auto it { known.find(file.string()) };
+        bool ok { true };
+
+        if (it != known.end() && it->second["size"].number() == double(st.st_size) && it->second["mtime"].number() == double(st.st_mtime))
+        {
+            ok = it->second["ok"].boolean(true);
+
+            for (const Json &p : it->second["plugins"].items())
+            {
+                PluginInfo info;
+                info.id = p["id"].string();
+                info.name = p["name"].string();
+                info.vendor = p["vendor"].string();
+                info.path = file.string();
+
+                for (const Json &f : p["features"].items())
+                    info.features.emplace_back(f.string());
+
+                found.emplace_back(std::move(info));
+            }
+        }
+        else
+            ok = ScanInChild(scanner, file, found);
+
+        // Remembered even if it failed: a file that crashes isn't tried again until it changes
+        Json entry { Json::Object() }, plugins { Json::Array() };
+        entry.set("path", file.string());
+        entry.set("size", double(st.st_size));
+        entry.set("mtime", double(st.st_mtime));
+        entry.set("ok", ok);
+
+        for (const auto &p : found)
+        {
+            Json jp { Json::Object() }, features { Json::Array() };
+            jp.set("id", p.id);
+            jp.set("name", p.name);
+            jp.set("vendor", p.vendor);
+
+            for (const auto &f : p.features)
+                features.push(f);
+
+            jp.set("features", std::move(features));
+            plugins.push(std::move(jp));
+        }
+
+        entry.set("plugins", std::move(plugins));
+        files.push(std::move(entry));
+        all.insert(all.end(), found.begin(), found.end());
+    }
+
+    std::error_code ec;
+    fs::create_directories(cacheFile.parent_path(), ec);
+    Json root { Json::Object() };
+    root.set("files", std::move(files));
+    std::ofstream(cacheFile) << root.dump();
+
+    std::sort(all.begin(), all.end(), [](const PluginInfo &a, const PluginInfo &b){
+        return std::lexicographical_compare(a.name.begin(), a.name.end(), b.name.begin(), b.name.end(),
+                                            [](char x, char y){ return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y)); });
+    });
+
+    return all;
+}
+
+/* -------------------------------------------- Instance ----------------------------------------- */
+
+std::shared_ptr<PluginInstance> PluginInstance::Create(const std::string &path, const std::string &id, int sampleRate, std::string &error)
+{
+    MainThread();
+    Library *lib { OpenLibrary(path, error) };
+
+    if (!lib)
+        return nullptr;
+
+    std::shared_ptr<PluginInstance> self { new PluginInstance };
+    self->m_host = std::make_unique<clap_host>();
+    clap_host &host { *self->m_host };
+    host.clap_version = CLAP_VERSION;
+    host.host_data = self.get();
+    host.name = "Levels Pro";
+    host.vendor = "Cuarzo Software";
+    host.url = "https://github.com/CuarzoSoftware/Levels-Pro";
+    host.version = "0.1.0";
+    host.get_extension = &GetExtension;
+    host.request_restart = [](const clap_host_t *) {};
+    host.request_process = [](const clap_host_t *) {};
+    host.request_callback = [](const clap_host_t *h) { Self(h)->callbackRequested.store(true); };
+
+    const clap_plugin *plugin { lib->factory->create_plugin(lib->factory, &host, id.c_str()) };
+
+    if (!plugin)
+    {
+        error = "The plug-in isn't in its file anymore";
+        return nullptr;
+    }
+
+    if (!plugin->init(plugin))
+    {
+        plugin->destroy(plugin);
+        error = "The plug-in failed to start";
+        return nullptr;
+    }
+
+    self->m_plugin = plugin;
+    self->m_name = plugin->desc && plugin->desc->name ? plugin->desc->name : id;
+    self->m_vendor = plugin->desc ? Str(plugin->desc->vendor) : "";
+    self->m_paramsExt = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+    self->m_stateExt = static_cast<const clap_plugin_state*>(plugin->get_extension(plugin, CLAP_EXT_STATE));
+
+    // Its audio ports: every one gets buffers, the first of each side carries the channel's audio
+    const auto *ports { static_cast<const clap_plugin_audio_ports_t*>(plugin->get_extension(plugin, CLAP_EXT_AUDIO_PORTS)) };
+
+    for (const bool input : { true, false })
+    {
+        auto &list { input ? self->m_inputs : self->m_outputs };
+        const uint32_t count { ports ? ports->count(plugin, input) : 1 };
+
+        for (uint32_t i = 0; i < count; i++)
+        {
+            clap_audio_port_info_t info {};
+            info.channel_count = 2;
+
+            if (ports && !ports->get(plugin, i, input, &info))
+                info.channel_count = 0;
+
+            Port port;
+            port.channels = std::min<uint32_t>(info.channel_count, 32);
+            port.data.assign(port.channels, std::vector<float>(MaxBlock, 0.f));
+
+            for (auto &channel : port.data)
+                port.pointers.emplace_back(channel.data());
+
+            list.emplace_back(std::move(port));
+        }
+    }
+
+    if (self->m_outputs.empty() || self->m_outputs.front().channels == 0)
+    {
+        error = "The plug-in has no audio output";
+        return nullptr; // Destroyed by ~PluginInstance
+    }
+
+    if (!plugin->activate(plugin, double(sampleRate), 1, MaxBlock))
+    {
+        error = "The plug-in couldn't be set up for " + std::to_string(sampleRate) + " Hz";
+        return nullptr;
+    }
+
+    self->m_active = true;
+    self->readParams();
+    return self;
+}
+
+PluginInstance::~PluginInstance()
+{
+    if (!m_plugin)
+        return;
+
+    // Nothing is rendering it anymore (the snapshots holding it are gone): the stop that belongs to
+    // the audio thread is done from here
+    if (m_processing)
+    {
+        ActingAsAudioThread = true;
+        m_plugin->stop_processing(m_plugin);
+        ActingAsAudioThread = false;
+    }
+
+    if (m_active)
+        m_plugin->deactivate(m_plugin);
+
+    m_plugin->destroy(m_plugin);
+}
+
+void PluginInstance::readParams()
+{
+    m_params.clear();
+
+    if (!m_paramsExt)
+        return;
+
+    const uint32_t count { m_paramsExt->count(m_plugin) };
+
+    for (uint32_t i = 0; i < count; i++)
+    {
+        clap_param_info_t info {};
+
+        if (!m_paramsExt->get_info(m_plugin, i, &info))
+            continue;
+
+        PluginParam p;
+        p.id = info.id;
+        p.name = info.name;
+        p.module = info.module;
+        p.min = info.min_value;
+        p.max = info.max_value;
+        p.def = info.default_value;
+        p.stepped = info.flags & CLAP_PARAM_IS_STEPPED;
+        p.readOnly = info.flags & CLAP_PARAM_IS_READONLY;
+        p.hidden = info.flags & CLAP_PARAM_IS_HIDDEN;
+        p.bypass = info.flags & CLAP_PARAM_IS_BYPASS;
+        p.cookie = info.cookie;
+        m_params.emplace_back(std::move(p));
+    }
+}
+
+double PluginInstance::paramValue(size_t index) const noexcept
+{
+    double value { 0.0 };
+
+    if (index < m_params.size() && m_paramsExt)
+        m_paramsExt->get_value(m_plugin, m_params[index].id, &value);
+
+    return value;
+}
+
+std::string PluginInstance::paramText(size_t index, double value) const
+{
+    char text[128] {};
+
+    if (index < m_params.size() && m_paramsExt && m_paramsExt->value_to_text(m_plugin, m_params[index].id, value, text, sizeof(text)) && text[0])
+        return text;
+
+    snprintf(text, sizeof(text), "%.2f", value);
+    return text;
+}
+
+void PluginInstance::setParam(size_t index, double value) noexcept
+{
+    if (index >= m_params.size())
+        return;
+
+    const PluginParam &p { m_params[index] };
+    const uint32_t head { m_queueHead.load(std::memory_order_relaxed) }, next { (head + 1) % QueueSize };
+
+    // Full (the renderer is stuck): this change is dropped, the next ones will get through
+    if (next == m_queueTail.load(std::memory_order_acquire))
+        return;
+
+    m_queue[head] = { p.id, p.cookie, std::clamp(value, p.min, p.max) };
+    m_queueHead.store(next, std::memory_order_release);
+}
+
+std::vector<uint8_t> PluginInstance::saveState() const
+{
+    std::vector<uint8_t> data;
+
+    if (!m_stateExt)
+        return data;
+
+    clap_ostream_t stream;
+    stream.ctx = &data;
+    stream.write = [](const clap_ostream_t *s, const void *buffer, uint64_t size) -> int64_t {
+        auto &out { *static_cast<std::vector<uint8_t>*>(s->ctx) };
+        const auto *bytes { static_cast<const uint8_t*>(buffer) };
+        out.insert(out.end(), bytes, bytes + size);
+        return int64_t(size);
+    };
+
+    if (!m_stateExt->save(m_plugin, &stream))
+        data.clear();
+
+    return data;
+}
+
+bool PluginInstance::loadState(const std::vector<uint8_t> &state)
+{
+    if (!m_stateExt || state.empty())
+        return false;
+
+    struct Reader { const std::vector<uint8_t> *data; size_t pos; } reader { &state, 0 };
+    clap_istream_t stream;
+    stream.ctx = &reader;
+    stream.read = [](const clap_istream_t *s, void *buffer, uint64_t size) -> int64_t {
+        auto &r { *static_cast<Reader*>(s->ctx) };
+        const size_t n { std::min<size_t>(size, r.data->size() - r.pos) };
+        memcpy(buffer, r.data->data() + r.pos, n);
+        r.pos += n;
+        return int64_t(n);
+    };
+
+    return m_stateExt->load(m_plugin, &stream);
+}
+
+void PluginInstance::idle()
+{
+    if (callbackRequested.exchange(false) && m_plugin->on_main_thread)
+        m_plugin->on_main_thread(m_plugin);
+
+    if (rescanRequested.exchange(false))
+    {
+        readParams();
+        m_paramsGeneration++;
+    }
+}
+
+void PluginInstance::process(float *left, float *right, int frames) noexcept
+{
+    if (!m_active || m_failed || frames <= 0 || frames > MaxBlock || bypass.load(std::memory_order_relaxed))
+        return;
+
+    if (!m_processing)
+    {
+        if (!m_plugin->start_processing(m_plugin))
+        {
+            m_failed = true;
+            return;
+        }
+
+        m_processing = true;
+    }
+
+    // In: stereo as it is, mono as the sum of both sides. Other ports (side chains) stay silent
+    if (!m_inputs.empty())
+    {
+        Port &in { m_inputs.front() };
+
+        if (in.channels == 1)
+            for (int i = 0; i < frames; i++)
+                in.data[0][size_t(i)] = (left[i] + right[i]) * 0.5f;
+        else if (in.channels >= 2)
+        {
+            memcpy(in.data[0].data(), left, sizeof(float) * size_t(frames));
+            memcpy(in.data[1].data(), right, sizeof(float) * size_t(frames));
+        }
+    }
+
+    // The parameter changes waiting, as events at the start of the block
+    constexpr uint32_t MaxEvents { 64 };
+    struct Events { clap_event_param_value_t list[MaxEvents]; uint32_t count; } events;
+    events.count = 0;
+    uint32_t tail { m_queueTail.load(std::memory_order_relaxed) };
+    const uint32_t head { m_queueHead.load(std::memory_order_acquire) };
+
+    while (tail != head && events.count < MaxEvents)
+    {
+        const Change &c { m_queue[tail] };
+        clap_event_param_value_t &e { events.list[events.count++] };
+        e = {};
+        e.header.size = sizeof(e);
+        e.header.time = 0;
+        e.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        e.header.type = CLAP_EVENT_PARAM_VALUE;
+        e.param_id = c.id;
+        e.cookie = c.cookie;
+        e.note_id = -1;
+        e.port_index = -1;
+        e.channel = -1;
+        e.key = -1;
+        e.value = c.value;
+        tail = (tail + 1) % QueueSize;
+    }
+
+    m_queueTail.store(tail, std::memory_order_release);
+
+    clap_input_events_t in;
+    in.ctx = &events;
+    in.size = [](const clap_input_events_t *l) { return static_cast<const Events*>(l->ctx)->count; };
+    in.get = [](const clap_input_events_t *l, uint32_t i) -> const clap_event_header_t* {
+        const auto *e { static_cast<const Events*>(l->ctx) };
+        return i < e->count ? &e->list[i].header : nullptr;
+    };
+
+    // What the plug-in says back (its own parameter moves) isn't needed: views read the values
+    clap_output_events_t out;
+    out.ctx = nullptr;
+    out.try_push = [](const clap_output_events_t *, const clap_event_header_t *) { return true; };
+
+    constexpr size_t MaxPorts { 8 };
+    clap_audio_buffer_t inputs[MaxPorts] {}, outputs[MaxPorts] {};
+    const size_t inCount { std::min(m_inputs.size(), MaxPorts) }, outCount { std::min(m_outputs.size(), MaxPorts) };
+
+    for (size_t i = 0; i < inCount; i++)
+    {
+        inputs[i].data32 = m_inputs[i].pointers.data();
+        inputs[i].channel_count = m_inputs[i].channels;
+    }
+
+    for (size_t i = 0; i < outCount; i++)
+    {
+        outputs[i].data32 = m_outputs[i].pointers.data();
+        outputs[i].channel_count = m_outputs[i].channels;
+    }
+
+    clap_process_t p {};
+    p.steady_time = -1;
+    p.frames_count = uint32_t(frames);
+    p.transport = nullptr;
+    p.audio_inputs = inputs;
+    p.audio_outputs = outputs;
+    p.audio_inputs_count = uint32_t(inCount);
+    p.audio_outputs_count = uint32_t(outCount);
+    p.in_events = &in;
+    p.out_events = &out;
+
+    if (m_plugin->process(m_plugin, &p) == CLAP_PROCESS_ERROR)
+        return; // The audio passes through as it came
+
+    const Port &o { m_outputs.front() };
+    const float *ol { o.data[0].data() }, *or_ { o.channels >= 2 ? o.data[1].data() : o.data[0].data() };
+
+    // A plug-in gone wrong (NaN, infinity) is silenced instead of reaching the speakers
+    for (int i = 0; i < frames; i++)
+    {
+        left[i] = std::isfinite(ol[i]) ? ol[i] : 0.f;
+        right[i] = std::isfinite(or_[i]) ? or_[i] : 0.f;
+    }
+}
+
+}

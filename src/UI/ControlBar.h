@@ -1,0 +1,99 @@
+#ifndef LV_CONTROLBAR_H
+#define LV_CONTROLBAR_H
+
+#include <UI/Session.h>
+#include <UI/Widgets/Controls.h>
+#include <CZ/AK/Nodes/AKContainer.h>
+#include <CZ/AK/Nodes/AKRoundSolidColor.h>
+#include <CZ/AK/Nodes/AKSolidColor.h>
+
+#include <UI/QuickHelp.h>
+
+namespace LV
+{
+
+/**
+ * @brief The display at the center of the control bar: the playhead's position in bars, beats,
+ *        divisions and ticks, the tempo and the time signature.
+ *
+ * [ 001  1  1  001 | 120.0 | 4/4 ]
+ * [ BAR BEAT DIV TICK | TEMPO | TIME ]
+ *
+ * The tempo is dragged up and down (or scrolled; Shift: tenths), a double click sets it back to
+ * 120. A click on the time signature goes through the common ones.
+ */
+class LCD final : public Canvas
+{
+public:
+    LCD(Session &session, CZ::AKNode *parent) noexcept;
+
+    /// Reads the playhead and the tempo again; redraws only if what's shown changed.
+    void update() noexcept;
+
+    /// What Quick Help says about the field under the pointer.
+    HelpText help() const noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+    void pointerScrollEvent(const CZ::CZPointerScrollEvent &e) override;
+
+private:
+    enum class Field { None, Position, Tempo, Signature };
+    Field fieldAt(float x) const noexcept;
+
+    Session &m_session;
+    int m_bar { 1 }, m_beat { 1 }, m_div { 1 }, m_tick { 1 };
+    double m_tempo { 120.0 }, m_dragTempo { 120.0 };
+    int m_sigNum { 4 }, m_sigDen { 4 };
+    float m_dragY { 0.f };
+    bool m_draggingTempo { false };
+};
+
+/**
+ * @brief The control bar: the Mixer's button, the transport, the LCD and the master volume.
+ *
+ * [ (library)(inspector)(?)(toolbar) (mixer)    (<<)(>>)(stop)(play)(cycle)  [ LCD ]            (==master volume==o) ]
+ */
+class ControlBar final : public CZ::AKSolidColor
+{
+public:
+    ControlBar(Session &session, CZ::AKNode *parent) noexcept;
+
+    /// Lights the Mixer's button while the Mixer is shown.
+    void setMixerShown(bool shown) noexcept { m_mixer.setOn(shown); }
+
+    /// Lights the buttons of the panels shown.
+    void setPanelsShown(bool library, bool inspector, bool quickHelp, bool toolbar) noexcept;
+
+private:
+    void sync() noexcept;
+    Session &m_session;
+
+    CZ::AKContainer m_leftBox { YGFlexDirectionRow, false, this };
+    CZ::AKRoundSolidColor m_panelsPlate;
+    Button m_library { Button::Icon::Library, &m_panelsPlate };
+    Button m_inspector { Button::Icon::Inspector, &m_panelsPlate };
+    Button m_quickHelp { Button::Icon::QuickHelp, &m_panelsPlate };
+    Button m_toolbar { Button::Icon::Toolbar, &m_panelsPlate };
+    CZ::AKRoundSolidColor m_viewPlate;
+    Button m_mixer { Button::Icon::Mixer, &m_viewPlate };
+
+    CZ::AKContainer m_center { YGFlexDirectionRow, false, this };
+    CZ::AKRoundSolidColor m_transportPlate;
+    Button m_rewind { Button::Icon::Rewind, &m_transportPlate };
+    Button m_forward { Button::Icon::Forward, &m_transportPlate };
+    Button m_stop { Button::Icon::Stop, &m_transportPlate };
+    Button m_play { Button::Icon::Play, &m_transportPlate };
+    Button m_cycle { Button::Icon::Cycle, &m_transportPlate };
+    LCD m_lcd { m_session, &m_center };
+
+    CZ::AKContainer m_rightBox { YGFlexDirectionRow, false, this };
+    VolumeSlider m_master { &m_rightBox };
+    CZ::AKSolidColor m_line { Theme::ControlBarLine, this };
+};
+
+}
+
+#endif
