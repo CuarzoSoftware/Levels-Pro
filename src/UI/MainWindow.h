@@ -212,6 +212,7 @@ private:
     float m_splitStartHeight { 0.f };
     std::vector<std::function<void()>> m_later; ///< Run on the next tick (what can't run inside a dialog's button)
     bool m_closing { false };
+    bool m_maximizedOnOpen { false }; // Asked once, when the compositor said it can
 
     /* Global menu bar (Heaven) */
     std::shared_ptr<CZ::HNClientAPI::HNClient> m_heaven;

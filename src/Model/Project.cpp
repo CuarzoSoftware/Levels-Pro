@@ -73,8 +73,43 @@ void Project::setTempo(double bpm) noexcept
     if (bpm == m_state.tempo)
         return;
 
+    /* MIDI regions keep their place in bars and beats, like their notes (ticks): they move and
+     * resize with the tempo. Through ticks, so those on the grid stay exactly on it however many
+     * times the tempo changes (dragging it). Audio regions keep their time. So does the cycle,
+     * like Logic's (set in bars and beats). */
+    const double before { framesPerTick() };
     m_state.tempo = bpm;
-    changed(Tempo);
+    const double after { framesPerTick() };
+    const auto convert = [before, after](int64_t frames){
+        return int64_t(std::llround(double(std::llround(double(frames) / before)) * after));
+    };
+
+    bool moved { false };
+
+    for (auto *list : { &m_state.tracks, &m_state.auxes })
+        for (Track &t : *list)
+            for (Region &r : t.regions)
+            {
+                if (!r.midi)
+                    continue;
+
+                const int64_t start { convert(r.position) };
+                r.length = std::max<int64_t>(1, convert(r.position + r.length) - start);
+                r.position = start;
+                r.offset = convert(r.offset);
+                r.loopSpan = convert(r.loopSpan);
+                moved = true;
+            }
+
+    const bool cycle { m_state.cycleEnd > m_state.cycleStart };
+
+    if (cycle)
+    {
+        m_state.cycleStart = convert(m_state.cycleStart);
+        m_state.cycleEnd = convert(m_state.cycleEnd);
+    }
+
+    changed(Tempo | (moved ? Regions : 0) | (cycle ? Cycle : 0));
 }
 
 void Project::setSignature(int num, int den) noexcept

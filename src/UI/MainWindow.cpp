@@ -100,7 +100,7 @@ static std::vector<Toolbar::Item> ToolbarItems()
         { "repeat", "Repeat", "Places a copy of the selected regions right after them. (⌘R)" },
         { "loop", "Loop", "Makes the selected regions repeat until the next region of their track. (L)" },
         {},
-        { "cycle-regions", "Set Cycle", "Sets the cycle to the selected regions and turns it on. (⌘L)" },
+        { "cycle-regions", "Set Cycle", "Sets the cycle to the selected regions and turns it on. (⌘U)" },
         { "snap", "Snap", "Snaps regions and the playhead to the grid. (⌘G)" },
         {},
         { "zoom-out", "Zoom Out", "Shows more of the timeline. (⌘←)" },
@@ -129,6 +129,19 @@ MainWindow::MainWindow() noexcept :
     layout().setHeight(800.f);
     setMinSize(SkISize::Make(760, 420));
     setKeyboardFocusable(true);
+
+    // Maximized when it opens. The compositor says it can maximize windows with its first
+    // configure (xdg-shell 5): asked then, before the first frame
+    if (wmCapabilities().has(MaximizeCap))
+        setMaximized(true);
+    else
+        onWMCapabilitiesChanged.subscribe(this, [this]{
+            if (m_maximizedOnOpen || !wmCapabilities().has(MaximizeCap))
+                return;
+
+            m_maximizedOnOpen = true;
+            setMaximized(true);
+        });
 
     /* Title bar: window buttons | title | a spacer as wide as the buttons, so the title is centered */
 
@@ -340,7 +353,7 @@ void MainWindow::addCommands()
     add("split", "Split at Playhead", "⌘T", KEY_T, Cmd, [this]{ session.project.splitAt(session.playhead()); });
     add("repeat", "Repeat", "⌘R", KEY_R, Cmd, [&p]{ p.repeatSelectedRegions(); }, hasRegions);
     add("loop", "Loop", "L", KEY_L, None, [&p]{ p.toggleLoopSelectedRegions(); }, hasRegions);
-    add("cycle-regions", "Set Cycle by Regions", "⌘L", KEY_L, Cmd, [&p]{ p.setCycleBySelection(); }, hasRegions);
+    add("cycle-regions", "Set Cycle by Regions", "⌘U", KEY_U, Cmd, [&p]{ p.setCycleBySelection(); }, hasRegions);
 
     /* Track */
     add("new-track", "New Tracks…", "⌥⌘N", KEY_N, Cmd | AltKey, [this]{ openNewTrackDialog(); });

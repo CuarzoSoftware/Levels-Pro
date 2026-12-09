@@ -872,6 +872,29 @@ int main()
         CHECK(!p.canUndo());
     }
 
+    /* MIDI regions keep their bars and beats through tempo changes (audio regions their time) */
+    {
+        Project p;
+        p.setTempo(120.0);
+        const uint64_t tid { p.addTrack({}, Track::Kind::Instrument).id };
+        const int64_t bar { p.ticksToFrames(4 * Ppq) };
+        const uint64_t rid { p.addMidiRegion(tid, 2 * bar, bar) };
+        p.setCycle(true, bar, 3 * bar);
+
+        p.setTempo(60.0);
+        const int64_t slowBar { p.ticksToFrames(4 * Ppq) };
+        CHECK(slowBar == 2 * bar);
+        CHECK(p.track(tid)->region(rid)->position == 2 * slowBar && p.track(tid)->region(rid)->length == slowBar);
+        CHECK(p.state().cycleStart == slowBar && p.state().cycleEnd == 3 * slowBar);
+
+        // Dragging the tempo through many values: back on the grid where it started
+        for (double bpm = 61.0; bpm <= 187.0; bpm += 1.3)
+            p.setTempo(bpm);
+
+        p.setTempo(120.0);
+        CHECK(p.track(tid)->region(rid)->position == 2 * bar && p.track(tid)->region(rid)->length == bar);
+    }
+
     /* Notes edited in place keep their order until sorted (the Piano Roll's drags) */
     {
         Project p;

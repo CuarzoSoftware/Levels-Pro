@@ -335,7 +335,7 @@ Ruler::Ruler(Session &session, AKNode *parent) noexcept : Canvas(parent), m_sess
 {
     QuickHelp::SetDynamic(this, [this]() -> HelpText {
         if (pointerPos().y() < RulerUpperHeight)
-            return { "Cycle Area", "Click to turn the cycle on or off. Drag to set the range that repeats, or drag its ends to change it. (C, ⌘L sets it to the selected regions)" };
+            return { "Cycle Area", "Click to turn the cycle on or off. Drag to set the range that repeats, or drag its ends to change it. (C, ⌘U sets it to the selected regions)" };
 
         return { "Ruler", "Bars and beats. Click or drag to move the playhead." };
     });
