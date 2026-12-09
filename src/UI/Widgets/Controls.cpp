@@ -550,6 +550,17 @@ Meter::Meter(AKNode *parent) noexcept : Canvas(parent)
     setInputRegion(&empty);
 }
 
+Meter::Bars::Bars(Meter &meter) noexcept : Canvas(&meter), m_meter(meter)
+{
+    layout().setPositionType(YGPositionTypeAbsolute);
+    layout().setPosition(YGEdgeRight, 0.f);
+    layout().setPosition(YGEdgeTop, 0.f);
+    layout().setWidth(BarsWidth);
+    layout().setHeightPercent(100.f);
+    const SkRegion empty;
+    setInputRegion(&empty);
+}
+
 void Meter::setLevels(float left, float right, float holdLeft, float holdRight) noexcept
 {
     // Only when something visible changes: most meters sit still most of the time
@@ -562,7 +573,7 @@ void Meter::setLevels(float left, float right, float holdLeft, float holdRight) 
     m_db[1] = right;
     m_hold[0] = holdLeft;
     m_hold[1] = holdRight;
-    redraw();
+    m_bars.redraw();
 }
 
 void Meter::draw(SkCanvas &c, const SkSize &s)
@@ -588,14 +599,21 @@ void Meter::draw(SkCanvas &c, const SkSize &s)
         DrawText(c, std::to_string(db), x - 6.f, std::min(y + 5.f, bottom), font, ScaleText, Align::Right);
         FillRect(c, SkRect::MakeXYWH(x - 4.f, std::min(std::round(y), bottom - 1.f), 3.f, 1.f), 0xFF7A7A7A);
     }
+}
 
+void Meter::Bars::draw(SkCanvas &c, const SkSize &s)
+{
+    const float top { Fader::CapHeight * 0.5f - 4.f }, bottom { s.height() - Fader::CapHeight * 0.5f + 4.f };
+    const float h { bottom - top };
+    const float x { 0.f };
+    const float *db { m_meter.m_db }, *hold { m_meter.m_hold };
     const float barW { (BarsWidth - 1.f) * 0.5f };
 
     for (int ch = 0; ch < 2; ch++)
     {
         const float bx { x + float(ch) * (barW + 1.f) };
         FillRect(c, SkRect::MakeXYWH(bx, top, barW, h), Well);
-        const float level { MeterPosition(m_db[ch]) };
+        const float level { MeterPosition(db[ch]) };
 
         if (level > 0.f)
         {
@@ -609,10 +627,10 @@ void Meter::draw(SkCanvas &c, const SkSize &s)
         }
 
         // The held peak: red once it reached full scale
-        if (m_hold[ch] > -59.f)
+        if (hold[ch] > -59.f)
         {
-            const float y { std::max(top, bottom - MeterPosition(m_hold[ch]) * h) };
-            FillRect(c, SkRect::MakeXYWH(bx, y, barW, 1.5f), m_hold[ch] >= 0.f ? ClipRed : m_hold[ch] > -12.f ? MeterYellow : MeterGreen);
+            const float y { std::max(top, bottom - MeterPosition(hold[ch]) * h) };
+            FillRect(c, SkRect::MakeXYWH(bx, y, barW, 1.5f), hold[ch] >= 0.f ? ClipRed : hold[ch] > -12.f ? MeterYellow : MeterGreen);
         }
     }
 }

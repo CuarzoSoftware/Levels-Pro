@@ -125,10 +125,23 @@ public:
     void setLevels(float left, float right, float holdLeft, float holdRight) noexcept;
 
 protected:
+    /// The scale: drawn once (it doesn't change while playing)
     void draw(SkCanvas &c, const SkSize &size) override;
 
 private:
+    /// The bars, over the scale's right side: what's redrawn while the levels move
+    class Bars final : public Canvas
+    {
+    public:
+        explicit Bars(Meter &meter) noexcept;
+    protected:
+        void draw(SkCanvas &c, const SkSize &size) override;
+    private:
+        Meter &m_meter;
+    };
+
     float m_db[2] { -120.f, -120.f }, m_hold[2] { -120.f, -120.f };
+    Bars m_bars { *this };
 };
 
 /**

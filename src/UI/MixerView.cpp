@@ -649,8 +649,8 @@ InsertSlots::InsertSlots(Session &session, uint64_t trackId, AKNode *parent, flo
             return { slot.name, "This plug-in couldn't be loaded. Its settings are kept in the project, for when it's installed again." };
 
         return { slot.name, std::string(slot.bypass ? "Bypassed. " : "") +
-                            "Click to open its controls. The power button at its left bypasses it, the arrow at its right puts another plug-in in its place. "
-                            "Right-click for more." };
+                            "Click to open its controls. The power button at its left bypasses it; the arrow at its right (or a right click) shows its menu, "
+                            "to replace or remove it." };
     });
 
     sync();
@@ -829,8 +829,14 @@ void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
         m_session.ask("plugin-bypass", &e);
         break;
     case Part::Replace:
-        m_session.ask("plugin-replace", &e);
+    {
+        // Under the slot, like a popup button's
+        const SkIRect all { worldRect() };
+        const int top { all.top() + int(std::round(float(at) * (RowHeight + Gap))) };
+        m_session.menuBelow = SkIRect::MakeLTRB(all.left(), top, all.right(), top + int(RowHeight));
+        m_session.ask("plugin-menu", &e);
         break;
+    }
     default:
         m_session.ask("plugin-open", &e);
         break;

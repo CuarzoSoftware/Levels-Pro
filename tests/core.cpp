@@ -570,6 +570,31 @@ int main()
             CHECK(peakAt(alone) == 10000 && peakAt(both) == 10000);
             CHECK(!both.empty() && !alone.empty() && std::abs(both[10000] - 2.f * alone[10000]) < 0.01f);
 
+            // A bounce starting right at the click: the pre-roll gave the EQ its start, and nothing
+            // before the range plays (a click just before it doesn't ring in)
+            {
+                std::vector<float> early(48000, 0.f);
+                early[9000] = 0.5f;
+                early[10000] = 0.5f;
+                Project e;
+                const uint64_t et { e.addTrack().id };
+                e.addRegion(et, Source::FromSamples({ early }, 48000, "early"), 0);
+                const uint64_t es { e.addPlugin(et, eq, error) };
+                CHECK(es != 0 && linear(*e.plugin(et, es)->instance) == latency);
+                auto snap { e.makeSnapshot() };
+                DetachParams(*snap);
+                CHECK(Bounce(*snap, 10000, 20000, dir / "pdc.wav", WavFormat::Float32, error));
+                AudioData back;
+                CHECK(ReadAudioFile(dir / "pdc.wav", back, error) && back.frames() == 10000);
+                CHECK(!back.channels.empty() && std::abs(back.channels[0][0] - alone[10000]) < 0.01f);
+                float rest { 0.f };
+
+                for (size_t i = 1; !back.channels.empty() && i < back.channels[0].size(); i++)
+                    rest = std::max(rest, std::abs(back.channels[0][i]));
+
+                CHECK(rest < 1e-3f);
+            }
+
             // Bypassed: just as late, nothing moves
             p.setTrackMute(a, false);
             p.setPluginBypass(a, slot, true);

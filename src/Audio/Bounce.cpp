@@ -74,6 +74,7 @@ bool Bounce(MixSnapshot &snapshot, int64_t start, int64_t end, const std::filesy
     // Plug-ins with latency: it starts early (what comes out then is dropped), so they've played the
     // start of the range by the time the file starts
     std::vector<float> scrap[2] { std::vector<float>(Mixer::MaxBlock), std::vector<float>(Mixer::MaxBlock) };
+    mixer->setFloor(start); // Only what's in the range: what comes before doesn't ring into the file
 
     for (int64_t t = start - snapshot.latency; t < start; )
     {

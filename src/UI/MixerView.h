@@ -61,7 +61,7 @@ private:
  *        an empty one below them to add another.
  *
  * Like Logic's, a plug-in's slot under the pointer shows a power button at its left (bypass) and
- * an arrow at its right (another plug-in in its place). A click elsewhere on it opens its window,
+ * an arrow at its right (its menu, as a right click shows it). A click elsewhere on it opens its window,
  * a right click its menu; a click on the empty slot opens the plug-in picker.
  */
 class InsertSlots final : public Canvas

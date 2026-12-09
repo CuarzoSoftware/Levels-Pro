@@ -43,12 +43,29 @@ private:
     enum class Field { None, Position, Tempo, Signature };
     Field fieldAt(float x) const noexcept;
 
+    /// The position's digits, over the LCD: the part redrawn while playing (the rest only when
+    /// the tempo or the time signature change)
+    class Digits final : public Canvas
+    {
+    public:
+        explicit Digits(LCD &lcd) noexcept;
+    protected:
+        void draw(SkCanvas &c, const SkSize &size) override;
+    private:
+        LCD &m_lcd;
+    };
+
+    /// The position's numbers as shown ("001", "1", "1", "001")
+    void texts(std::string out[4]) const;
+
     Session &m_session;
     int m_bar { 1 }, m_beat { 1 }, m_div { 1 }, m_tick { 1 };
+    size_t m_barDigits { 3 }; // The captions sit under the numbers: they move when it gets wider
     double m_tempo { 120.0 }, m_dragTempo { 120.0 };
     int m_sigNum { 4 }, m_sigDen { 4 };
     float m_dragY { 0.f };
     bool m_draggingTempo { false };
+    Digits m_digits { *this };
 };
 
 /**

@@ -43,7 +43,10 @@ void LCD::update() noexcept
     const double sixteenths { frac * 16.0 / p.state().sigDen };
     const int div { int(sixteenths) + 1 }, tick { int((sixteenths - std::floor(sixteenths)) * 240.0) + 1 };
 
-    if (bar == m_bar && beat == m_beat && div == m_div && tick == m_tick && p.tempo() == m_tempo && p.state().sigNum == m_sigNum && p.state().sigDen == m_sigDen)
+    const bool position { bar != m_bar || beat != m_beat || div != m_div || tick != m_tick };
+    const bool rest { p.tempo() != m_tempo || p.state().sigNum != m_sigNum || p.state().sigDen != m_sigDen };
+
+    if (!position && !rest)
         return;
 
     m_bar = bar;
@@ -53,7 +56,36 @@ void LCD::update() noexcept
     m_tempo = p.tempo();
     m_sigNum = p.state().sigNum;
     m_sigDen = p.state().sigDen;
-    redraw();
+
+    if (position)
+        m_digits.redraw();
+
+    std::string t[4];
+    texts(t);
+
+    if (rest || t[0].size() != m_barDigits)
+    {
+        m_barDigits = t[0].size();
+        redraw();
+    }
+}
+
+static constexpr float Baseline { 23.f }, CaptionY { 34.f };
+
+// Where the position's numbers end, how many digits they have at least, and their captions
+struct PositionCell { const char *caption; int digits; float right; };
+static constexpr PositionCell PositionCells[4] { { "BAR", 3, 44.f }, { "BEAT", 1, 68.f }, { "DIV", 1, 92.f }, { "TICK", 3, 138.f } };
+
+void LCD::texts(std::string out[4]) const
+{
+    const int values[4] { m_bar, m_beat, m_div, m_tick };
+    char buf[16];
+
+    for (int i = 0; i < 4; i++)
+    {
+        snprintf(buf, sizeof(buf), "%0*d", PositionCells[i].digits, values[i]);
+        out[i] = buf;
+    }
 }
 
 // Digits in cells of the same width, so the numbers don't shake while they run
@@ -72,23 +104,42 @@ static void DrawDigits(SkCanvas &c, const std::string &text, float right, float 
     }
 }
 
+static SkFont BigFont() { return Font(19.f, Weight::Light); }
+
+LCD::Digits::Digits(LCD &lcd) noexcept : Canvas(&lcd), m_lcd(lcd)
+{
+    layout().setPositionType(YGPositionTypeAbsolute);
+    layout().setPosition(YGEdgeLeft, 0.f);
+    layout().setPosition(YGEdgeTop, 0.f);
+    layout().setWidth(PositionWidth);
+    layout().setHeight(CaptionY - 8.f);
+    setInputRegion(&NoInput);
+}
+
+void LCD::Digits::draw(SkCanvas &c, const SkSize &)
+{
+    const SkFont big { BigFont() };
+    std::string t[4];
+    m_lcd.texts(t);
+
+    for (int i = 0; i < 4; i++)
+        DrawDigits(c, t[i], PositionCells[i].right, Baseline, big, PositionCells[i].digits > 1);
+}
+
 void LCD::draw(SkCanvas &c, const SkSize &s)
 {
     FillRRect(c, SkRect::MakeWH(s.width(), s.height()), 6.f, LcdBackground);
-    const SkFont big { Font(19.f, Weight::Light) }, mid { Font(14.f, Weight::Regular) }, caption { Font(7.f, Weight::Medium) };
-    constexpr float Baseline { 23.f }, CaptionY { 34.f };
+    const SkFont big { BigFont() }, mid { Font(14.f, Weight::Regular) }, caption { Font(7.f, Weight::Medium) };
     char buf[16];
 
-    // Position: bar, beat, division, tick
-    struct Cell { const char *caption; int value; int digits; float right; };
-    const Cell cells[] { { "BAR", m_bar, 3, 44.f }, { "BEAT", m_beat, 1, 68.f }, { "DIV", m_div, 1, 92.f }, { "TICK", m_tick, 3, 138.f } };
+    // The position's captions (its digits: Digits, over this)
+    std::string t[4];
+    texts(t);
 
-    for (const Cell &cell : cells)
+    for (int i = 0; i < 4; i++)
     {
-        snprintf(buf, sizeof(buf), "%0*d", cell.digits, cell.value);
-        DrawDigits(c, buf, cell.right, Baseline, big, cell.digits > 1);
-        const float w { (TextWidth("0", big) + 0.6f) * float(std::max<size_t>(strlen(buf), 1)) };
-        DrawText(c, cell.caption, cell.right - w * 0.5f, CaptionY, caption, LcdCaption, Align::Center);
+        const float w { (TextWidth("0", big) + 0.6f) * float(std::max<size_t>(t[i].size(), 1)) };
+        DrawText(c, PositionCells[i].caption, PositionCells[i].right - w * 0.5f, CaptionY, caption, LcdCaption, Align::Center);
     }
 
     FillRect(c, SkRect::MakeXYWH(PositionWidth, 5.f, 1.f, s.height() - 10.f), LcdDivider);

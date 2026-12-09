@@ -4,6 +4,7 @@
 #include <sstream>
 #include <thread>
 #include <cstring>
+#include <ctime>
 #include <pipewire/pipewire.h>
 #include <pipewire/extensions/metadata.h>
 #include <spa/param/audio/format-utils.h>
@@ -209,7 +210,23 @@ Mixer::Mixer() : m_buses(size_t(BusCount) * 2 * MaxBlock, 0.f) {}
 
 int Mixer::stretches(int64_t pos, int64_t lead, int frames, Stretch *out) const noexcept
 {
-    const int64_t from { pos + lead };
+    int64_t from { pos + lead };
+
+    // Pre-roll: nothing before the floor
+    if (from < m_floor)
+    {
+        const int64_t skip { std::min<int64_t>(m_floor - from, frames) };
+
+        if (skip >= frames)
+            return 0;
+
+        const int count { stretches(pos + skip, lead, frames - int(skip), out) };
+
+        for (int i = 0; i < count; i++)
+            out[i].at += int(skip);
+
+        return count;
+    }
 
     // Straight on: no cycle, or the transport itself goes round it (it splits blocks at its end)
     if (!m_cycleOn || lead <= 0 || pos >= m_cycleEnd || from + frames <= m_cycleEnd)
@@ -1289,6 +1306,22 @@ void Engine::process(float *out, int frames) noexcept
         m_fadeIn = true;
 
         if (m_current)
+        {
+            Mixer::ReleaseNotes(*m_current);
+
+            // Moved while playing: the plug-ins with latency are filled again from there
+            if (playing && m_wasPlaying)
+                m_prerollLeft = m_current->latency;
+        }
+    }
+
+    // Stopped during a pre-roll: nothing was heard yet, nothing fades out
+    if (!playing && m_prerollLeft > 0)
+    {
+        m_prerollLeft = 0;
+        m_wasPlaying = false;
+
+        if (m_current)
             Mixer::ReleaseNotes(*m_current);
     }
 
@@ -1326,11 +1359,39 @@ void Engine::process(float *out, int frames) noexcept
     }
 
     if (playing && !m_wasPlaying)
+    {
         m_fadeIn = true;
+        m_prerollLeft = m_current->latency;
+    }
 
     int done { 0 };
 
     const bool recording { m_recording.load(std::memory_order_relaxed) };
+
+    if (m_prerollLeft > 0)
+    {
+        const bool cycle { m_cycle.load(std::memory_order_relaxed) && !recording };
+        const int64_t cStart { m_cycleStart.load(std::memory_order_relaxed) }, cEnd { m_cycleEnd.load(std::memory_order_relaxed) };
+        const bool cycling { cycle && cEnd > cStart };
+
+        // Where it'll play from (past the cycle's end: its start)
+        if (cycling && pos >= cEnd)
+            pos = cStart;
+
+        // More to render than the count-in leaves time for: silent, faster than real time
+        const int64_t countIn { std::max<int64_t>(0, m_countIn.load(std::memory_order_relaxed)) };
+
+        if (preroll(pos, countIn, frames, cycling, cStart, cEnd))
+        {
+            std::memset(out, 0, sizeof(float) * size_t(m_channels) * size_t(frames));
+            m_wasPlaying = true;
+
+            if (m_seek.load(std::memory_order_relaxed) < 0)
+                m_position.store(pos, std::memory_order_relaxed);
+
+            return;
+        }
+    }
 
     while (done < frames)
     {
@@ -1342,8 +1403,28 @@ void Engine::process(float *out, int frames) noexcept
             n = int(std::min<int64_t>(n, left));
             pullInput(n, frames);
             m_mixer.setCycle(false);
-            m_mixer.setInputs(m_inBufs, m_inputs);
-            m_mixer.process(*m_current, pos, n, m_bufs, m_channels, 1.f, 1.f, false);
+
+            if (m_prerollLeft > 0 && left <= m_prerollLeft)
+            {
+                // Its last frames are the pre-roll's (unheard): the frames as far before the playhead
+                const bool cycle { m_cycle.load(std::memory_order_relaxed) && !recording };
+                const int64_t cStart { m_cycleStart.load(std::memory_order_relaxed) }, cEnd { m_cycleEnd.load(std::memory_order_relaxed) };
+                m_mixer.setCycle(cycle && cEnd > cStart && pos < cEnd, cStart, cEnd);
+                m_mixer.setFloor(pos);
+                m_mixer.setInputs(nullptr, 0);
+                m_mixer.process(*m_current, pos - left, n, m_bufs, m_channels);
+                m_mixer.setFloor(INT64_MIN);
+                m_prerollLeft = left - n;
+
+                for (int c = 0; c < m_channels; c++)
+                    std::memset(m_bufs[c], 0, sizeof(float) * size_t(n));
+            }
+            else
+            {
+                m_mixer.setInputs(m_inBufs, m_inputs);
+                m_mixer.process(*m_current, pos, n, m_bufs, m_channels, 1.f, 1.f, false);
+            }
+
             click(m_countInTotal.load(std::memory_order_relaxed) - left, n, 0);
             interleave(out + size_t(done) * size_t(m_channels), n);
 
@@ -1418,6 +1499,39 @@ void Engine::process(float *out, int frames) noexcept
     // Unless the main thread moved it meanwhile (its locate() wins)
     if (m_seek.load(std::memory_order_relaxed) < 0)
         m_position.store(pos, std::memory_order_relaxed);
+}
+
+bool Engine::preroll(int64_t pos, int64_t until, int frames, bool cycle, int64_t cStart, int64_t cEnd) noexcept
+{
+    if (m_prerollLeft <= until)
+        return false;
+
+    // What came from the input meanwhile isn't needed: its ring keeps moving
+    pullInput(std::min(frames, int(Mixer::MaxBlock)), frames);
+
+    timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    const double budget { 0.5 * double(frames) / double(m_rate) };
+
+    m_mixer.setCycle(cycle && pos < cEnd, cStart, cEnd);
+    m_mixer.setFloor(pos);
+    m_mixer.setInputs(nullptr, 0);
+
+    while (m_prerollLeft > until)
+    {
+        const int n { int(std::min<int64_t>({ int64_t(Mixer::MaxBlock), int64_t(std::max(frames, 256)), m_prerollLeft - until })) };
+        m_mixer.process(*m_current, pos - m_prerollLeft, n, m_bufs, m_channels);
+        m_prerollLeft -= n;
+
+        timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+
+        if (double(now.tv_sec - start.tv_sec) + double(now.tv_nsec - start.tv_nsec) * 1e-9 > budget)
+            break;
+    }
+
+    m_mixer.setFloor(INT64_MIN);
+    return m_prerollLeft > until;
 }
 
 /* ------------------------------------------- Devices ------------------------------------------- */

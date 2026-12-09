@@ -322,6 +322,10 @@ public:
     /// end: process() let theirs go as they went past it).
     static void ReleaseNotes(const MixSnapshot &snap, bool leading = true) noexcept;
 
+    /// What's before @p frame on the timeline isn't played (a pre-roll: the plug-ins fill up with
+    /// what comes from there on, not with what's before). INT64_MIN: everything.
+    void setFloor(int64_t frame) noexcept { m_floor = frame; }
+
     /// The cycle being played (the transport jumps from @p end to @p start): tracks that play early
     /// go round it ahead of the transport. Off: they play straight on.
     void setCycle(bool on, int64_t start = 0, int64_t end = 0) noexcept
@@ -360,6 +364,7 @@ private:
 
     bool m_cycleOn { false };
     int64_t m_cycleStart { 0 }, m_cycleEnd { 0 };
+    int64_t m_floor { INT64_MIN };
 
     void channel(const MixTrack &track, bool anySolo, int64_t pos, int frames, float coeff, float envFrom, float envTo,
                  bool regions, float *const *out, int channels) noexcept;
@@ -540,6 +545,16 @@ private:
     /// Plays what came from the MIDI input since the last buffer, at timeline frame @p pos
     /// (audio thread). @p record: recording, past the count-in.
     void routeMidi(int64_t pos, bool record) noexcept;
+
+    /**
+     * Pre-roll: before playing from @p pos, the plug-ins with latency are given what comes just
+     * before it on the timeline (MixSnapshot::latency frames), so the tracks they delay are heard
+     * from the start. The playhead waits meanwhile, silent. It's rendered faster than real time
+     * (in half of each buffer's time at most) or, with a count-in, during its last frames.
+     * Returns false once it's done: the frames left to render down to @p until.
+     */
+    bool preroll(int64_t pos, int64_t until, int frames, bool cycle, int64_t cStart, int64_t cEnd) noexcept;
+    int64_t m_prerollLeft { 0 }; // Frames of the timeline before the playhead still to render
 
     /// Lets go of the MIDI notes held by instruments that aren't in @p next (audio thread, before
     /// the current snapshot goes away).
