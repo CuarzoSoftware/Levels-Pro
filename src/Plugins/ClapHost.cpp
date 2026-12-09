@@ -684,7 +684,8 @@ void PluginInstance::idle()
     }
 }
 
-void PluginInstance::process(float *left, float *right, int frames, const NoteEvent *notes, int noteCount) noexcept
+void PluginInstance::process(float *left, float *right, int frames, const NoteEvent *notes, int noteCount,
+                             const uint8_t (*midi)[3], int midiCount) noexcept
 {
     if (!m_active || m_failed || frames <= 0 || frames > MaxBlock || bypass.load(std::memory_order_relaxed))
         return;
@@ -717,7 +718,7 @@ void PluginInstance::process(float *left, float *right, int frames, const NoteEv
 
     // The parameter changes waiting, as events at the start of the block, then the notes
     constexpr uint32_t MaxEvents { 640 };
-    union Event { clap_event_header_t header; clap_event_param_value_t param; clap_event_note_t note; };
+    union Event { clap_event_header_t header; clap_event_param_value_t param; clap_event_note_t note; clap_event_midi_t midi; };
     struct Events { Event list[MaxEvents]; uint32_t count; } events;
     events.count = 0;
     uint32_t tail { m_queueTail.load(std::memory_order_relaxed) };
@@ -743,6 +744,18 @@ void PluginInstance::process(float *left, float *right, int frames, const NoteEv
     }
 
     m_queueTail.store(tail, std::memory_order_release);
+
+    for (int i = 0; i < midiCount && events.count < MaxEvents; i++)
+    {
+        clap_event_midi_t &e { events.list[events.count++].midi };
+        e = {};
+        e.header.size = sizeof(e);
+        e.header.time = 0;
+        e.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        e.header.type = CLAP_EVENT_MIDI;
+        e.port_index = 0;
+        std::memcpy(e.data, midi[i], 3);
+    }
 
     for (int i = 0; i < noteCount && events.count < MaxEvents; i++)
     {

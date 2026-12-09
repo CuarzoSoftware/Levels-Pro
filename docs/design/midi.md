@@ -102,18 +102,43 @@ Notes moved past the end of their region make it longer, up to the end of that b
 
 ## Musical Typing (⌘K)
 
-A window that plays the selected instrument track from the computer keyboard, with Logic's
-layout:
+Logic's Musical Typing window (Window › Show Musical Typing): the computer's keyboard as a piano,
+or an on screen piano keyboard to click. Two buttons at its top left switch between them
+(**Keyboard**, a piano; **Musical Typing**, a key). Over both, the range played on a whole piano:
+drag the blue rectangle to move it, or click the overview elsewhere to move it there.
+
+What's played goes through the engine as a MIDI keyboard's would (`Session::sendMidi()`): it
+plays the selected software instrument track and those with Input Monitoring on, and it's
+recorded on the armed tracks (or the selected one) while recording. The keys held light up.
+
+**Musical Typing**, with Logic's layout:
 
 | Keys | What they do |
 | --- | --- |
 | A W S E D F T G Y H U J K O L P ; ' | The notes, white keys on the middle row and black keys above |
-| Z / X | Octave down / up |
+| Z / X | Octave down / up (also the arrows beside the overview) |
 | C / V | Velocity down / up (in 12 steps; 98 at first) |
-| Tab | Sustain, while it's held |
+| 1 / 2 | Pitch bend down / up, while held |
+| 3 … 8 | Modulation: 3 off, 4 to 8 a fifth of the wheel more each (8: all of it) |
+| Tab | Sustain, while it's held (like a pedal) |
 
-It shows the keyboard, the range it plays and the octave and velocity; pressed keys light up, and
-keys can also be clicked. Keys with ⌘ (Ctrl) or ⌥ go to the app's commands as usual.
+The keys drawn can be clicked too (the pitch bend ones bend while the click lasts). While the
+window is shown, the keys it plays never run shortcuts (K isn't the metronome, S isn't solo…),
+whichever window has the keyboard: the main window passes them to it first, and the window itself
+takes the keyboard whenever it's shown or clicked. Other keys (Space, R, Return…) and keys with ⌘
+(Ctrl) or ⌥ run the app's commands as usual, from either window. When either window loses the
+keyboard or Musical Typing is hidden, what it was holding is let go (notes, sustain, the wheels),
+since the key releases would go elsewhere.
+
+**Keyboard**: a piano of as many octaves as fit the window (from a C to a C), with C keys named.
+Click a key to play it: lower on a key plays it louder, higher softer, as in Logic. Dragging
+across the keys plays each one reached (a glissando). The triangles at its sides move it an
+octave. The computer's keys keep playing Musical Typing's notes.
+
+**Pitch bend and modulation** reach the instruments as the wheels of a MIDI keyboard do (pitch
+bend, CC 1), from Musical Typing or a keyboard: the built-in synth bends ±2 semitones, and the
+modulation wheel adds vibrato (up to half a semitone more than its Vibrato setting). CLAP
+instruments get them as MIDI. They aren't recorded (regions hold notes only).
 
 ## MIDI keyboards
 
@@ -125,7 +150,8 @@ and their messages are merged. Notes are played on the next audio buffer; a note
 instrument its note on went to, even if another track was selected meanwhile. The sustain pedal
 (CC 64) holds the notes released while it's down, and All Notes Off (CC 123, 120) stops them. The
 keys held light up on Musical Typing's and the Piano Roll's keyboards. Velocity is the keyboard's;
-other controllers (pitch bend, modulation) aren't used yet.
+the pitch bend and modulation wheels work as Musical Typing's do (see above); other controllers
+aren't used yet.
 
 **Settings › MIDI** (also **Record › MIDI Settings…**) lists the inputs, each with a checkbox, like
 Logic's MIDI › Inputs: unchecked ones aren't listened to. Unchecked inputs stay listed while

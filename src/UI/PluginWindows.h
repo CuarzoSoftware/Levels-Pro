@@ -22,6 +22,7 @@ class ToolWindow : public CZ::MToplevel
 {
 public:
     ToolWindow(const std::string &title, int width, int height) noexcept;
+    ~ToolWindow() noexcept;
     void setWindowTitle(const std::string &title) noexcept;
 
     CZ::AKSolidColor titleBar { Theme::ControlBar, this };

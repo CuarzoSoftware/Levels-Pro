@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <ctime>
+#include <set>
 
 using namespace CZ;
 
@@ -139,6 +140,33 @@ void Session::setBouncing(bool bouncing) noexcept
     }
 }
 
+static std::set<const void*> ActiveWindows;
+
+void Session::SetWindowActive(const void *window, bool active) noexcept
+{
+    if (active)
+        ActiveWindows.insert(window);
+    else
+        ActiveWindows.erase(window);
+}
+
+void Session::updateLatency() noexcept
+{
+    static constexpr uint64_t BusyHoldMs { 3000 }, MidiHoldMs { 60000 };
+    const uint64_t now { CZTime::Ms() };
+
+    if (engine.midiKeys().any())
+        m_lastMidiMs = now;
+
+    if (!ActiveWindows.empty() || playing() || m_recording || m_live)
+        m_lastBusyMs = now;
+
+    // Asking for the small buffer is at once; letting it go waits (switching between the app's
+    // windows, stopping and playing again, a pause while playing the keyboard)
+    const bool low { (m_lastBusyMs && now - m_lastBusyMs < BusyHoldMs) || (m_lastMidiMs && now - m_lastMidiMs < MidiHoldMs) };
+    engine.setLowLatency(low);
+}
+
 void Session::publish() noexcept
 {
     // A bounce is rendering the plug-ins: the audio thread gets them back when it's done (see setBouncing())
@@ -185,6 +213,7 @@ void Session::publish() noexcept
             }
     }
 
+    m_live = snap->live;
     engine.setCapture(capture);
     engine.publish(std::move(snap));
     engine.setCycle(project.state().cycle, project.state().cycleStart, project.state().cycleEnd);
@@ -657,6 +686,8 @@ void Session::tick() noexcept
         drainMidi();
     }
 
+    updateLatency();
+
     if (const std::bitset<128> keys { engine.midiKeys() }; keys != m_midiKeys)
     {
         m_midiKeys = keys;
@@ -721,6 +752,13 @@ void Session::playNote(int key, int velocity) noexcept
 
     m_shownKeys = m_liveKeys | m_midiKeys;
     onLiveKeysChanged.notify();
+}
+
+void Session::sendMidi(uint8_t status, uint8_t data1, uint8_t data2) noexcept
+{
+    engine.sendMidi({ status, uint8_t(data1 & 0x7F), uint8_t(data2 & 0x7F) });
+    m_lastMidiMs = CZTime::Ms(); // Played: the small buffer for a while (see updateLatency())
+    engine.setLowLatency(true);
 }
 
 void Session::stopNotes() noexcept

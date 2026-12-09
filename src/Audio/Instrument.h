@@ -3,6 +3,7 @@
 
 #include <Audio/Midi.h>
 #include <Plugins/ClapHost.h>
+#include <algorithm>
 #include <atomic>
 #include <bitset>
 #include <memory>
@@ -46,6 +47,14 @@ public:
     /// Plays (velocity > 0) or stops (0) a key on the next block rendered.
     void liveNote(uint8_t key, uint8_t velocity) noexcept;
 
+    /// The pitch bend wheel, -1 (down) … 1 (up): ±2 semitones on the built-in synth (any thread).
+    void setPitchBend(float bend) noexcept { m_bend.store(std::clamp(bend, -1.f, 1.f), std::memory_order_relaxed); }
+    float pitchBend() const noexcept { return m_bend.load(std::memory_order_relaxed); }
+
+    /// The modulation wheel, 0 … 1: vibrato on the built-in synth (any thread).
+    void setModulation(float mod) noexcept { m_mod.store(std::clamp(mod, 0.f, 1.f), std::memory_order_relaxed); }
+    float modulation() const noexcept { return m_mod.load(std::memory_order_relaxed); }
+
     /// Stops every note on the next block: regions' and live ones.
     void panic() noexcept { m_panic.store(true, std::memory_order_release); }
 
@@ -82,6 +91,7 @@ private:
     Cell m_cells[QueueSize];
     std::atomic<uint32_t> m_enqueue { 0 }, m_dequeue { 0 };
     std::atomic<bool> m_panic { false };
+    std::atomic<float> m_bend { 0.f }, m_mod { 0.f };
     NoteEvent m_merged[512]; // Rendering thread: the live notes, then the block's
     bool m_releaseRegion { false };
 };

@@ -876,6 +876,43 @@ int main()
               state.tracks[0].regions[0].source->frames == 24000);
     }
 
+    /* Pitch bend: +1 raises the built-in synth's notes 2 semitones; the modulation wheel is kept */
+    {
+        const auto crossings { [](float bend) {
+            auto synth { CreateBuiltin(Instrument::Type::Synth, 48000) };
+            synth->setPitchBend(bend);
+            const NoteEvent on { 0, 57, 100 }; // A2, 110 Hz
+            std::vector<float> l(4096), r(4096);
+            int count { 0 };
+            float prev { 0.f };
+
+            for (int block = 0; block < 12; block++)
+            {
+                synth->render(block == 0 ? &on : nullptr, block == 0 ? 1 : 0, l.data(), r.data(), 4096);
+
+                // Past the attack: rising zero crossings, one per period
+                for (float x : l)
+                {
+                    if (block >= 2 && prev < 0.f && x >= 0.f)
+                        count++;
+
+                    prev = x;
+                }
+            }
+
+            return count;
+        } };
+
+        const int flat { crossings(0.f) }, up { crossings(1.f) };
+        const double ratio { double(up) / double(std::max(1, flat)) };
+        CHECK(flat > 0 && std::abs(ratio - std::pow(2.0, 2.0 / 12.0)) < 0.03);
+
+        auto synth { CreateBuiltin(Instrument::Type::Synth, 48000) };
+        synth->setModulation(2.f);
+        synth->setPitchBend(-3.f);
+        CHECK(synth->modulation() == 1.f && synth->pitchBend() == -1.f);
+    }
+
     /* MIDI recording: instrument tracks can be armed; a MIDI take becomes a region with its notes */
     {
         Project p;

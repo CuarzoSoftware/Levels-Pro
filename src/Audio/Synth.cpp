@@ -285,7 +285,9 @@ private:
         const float aAttack { 1.f / std::max(1.f, SliderSeconds(value(AAttack)) * rate) };
         const float aDecay { coeff(SliderSeconds(value(ADecay))) }, aSustain { value(ASustain) };
         const float aRelease { coeff(SliderSeconds(value(ARelease))) };
-        const float lfoStep { value(LfoRate) / rate }, vibrato { value(Vibrato) * 0.5f /* semitones */ };
+        // The modulation wheel adds vibrato (up to half a semitone more); the pitch bend wheel ±2 semitones
+        const float lfoStep { value(LfoRate) / rate }, vibrato { (value(Vibrato) + modulation()) * 0.5f /* semitones */ };
+        const double bend { std::pow(2.0, double(pitchBend()) * 2.0 / 12.0) };
         const float lfoFilter { value(LfoFilter) * 2.f }, velSens { value(VelocitySens) };
         const float gain { DbToGainLocal(value(Volume)) * 0.22f };
         const float stealStep { 1.f / (0.004f * rate) };
@@ -298,7 +300,7 @@ private:
             const float lfo { std::sin(float(2.0 * M_PI) * m_lfo) };
             m_lfo += lfoStep * float(n);
             m_lfo -= std::floor(m_lfo);
-            const double vib { std::pow(2.0, double(lfo * vibrato) / 12.0) };
+            const double vib { std::pow(2.0, double(lfo * vibrato) / 12.0) * bend };
 
             for (Voice &v : m_voices)
             {

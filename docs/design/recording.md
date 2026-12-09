@@ -37,7 +37,13 @@ Labels are right aligned with a colon, controls start at a common column, popups
   connected stays listed as *(not connected)*; PipeWire then plays through the default.
 - **I/O Buffer Size**: 32 to 1024 samples. It's the latency Levels Pro asks PipeWire for
   (`node.latency`); the graph runs at the smallest any client asks. As Logic advises: small while
-  recording, large while mixing many plug-ins.
+  recording, large while mixing many plug-ins. Since every app playing through the same device
+  gets that buffer too (and a small one can make a laptop's sound card drop out, for all of them),
+  Levels Pro asks for it only while it's being used: one of its windows active, playing,
+  recording, an input monitored, or a MIDI keyboard played in the last minute. After 3 seconds
+  without any (switching to another app), it asks for 1024 frames (PipeWire's default) or the
+  buffer size if larger, on the fly (`Engine::setLowLatency()`); coming back asks for the small
+  one again at once.
 - **Resulting Latency**: what PipeWire reports for the running streams (output, plus input when
   it's open), or an estimate (a buffer being played and one being made, each way) for settings
   not applied yet.

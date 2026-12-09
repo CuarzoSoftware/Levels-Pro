@@ -874,15 +874,33 @@ int Engine::readRecordedMidi(RecordedMidi *out, int max) noexcept
     return n;
 }
 
-void Engine::routeMidi(int64_t pos, bool record) noexcept
+void Engine::sendMidi(const MidiMessage &message) noexcept
 {
-    MidiInput *input { m_midiInput.load(std::memory_order_acquire) };
+    const uint32_t write { m_sentWrite.load(std::memory_order_relaxed) };
 
-    if (!input)
+    if (write - m_sentRead.load(std::memory_order_acquire) >= SentRingSize)
         return;
 
-    MidiMessage messages[256];
-    const int count { input->read(messages, 256) };
+    m_sent[write % SentRingSize] = message;
+    m_sentWrite.store(write + 1, std::memory_order_release);
+}
+
+void Engine::routeMidi(int64_t pos, bool record) noexcept
+{
+    // The MIDI keyboards', then what the app played
+    MidiMessage messages[384];
+    MidiInput *input { m_midiInput.load(std::memory_order_acquire) };
+    int count { input ? input->read(messages, 256) : 0 };
+
+    {
+        const uint32_t write { m_sentWrite.load(std::memory_order_acquire) };
+        uint32_t read { m_sentRead.load(std::memory_order_relaxed) };
+
+        while (read != write && count < int(std::size(messages)))
+            messages[count++] = m_sent[read++ % SentRingSize];
+
+        m_sentRead.store(read, std::memory_order_release);
+    }
 
     if (count == 0)
         return;
@@ -969,6 +987,19 @@ void Engine::routeMidi(int64_t pos, bool record) noexcept
 
                 m_midiSustained.reset();
             }
+        }
+        else if (type == 0xE0)
+        {
+            // Pitch bend: 14 bits, 8192 in the middle
+            const float bend { float((int(m.data2) << 7 | int(m.data1)) - 8192) / 8192.f };
+
+            for (int t = 0; t < targetCount; t++)
+                targets[t]->setPitchBend(bend);
+        }
+        else if (type == 0xB0 && key == 1)
+        {
+            for (int t = 0; t < targetCount; t++)
+                targets[t]->setModulation(float(m.data2) / 127.f);
         }
         else if (type == 0xB0 && (key == 120 || key == 123))
         {
@@ -1552,7 +1583,7 @@ bool Engine::start(int sampleRate, const AudioSetup &setup) noexcept
     events.version = PW_VERSION_STREAM_EVENTS;
     events.process = &Engine::OnProcess;
 
-    const std::string latency { std::to_string(m_setup.bufferSize) + "/" + std::to_string(sampleRate) };
+    const std::string latency { latencyProperty() };
     auto *props { pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Playback",
@@ -1595,6 +1626,34 @@ bool Engine::start(int sampleRate, const AudioSetup &setup) noexcept
     return ok;
 }
 
+std::string Engine::latencyProperty() const
+{
+    const int frames { m_lowLatency ? m_setup.bufferSize : std::max(m_setup.bufferSize, RelaxedBuffer) };
+    return std::to_string(frames) + "/" + std::to_string(m_rate);
+}
+
+void Engine::setLowLatency(bool low) noexcept
+{
+    if (low == m_lowLatency)
+        return;
+
+    m_lowLatency = low;
+
+    if (!m_loop)
+        return;
+
+    const std::string latency { latencyProperty() };
+    const spa_dict_item item { SPA_DICT_ITEM_INIT(PW_KEY_NODE_LATENCY, latency.c_str()) };
+    const spa_dict dict { SPA_DICT_INIT(&item, 1) };
+    pw_thread_loop_lock(m_loop);
+
+    for (pw_stream *stream : { m_stream, m_capture })
+        if (stream)
+            pw_stream_update_properties(stream, &dict);
+
+    pw_thread_loop_unlock(m_loop);
+}
+
 void Engine::setCapture(bool capture) noexcept
 {
     m_wantCapture = capture;
@@ -1616,7 +1675,7 @@ void Engine::setCapture(bool capture) noexcept
     events.version = PW_VERSION_STREAM_EVENTS;
     events.process = &Engine::OnCapture;
 
-    const std::string latency { std::to_string(m_setup.bufferSize) + "/" + std::to_string(m_rate) };
+    const std::string latency { latencyProperty() };
     auto *props { pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Capture",

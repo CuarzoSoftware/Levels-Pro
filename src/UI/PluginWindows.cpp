@@ -34,6 +34,10 @@ static std::string Lower(std::string s)
 
 ToolWindow::ToolWindow(const std::string &title, int width, int height) noexcept
 {
+    // While one of the app's windows is in use, the engine keeps its small buffer
+    onStatesChanged.subscribe(this, [this](const auto&){ Session::SetWindowActive(this, mapped() && states().has(CZWinActivated)); });
+    onMappedChanged.subscribe(this, [this]{ Session::SetWindowActive(this, mapped() && states().has(CZWinActivated)); });
+
     setColor(WindowBackground);
     layout().setFlexDirection(YGFlexDirectionColumn);
     layout().setWidth(float(width));
@@ -68,6 +72,11 @@ ToolWindow::ToolWindow(const std::string &title, int width, int height) noexcept
     body.layout().setFlex(1.f);
     body.layout().setMinHeight(0.f);
     setWindowTitle(title);
+}
+
+ToolWindow::~ToolWindow() noexcept
+{
+    Session::SetWindowActive(this, false);
 }
 
 void ToolWindow::setWindowTitle(const std::string &title) noexcept

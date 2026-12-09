@@ -1,6 +1,7 @@
 #include <Audio/Builtin.h>
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <sstream>
 
@@ -389,15 +390,37 @@ protected:
             m_held.set(events[i].key, events[i].velocity > 0);
         }
 
+        // The wheels, as MIDI, when they moved
+        uint8_t midi[2][3];
+        int midiCount { 0 };
+
+        if (const float bend { pitchBend() }; bend != m_sentBend)
+        {
+            m_sentBend = bend;
+            const int value { std::clamp(int(std::lround(8192.f + bend * 8192.f)), 0, 16383) };
+            midi[midiCount][0] = 0xE0;
+            midi[midiCount][1] = uint8_t(value & 0x7F);
+            midi[midiCount++][2] = uint8_t(value >> 7);
+        }
+
+        if (const float mod { modulation() }; mod != m_sentMod)
+        {
+            m_sentMod = mod;
+            midi[midiCount][0] = 0xB0;
+            midi[midiCount][1] = 1;
+            midi[midiCount++][2] = uint8_t(std::lround(mod * 127.f));
+        }
+
         std::memset(left, 0, sizeof(float) * size_t(frames));
         std::memset(right, 0, sizeof(float) * size_t(frames));
-        m_plugin->process(left, right, frames, m_events, n);
+        m_plugin->process(left, right, frames, m_events, n, midi, midiCount);
     }
 
     void allNotesOff() noexcept override { m_allOff = true; }
 
 private:
     std::shared_ptr<PluginInstance> m_plugin;
+    float m_sentBend { 0.f }, m_sentMod { 0.f }; // Rendering thread: what the plug-in was told
     std::bitset<128> m_held;
     bool m_allOff { false };
     NoteEvent m_events[640];

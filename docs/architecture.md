@@ -120,7 +120,12 @@ wait for the main thread. While recording it also copies them into a ring for th
 `MixTrack::midiRecord`, which the session turns into the take's notes. It remembers which
 instruments each key went to; before a new snapshot replaces the current one, keys held by an
 instrument it no longer has get their note off (the instrument is still alive then). The sustain
-pedal defers note offs. The keys held are published as a bitset that `Session::tick()` merges into
+pedal defers note offs. Musical Typing and its on screen keyboard play through the same path: `Engine::sendMidi()`
+puts their messages in a second ring (main thread → audio thread) that `routeMidi()` reads after
+the MIDI input's, so they play, sustain and record exactly like a keyboard. Pitch bend and CC 1
+set `Instrument::setPitchBend()` / `setModulation()` (atomics the instruments read while
+rendering; CLAP instruments get them as MIDI events when they change). The keys held are
+published as a bitset that `Session::tick()` merges into
 `liveKeys()`.
 
 The Piano Roll edits notes in place: it calls `pushUndo()` first and `Project::commitNotes()`

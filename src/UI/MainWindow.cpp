@@ -113,6 +113,16 @@ static std::vector<Toolbar::Item> ToolbarItems()
 MainWindow::MainWindow() noexcept :
     m_toolbar(ToolbarItems(), [this](const std::string &id){ command(id); }, this)
 {
+    // While it's in use, the engine keeps its small buffer
+    onStatesChanged.subscribe(this, [this](const auto&){
+        Session::SetWindowActive(this, mapped() && states().has(CZWinActivated));
+
+        // Keys held for Musical Typing won't be released here once another window has the keyboard
+        if (!states().has(CZWinActivated) && m_typing)
+            m_typing->releaseAll();
+    });
+    onMappedChanged.subscribe(this, [this]{ Session::SetWindowActive(this, mapped() && states().has(CZWinActivated)); });
+
     setColor(Theme::Workspace);
     layout().setFlexDirection(YGFlexDirectionColumn);
     layout().setWidth(1280.f);
@@ -281,7 +291,10 @@ MainWindow::MainWindow() noexcept :
     setKeyboardFocus(true);
 }
 
-MainWindow::~MainWindow() noexcept = default;
+MainWindow::~MainWindow() noexcept
+{
+    Session::SetWindowActive(this, false);
+}
 
 /* ------------------------------------------- Commands ------------------------------------------ */
 
@@ -481,13 +494,18 @@ void MainWindow::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
     // Releases still reach Musical Typing, so a note it was holding stops
     const bool typingText { dynamic_cast<AKCoreTextEditor*>(scene().keyboardFocus()) != nullptr };
 
-    // While Musical Typing is shown, the keys it plays are its own (as in Logic)
+    // While Musical Typing is shown, the keys it plays are its own (as in Logic): no shortcut runs
     if (m_typing && (!typingText || !e.isPressed) && m_typing->key(e.code, e.isPressed))
         return;
 
     if (typingText)
         return;
 
+    shortcut(e);
+}
+
+void MainWindow::shortcut(const CZKeyboardKeyEvent &e)
+{
     if (!e.isPressed)
         return;
 
@@ -595,13 +613,11 @@ void MainWindow::toggleMusicalTyping()
     {
         m_typing = std::make_unique<MusicalTyping>(session);
         m_typing->setParentToplevel(this);
+        m_typing->onOtherKey = [this](const CZKeyboardKeyEvent &e){ shortcut(e); };
     }
 
     if (m_typing->mapped())
-    {
-        session.stopNotes();
-        m_typing->setMapped(false);
-    }
+        m_typing->setMapped(false); // It lets go of what it plays
     else
         m_typing->setMapped(true);
 

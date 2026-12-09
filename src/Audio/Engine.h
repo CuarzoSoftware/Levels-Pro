@@ -355,6 +355,18 @@ public:
     int deviceInputs() const noexcept { return m_inputs; }
     const AudioSetup &setup() const noexcept { return m_setup; }
 
+    /**
+     * @brief Asks PipeWire for the setup's buffer size (low), or for at least RelaxedBuffer frames.
+     *
+     * PipeWire runs every app playing through a device at the smallest buffer any of them asks
+     * for: while Levels Pro asks for a small one, all of them get it (more work, and dropouts on
+     * devices that can't keep up). The session asks for it only while Levels Pro is being used.
+     * It changes on the fly, without restarting the streams.
+     */
+    void setLowLatency(bool low) noexcept;
+    bool lowLatency() const noexcept { return m_lowLatency; }
+    static constexpr int RelaxedBuffer { 1024 }; // PipeWire's default quantum
+
     /// The frames PipeWire asks for at a time (the buffer it actually got). 0 until it first asks.
     int quantum() const noexcept { return m_quantum.load(std::memory_order_relaxed); }
 
@@ -397,6 +409,13 @@ public:
      * readRecordedMidi().
      */
     void setMidiInput(MidiInput *input) noexcept { m_midiInput.store(input, std::memory_order_release); }
+
+    /**
+     * @brief A MIDI message played in the app (Musical Typing, the on screen keyboard), handled on
+     *        the next buffer as if it came from a MIDI keyboard: it plays, and is recorded, the same
+     *        way (main thread).
+     */
+    void sendMidi(const MidiMessage &message) noexcept;
 
     /// The track MIDI keyboards play (its id: 0, or not an instrument track, none).
     void setMidiTrack(uint64_t trackId) noexcept { m_midiTrack.store(trackId, std::memory_order_relaxed); }
@@ -464,6 +483,8 @@ private:
     int m_channels { 2 }, m_inputs { 2 };
     AudioSetup m_setup;
     bool m_wantCapture { false };         // Kept across restarts
+    bool m_lowLatency { true };
+    std::string latencyProperty() const;  // node.latency for the streams
     std::string m_source;                 // The input device's node name
     std::vector<uint32_t> m_sourcePositions;
     std::atomic<int> m_quantum { 0 };
@@ -493,6 +514,9 @@ private:
 
     // MIDI keyboards
     std::atomic<MidiInput*> m_midiInput { nullptr };
+    static constexpr uint32_t SentRingSize { 1024 };
+    MidiMessage m_sent[SentRingSize];          // sendMidi(): main thread → audio thread
+    std::atomic<uint32_t> m_sentWrite { 0 }, m_sentRead { 0 };
     std::atomic<uint64_t> m_midiTrack { 0 };
     std::atomic<uint64_t> m_midiDown[2] {}; // Keys held, for midiKeys()
     static constexpr int MaxMidiTargets { 16 };

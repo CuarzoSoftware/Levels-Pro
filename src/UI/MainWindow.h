@@ -135,6 +135,9 @@ private:
     void record();
     void openSettings(SettingsView::Pane pane);
 
+    /// The command a key press is the shortcut of, if any, run.
+    void shortcut(const CZ::CZKeyboardKeyEvent &e);
+
     /// The menu of session.instrumentTarget's instrument slot: its window, the patches, the CLAP instruments.
     void showInstrumentMenu(const CZ::CZInputEvent *event);
     void openInstrumentWindow(uint64_t trackId);

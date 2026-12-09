@@ -57,6 +57,10 @@ public:
     Settings settings; ///< Read at startup
     MidiInput midi;    ///< MIDI keyboards: they play the selected track's instrument
 
+    /// A window of the app became active (focused) or stopped being. While one is, the engine
+    /// keeps the buffer size of the settings (see Engine::setLowLatency()).
+    static void SetWindowActive(const void *window, bool active) noexcept;
+
     /// Starts (or restarts) the engine at the project's rate with the devices of the settings.
     bool startEngine() noexcept;
 
@@ -217,6 +221,13 @@ public:
     /// Roll's keyboard, Musical Typing. A note off goes to the instrument its note on went to.
     void playNote(int key, int velocity) noexcept;
 
+    /**
+     * @brief A MIDI message played in the app (Musical Typing, its on screen keyboard): it goes
+     *        through the engine as if a MIDI keyboard sent it, so it plays the same tracks (the
+     *        selected one, those with I on) and is recorded on the armed ones while recording.
+     */
+    void sendMidi(uint8_t status, uint8_t data1, uint8_t data2) noexcept;
+
     /// Stops every key played live.
     void stopNotes() noexcept;
 
@@ -233,6 +244,13 @@ public:
 
 private:
     void tick() noexcept;
+
+    /// The small buffer only while Levels Pro is being used: a window of it active, playing,
+    /// recording, an input monitored, or a MIDI keyboard played lately. Relaxed after a while
+    /// without any, so other apps on the device aren't held to it.
+    void updateLatency() noexcept;
+    uint64_t m_lastBusyMs { 0 }, m_lastMidiMs { 0 };
+    bool m_live { false }; // The last snapshot monitors an input
     void publish() noexcept;
     static void Drain(std::vector<Take> &takes) noexcept;
     void drainMidi() noexcept;

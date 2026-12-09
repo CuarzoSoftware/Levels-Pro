@@ -131,7 +131,9 @@ public:
 
     /// Processes @p frames (at most MaxBlock) in place. Does nothing if it's bypassed or failed.
     /// An instrument gets @p notes (sorted by offset) and replaces what's there with what it plays.
-    void process(float *left, float *right, int frames, const NoteEvent *notes = nullptr, int noteCount = 0) noexcept;
+    /// @p midi: MIDI 1.0 messages for it at the start of the block (pitch bend, controllers).
+    void process(float *left, float *right, int frames, const NoteEvent *notes = nullptr, int noteCount = 0,
+                 const uint8_t (*midi)[3] = nullptr, int midiCount = 0) noexcept;
 
     /* Used by the host callbacks */
     std::atomic<bool> callbackRequested { false }, rescanRequested { false };
