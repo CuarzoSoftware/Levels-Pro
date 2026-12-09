@@ -2,6 +2,7 @@
 #include <Plugins/ClapHost.h>
 #include <Core/Json.h>
 #include <clap/clap.h>
+#include <audiobox/kay-ui.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -126,6 +127,14 @@ const clap_host_audio_ports_t AudioPorts {
     .rescan = [](const clap_host_t *, uint32_t) {}
 };
 
+// The plug-in windows show it (see PluginWindow)
+const clap_host_kay_ui_t KayUi {
+    .request_resize = [](const clap_host_t *host, uint32_t width, uint32_t height) {
+        PluginInstance *self { Self(host) };
+        return self->onResizeRequest && self->onResizeRequest(width, height);
+    }
+};
+
 const void *GetExtension(const clap_host_t *, const char *id)
 {
     if (!strcmp(id, CLAP_EXT_THREAD_CHECK)) return &ThreadCheck;
@@ -134,7 +143,8 @@ const void *GetExtension(const clap_host_t *, const char *id)
     if (!strcmp(id, CLAP_EXT_STATE)) return &State;
     if (!strcmp(id, CLAP_EXT_LATENCY)) return &Latency;
     if (!strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &AudioPorts;
-    return nullptr; // No GUI: the host draws the parameters itself
+    if (!strcmp(id, CLAP_EXT_KAY_UI)) return &KayUi;
+    return nullptr; // No gui extension (X11 windows): a Kay user interface, or the host draws the parameters itself
 }
 
 }
@@ -670,6 +680,11 @@ bool PluginInstance::loadState(const std::vector<uint8_t> &state)
     };
 
     return m_stateExt->load(m_plugin, &stream);
+}
+
+const void *PluginInstance::extension(const char *id) const noexcept
+{
+    return m_plugin && m_plugin->get_extension ? m_plugin->get_extension(m_plugin, id) : nullptr;
 }
 
 void PluginInstance::idle()

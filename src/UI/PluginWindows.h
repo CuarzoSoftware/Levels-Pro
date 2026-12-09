@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+struct clap_plugin_kay_ui;
+
 namespace LV
 {
 
@@ -141,11 +143,14 @@ private:
 };
 
 /**
- * @brief A plug-in's window, or a software instrument's (slotId 0): its parameters, drawn by Levels
- *        Pro (plug-in interfaces of their own need X11, which Cuarzo doesn't have).
+ * @brief A plug-in's window, or a software instrument's (slotId 0).
+ *
+ * Plug-ins with AudioBox's kay-ui CLAP extension show their own user interface, made with Kay, under
+ * Levels Pro's bar; [Controls] switches to their parameters, drawn by Levels Pro like those of every
+ * other plug-in (interfaces of their own through CLAP's gui extension need X11, which Cuarzo doesn't have).
  *
  * [ (o)(o)(o)        Dragonfly Room Reverb - Audio 1         ]
- * [ [Bypass]                                    48 parameters ]
+ * [ [Bypass]                          48 parameters [Controls] ]
  * [ Dry Level     (=====o-----------)               80.0 %   ]
  * [ …                                                        ]
  */
@@ -157,21 +162,33 @@ public:
     uint64_t trackId() const noexcept { return m_trackId; }
     uint64_t slotId() const noexcept { return m_slotId; }
 
+    ~PluginWindow() noexcept;
+
     /// The title and the bypass button as the project has them now.
     void sync() noexcept;
 
 private:
+    // The plug-in's own user interface (kay-ui), in m_editor
+    bool createEditor() noexcept;
+    void destroyEditor() noexcept;
+    void showEditor(bool show) noexcept;
+    void fitEditor(uint32_t width, uint32_t height, bool resizable) noexcept;
+
     Session &m_session;
     uint64_t m_trackId, m_slotId;
     std::shared_ptr<ParamSource> m_plugin;
+    std::shared_ptr<PluginInstance> m_editorPlugin; // The plug-in whose interface is in m_editor
+    const clap_plugin_kay_ui *m_kayUi { nullptr };
     uint32_t m_generation { 0 };
     int m_ticks { 0 };
     CZ::AKSolidColor m_bar { Theme::PaneBar, &body };
     Button m_bypass { "Bypass", &m_bar };
     CZ::AKContainer m_barSpacer { YGFlexDirectionRow, false, &m_bar };
     CZ::AKText m_count { "", &m_bar };
+    Button m_controls { "Controls", &m_bar };
     CZ::AKSolidColor m_barLine { Theme::Divider, &body };
     ParamList m_list;
+    CZ::AKContainer m_editor { YGFlexDirectionColumn, true, &body };
 };
 
 }

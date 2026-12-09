@@ -40,6 +40,7 @@ foreign_c = custom_target('xdg-foreign-c', input : foreign_xml,
 
 inc = include_directories('src')
 clap_inc = include_directories('third_party/clap/include', is_system : true) # CLAP's headers (MIT)
+audiobox_inc = include_directories('third_party/audiobox/include') # AudioBox's kay-ui CLAP extension (LGPL 2.1, a header)
 dl_dep = meson.get_compiler('cpp').find_library('dl', required : false)
 
 # Cursors drawn by the app (the Loop pointer): needs a Marco with MApp::setCursorImage(). The
@@ -76,12 +77,12 @@ core_sources = files(
 core_lib = static_library(
     'levels-core',
     core_sources,
-    include_directories : [inc, clap_inc],
+    include_directories : [inc, clap_inc, audiobox_inc],
     dependencies : [cz_core_dep, cz_skia_dep, pipewire_dep, threads_dep, dl_dep])
 
 core_dep = declare_dependency(
     link_with : core_lib,
-    include_directories : inc,
+    include_directories : [inc, clap_inc, audiobox_inc],
     dependencies : [cz_core_dep, cz_skia_dep, pipewire_dep, threads_dep])
 
 executable(

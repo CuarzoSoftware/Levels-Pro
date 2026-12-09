@@ -10,12 +10,20 @@ Out), and CLAP **instruments** on software instrument tracks (their Input slot, 
 [midi.md](midi.md)), with the same parameter window. Note effects aren't listed yet. LV2 and VST3
 are for later.
 
-## Why the plug-ins' own interfaces aren't shown
+## The plug-ins' own interfaces
 
-On Linux a plug-in draws its interface in an X11 window the host gives it. Marco is a Wayland
-toolkit and Cuarzo's compositor has no XWayland, so there's no such window to give. Instead Levels
-Pro draws every plug-in's parameters itself, which works for all of them, like Logic's *Controls*
-view. What's lost is what only a custom interface has: curves, spectrums, presets browsers.
+On Linux a CLAP plug-in draws its interface (CLAP's `gui` extension) in an X11 window the host
+gives it. Marco is a Wayland toolkit and Cuarzo's compositor has no XWayland, so there's no such
+window to give: those interfaces aren't shown. Levels Pro draws their parameters itself instead,
+which works for every plug-in, like Logic's *Controls* view.
+
+Plug-ins made for Cuarzo can have an interface of their own anyway, made with Kay, through
+[AudioBox](https://github.com/CuarzoSoftware/AudioBox)'s `kay-ui` CLAP extension
+(`org.cuarzo.audiobox.kay-ui/1`, `third_party/audiobox/include/audiobox/kay-ui.h`): Levels Pro
+gives the plug-in a node of the plug-in window and the plug-in fills it with its own nodes. They
+run in Levels Pro's process, with its Kay and its event loop. The plug-in says which Kay it was
+built with; one built with an incompatible Kay (another minor version while Kay is 0.x) gets the
+parameters view instead.
 
 ## Audio FX slots
 
@@ -50,8 +58,10 @@ Plug-ins are looked for when the app starts, in `$CLAP_PATH`, `~/.clap`, `/usr/l
 
 ## The plug-in window
 
-Titled `<plug-in> - <track>`. A bar with **Bypass** (yellow while bypassed) and the number of
-parameters, then one row per parameter:
+Titled `<plug-in> - <track>`. A bar with **Bypass** (yellow while bypassed), the number of
+parameters and, for a plug-in with a Kay interface, **Controls** (Logic's View menu, shortened).
+Under it the plug-in's interface, at the size it asks for (fixed unless it says it can be
+resized), or, with Controls on or for every other plug-in, one row per parameter:
 
 ```
  Dry Level        ━━━━━━━━━━●────────────           80.0 %

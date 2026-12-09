@@ -1,5 +1,7 @@
 #include <UI/PluginWindows.h>
 #include <CZ/AK/AKTheme.h>
+#include <CZ/AK/CZKayVersion.h>
+#include <audiobox/kay-ui.h>
 #include <CZ/Core/CZTime.h>
 #include <CZ/Core/Events/CZPointerButtonEvent.h>
 #include <CZ/Core/Events/CZPointerMoveEvent.h>
@@ -527,9 +529,110 @@ PluginWindow::PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) 
     if (m_plugin)
         m_generation = m_plugin->paramsGeneration();
 
+    // Like Logic's View menu: the plug-in's own interface, or its parameters drawn by Levels Pro
+    m_controls.layout().setWidth(72.f);
+    m_controls.layout().setHeight(20.f);
+    m_controls.layout().setMargin(YGEdgeLeft, 10.f);
+    m_controls.setFont(11.5f, Weight::Regular);
+    m_controls.setColors(PaneBarButton, Accent);
+    m_controls.onClick.subscribe(this, [this]{ showEditor(!m_editor.visible()); });
+    m_editor.layout().setFlex(1.f);
+    m_editor.layout().setMinHeight(0.f);
+
     // As tall as its parameters, up to a point: past it they scroll
     layout().setHeight(std::clamp(TitleBarHeight + 36.f + m_list.contentHeight(), 220.f, 660.f));
+    showEditor(createEditor());
     sync();
+}
+
+PluginWindow::~PluginWindow() noexcept
+{
+    destroyEditor();
+}
+
+bool PluginWindow::createEditor() noexcept
+{
+    auto plugin { std::dynamic_pointer_cast<PluginInstance>(m_plugin) };
+    m_controls.setVisible(false);
+
+    if (!plugin)
+        return false;
+
+    const auto *ui { static_cast<const clap_plugin_kay_ui_t*>(plugin->extension(CLAP_EXT_KAY_UI)) };
+
+    // Built with another Kay, its nodes wouldn't be ours: its parameters are shown instead
+    if (!ui || !ui->create || !ui->destroy || !clap_kay_ui_compatible(CZ_KAY_VERSION, ui->kay_version))
+        return false;
+
+    plugin->onResizeRequest = [this](uint32_t width, uint32_t height) {
+        if (!m_kayUi || !m_editor.visible())
+            return false;
+
+        fitEditor(width, height, m_kayUi->can_resize && m_kayUi->can_resize(m_editorPlugin->clap()));
+        return true;
+    };
+
+    m_editorPlugin = plugin;
+    m_kayUi = ui;
+
+    if (!ui->create(plugin->clap(), &m_editor))
+    {
+        plugin->onResizeRequest = nullptr;
+        m_editorPlugin.reset();
+        m_kayUi = nullptr;
+        return false;
+    }
+
+    m_controls.setVisible(true);
+    return true;
+}
+
+void PluginWindow::destroyEditor() noexcept
+{
+    if (!m_editorPlugin)
+        return;
+
+    m_kayUi->destroy(m_editorPlugin->clap());
+    m_editorPlugin->onResizeRequest = nullptr;
+    m_editorPlugin.reset();
+    m_kayUi = nullptr;
+    m_controls.setVisible(false);
+}
+
+void PluginWindow::showEditor(bool show) noexcept
+{
+    show = show && m_kayUi;
+    m_editor.setVisible(show);
+    m_list.setVisible(!show);
+    m_controls.setOn(!show);
+
+    if (!show)
+    {
+        // The parameters' own size, any size
+        setMinSize(SkISize::Make(320, 160));
+        setMaxSize(SkISize::Make(0, 0));
+        layout().setWidth(500.f);
+        layout().setHeight(std::clamp(TitleBarHeight + 36.f + m_list.contentHeight(), 220.f, 660.f));
+        return;
+    }
+
+    uint32_t width { 400 }, height { 300 };
+
+    if (m_kayUi->get_size)
+        m_kayUi->get_size(m_editorPlugin->clap(), &width, &height);
+
+    fitEditor(width, height, m_kayUi->can_resize && m_kayUi->can_resize(m_editorPlugin->clap()));
+}
+
+void PluginWindow::fitEditor(uint32_t width, uint32_t height, bool resizable) noexcept
+{
+    // The plug-in's area, with the title bar and Levels Pro's bar (and their lines) above it
+    const int w { std::max(int(std::min(width, 4096u)), 320) };
+    const int h { int(std::min(height, 4096u)) + int(TitleBarHeight) + 36 };
+    layout().setWidth(float(w));
+    layout().setHeight(float(h));
+    setMinSize(resizable ? SkISize::Make(320, 160) : SkISize::Make(w, h));
+    setMaxSize(resizable ? SkISize::Make(0, 0) : SkISize::Make(w, h));
 }
 
 void PluginWindow::sync() noexcept
@@ -544,9 +647,12 @@ void PluginWindow::sync() noexcept
 
         if (auto now { InstanceOf(m_session, m_trackId, 0) }; now != m_plugin)
         {
+            const bool controlsChosen { m_kayUi && !m_editor.visible() }; // [Controls] was on: it stays
+            destroyEditor();
             m_plugin = now;
             m_generation = m_plugin ? m_plugin->paramsGeneration() : 0;
             m_list.setSource(m_plugin);
+            showEditor(createEditor() && !controlsChosen);
         }
 
         const InstrumentSlot &slot { track->instrument };

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -123,6 +124,15 @@ public:
 
     /// What the plug-in asked to be done on the main thread. Call it often (a timer).
     void idle();
+
+    /// The plug-in itself, for the extensions Levels Pro uses elsewhere (AudioBox's kay-ui, in the plug-in windows).
+    const clap_plugin *clap() const noexcept { return m_plugin; }
+
+    /// One of the plug-in's extensions (a CLAP extension id), null if it doesn't have it.
+    const void *extension(const char *id) const noexcept;
+
+    /// The plug-in's Kay user interface (AudioBox's kay-ui) wants another size: true if it'll get it.
+    std::function<bool(uint32_t width, uint32_t height)> onResizeRequest;
 
     /// Skips process(): the audio passes through.
     std::atomic<bool> bypass { false };
