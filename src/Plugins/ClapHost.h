@@ -122,8 +122,13 @@ public:
     std::vector<uint8_t> saveState() const;
     bool loadState(const std::vector<uint8_t> &state);
 
-    /// What the plug-in asked to be done on the main thread. Call it often (a timer).
-    void idle();
+    /// What the plug-in asked to be done on the main thread (a callback, a restart). Call it often
+    /// (a timer). True if its latency changed: the mix must be compensated again.
+    bool idle();
+
+    /// Frames its output comes late (CLAP's latency extension). Bypassed, the audio is delayed as
+    /// much, so the compensation holds.
+    uint32_t latency() const noexcept { return m_latency.load(std::memory_order_relaxed); }
 
     /// The plug-in itself, for the extensions Levels Pro uses elsewhere (AudioBox's kay-ui, in the plug-in windows).
     const clap_plugin *clap() const noexcept { return m_plugin; }
@@ -146,11 +151,21 @@ public:
                  const uint8_t (*midi)[3] = nullptr, int midiCount = 0) noexcept;
 
     /* Used by the host callbacks */
-    std::atomic<bool> callbackRequested { false }, rescanRequested { false };
+    std::atomic<bool> callbackRequested { false }, rescanRequested { false }, restartRequested { false }, latencyChanged { false };
 
 private:
     PluginInstance() = default;
     void readParams();
+
+    /// Reads its latency and sizes the bypass delay for it (main thread, nothing rendering it).
+    void readLatency();
+
+    /// Deactivates and activates it again (it asked to: its latency changed, say). The rendering
+    /// thread lets it be meanwhile: the audio passes through.
+    void restart();
+
+    /// Bypassed: @p left and @p right delayed by its latency (rendering thread).
+    void delay(float *left, float *right, int frames, bool output) noexcept;
 
     struct Port
     {
@@ -172,6 +187,16 @@ private:
     bool m_active { false };
     bool m_noteInput { false };
     bool m_processing { false }, m_failed { false }; // Rendering thread
+    int m_sampleRate { 48000 };
+    std::atomic<uint32_t> m_latency { 0 };
+
+    // The main thread takes it over (restart()): it sets m_owned, then waits until m_busy (set by
+    // process() while it runs) is clear. process() doesn't touch it while m_owned is set
+    std::atomic<bool> m_owned { false }, m_busy { false };
+
+    // Its input, as long as its latency (rendering thread; sized by the main thread while it owns it)
+    std::vector<float> m_ring[2];
+    size_t m_ringWrite { 0 };
 
     // Parameter changes on their way to process(): written by the main thread, read by the rendering one
     static constexpr uint32_t QueueSize { 512 };

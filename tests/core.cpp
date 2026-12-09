@@ -494,6 +494,134 @@ int main()
     }
 
 
+    /* Plug-in delay compensation, with a plug-in that has latency (AudioBox EQ in Linear Phase) */
+    {
+        PluginInfo eq;
+        std::string error;
+
+        for (const auto &f : FindClapFiles())
+            if (f.filename() == "audiobox-eq.clap")
+                for (const auto &p : ScanClapFile(f, error))
+                    eq = p;
+
+        if (eq.id.empty())
+            printf("AudioBox EQ isn't installed: delay compensation checks skipped\n");
+        else
+        {
+            printf("Delay compensation checks with %s (%s)\n", eq.name.c_str(), eq.path.c_str());
+
+            // Its processing mode changed: it asks for a restart, its latency follows
+            const auto linear = [](PluginInstance &plugin) {
+                for (size_t i = 0; i < plugin.params().size(); i++)
+                    if (plugin.params()[i].name == "Processing Mode")
+                        plugin.setParam(i, 2.0);
+
+                std::vector<float> l(256), r(256);
+
+                for (int i = 0; i < 50 && plugin.latency() == 0; i++)
+                {
+                    plugin.process(l.data(), r.data(), 256);
+                    plugin.idle();
+                }
+
+                return plugin.latency();
+            };
+
+            // An impulse at 10000
+            std::vector<float> click(48000, 0.f);
+            click[10000] = 0.5f;
+            auto src { Source::FromSamples({ click }, 48000, "click") };
+
+            const auto bounce = [&](Project &p, std::vector<float> &out) {
+                auto snap { p.makeSnapshot() };
+                DetachParams(*snap);
+                CHECK(Bounce(*snap, 0, 24000, dir / "pdc.wav", WavFormat::Float32, error));
+                AudioData back;
+                CHECK(ReadAudioFile(dir / "pdc.wav", back, error) && back.frames() == 24000);
+                out = back.channels.empty() ? std::vector<float>() : back.channels[0];
+                return snap->latency;
+            };
+
+            const auto peakAt = [](const std::vector<float> &v) {
+                size_t best { 0 };
+
+                for (size_t i = 0; i < v.size(); i++)
+                    if (std::abs(v[i]) > std::abs(v[best]))
+                        best = i;
+
+                return best;
+            };
+
+            // Two tracks playing the same: one through the EQ. They still add up at the same frame
+            Project p;
+            const uint64_t a { p.addTrack().id }, b { p.addTrack().id };
+            p.addRegion(a, src, 0);
+            p.addRegion(b, src, 0);
+            const uint64_t slot { p.addPlugin(a, eq, error) };
+            CHECK(slot != 0);
+            auto plugin { p.plugin(a, slot)->instance };
+            const uint32_t latency { plugin ? linear(*plugin) : 0 };
+            CHECK(latency > 1000);
+
+            std::vector<float> both, alone;
+            CHECK(bounce(p, both) >= int64_t(latency));
+            p.setTrackMute(a, true);
+            bounce(p, alone);
+            CHECK(peakAt(alone) == 10000 && peakAt(both) == 10000);
+            CHECK(!both.empty() && !alone.empty() && std::abs(both[10000] - 2.f * alone[10000]) < 0.01f);
+
+            // Bypassed: just as late, nothing moves
+            p.setTrackMute(a, false);
+            p.setPluginBypass(a, slot, true);
+            bounce(p, both);
+            CHECK(peakAt(both) == 10000 && std::abs(both[10000] - 2.f * alone[10000]) < 0.01f);
+            p.setPluginBypass(a, slot, false);
+
+            // A send to an aux with the EQ, and straight to Stereo Out: both paths at once
+            Project q;
+            const uint64_t t { q.addTrack().id };
+            q.addRegion(t, src, 0);
+            q.addSend(t, 2);
+            CHECK(q.auxes().size() == 1);
+            const uint64_t auxSlot { q.addPlugin(q.auxes()[0].id, eq, error) };
+            CHECK(auxSlot != 0 && linear(*q.plugin(q.auxes()[0].id, auxSlot)->instance) == latency);
+            auto snap { q.makeSnapshot() };
+            CHECK(snap->tracks[0].lead == int64_t(latency) && snap->tracks[0].outputDelay == int(latency) && snap->tracks[0].sends[0].delay == 0);
+            std::vector<float> sent;
+            bounce(q, sent);
+            CHECK(peakAt(sent) == 10000 && std::abs(sent[10000] - 2.f * alone[10000]) < 0.01f);
+
+            // In a cycle (0 to 24000) the track playing early goes round it ahead of the transport:
+            // the second time round its click is where it should
+            {
+                auto cyc { p.makeSnapshot() };
+                DetachParams(*cyc);
+                Mixer mixer;
+                std::vector<float> l(512), r(512);
+                int64_t pos { 0 }, heard { -1 };
+
+                for (int64_t played = 0; played < 48000; )
+                {
+                    if (pos >= 24000)
+                        pos = 0;
+
+                    const int n { int(std::min<int64_t>(512, 24000 - pos)) };
+                    mixer.setCycle(true, 0, 24000);
+                    mixer.process(*cyc, pos, n, l.data(), r.data());
+
+                    for (int i = 0; i < n; i++)
+                        if (played + i >= 24000 && std::abs(l[size_t(i)]) > std::abs(alone[10000]) * 1.5f && heard < 0)
+                            heard = played + i;
+
+                    pos += n;
+                    played += n;
+                }
+
+                CHECK(heard == 24000 + 10000);
+            }
+        }
+    }
+
     /* MIDI: a software instrument track plays the notes of its regions */
     {
         Project p;

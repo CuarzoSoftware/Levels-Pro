@@ -120,7 +120,8 @@ const clap_host_params_t Params {
 };
 
 const clap_host_state_t State { .mark_dirty = [](const clap_host_t *) {} };
-const clap_host_latency_t Latency { .changed = [](const clap_host_t *) {} };
+// Called while it's being activated (the only time CLAP lets it change): read again right after
+const clap_host_latency_t Latency { .changed = [](const clap_host_t *host) { Self(host)->latencyChanged.store(true); } };
 
 const clap_host_audio_ports_t AudioPorts {
     .is_rescan_flag_supported = [](const clap_host_t *, uint32_t) { return false; },
@@ -479,7 +480,7 @@ std::shared_ptr<PluginInstance> PluginInstance::Create(const std::string &path, 
     host.url = "https://github.com/CuarzoSoftware/Levels-Pro";
     host.version = "0.1.0";
     host.get_extension = &GetExtension;
-    host.request_restart = [](const clap_host_t *) {};
+    host.request_restart = [](const clap_host_t *h) { Self(h)->restartRequested.store(true); };
     host.request_process = [](const clap_host_t *) {};
     host.request_callback = [](const clap_host_t *h) { Self(h)->callbackRequested.store(true); };
 
@@ -548,7 +549,9 @@ std::shared_ptr<PluginInstance> PluginInstance::Create(const std::string &path, 
     }
 
     self->m_active = true;
+    self->m_sampleRate = sampleRate;
     self->readParams();
+    self->readLatency();
     return self;
 }
 
@@ -687,7 +690,7 @@ const void *PluginInstance::extension(const char *id) const noexcept
     return m_plugin && m_plugin->get_extension ? m_plugin->get_extension(m_plugin, id) : nullptr;
 }
 
-void PluginInstance::idle()
+bool PluginInstance::idle()
 {
     if (callbackRequested.exchange(false) && m_plugin->on_main_thread)
         m_plugin->on_main_thread(m_plugin);
@@ -697,12 +700,110 @@ void PluginInstance::idle()
         readParams();
         m_paramsGeneration++;
     }
+
+    const uint32_t before { latency() };
+
+    if (restartRequested.exchange(false))
+        restart();
+
+    return latency() != before;
+}
+
+void PluginInstance::readLatency()
+{
+    latencyChanged.store(false);
+    const auto *ext { static_cast<const clap_plugin_latency_t*>(extension(CLAP_EXT_LATENCY)) };
+    // A second at most: anything past that is a plug-in confused
+    const uint32_t frames { m_active && ext && ext->get ? std::min<uint32_t>(ext->get(m_plugin), uint32_t(m_sampleRate)) : 0 };
+    m_latency.store(frames);
+
+    // The bypass delay: a power of two holding the latency and a block
+    size_t size { 0 };
+
+    if (frames > 0)
+        for (size = 1; size < size_t(frames) + MaxBlock; size <<= 1) {}
+
+    for (auto &ring : m_ring)
+        if (ring.size() != size)
+            ring.assign(size, 0.f);
+
+    m_ringWrite = 0;
+}
+
+void PluginInstance::restart()
+{
+    if (!m_plugin)
+        return;
+
+    // Whatever is rendering it lets it be (one process() may still be running: it's short)
+    m_owned.store(true);
+
+    while (m_busy.load())
+        std::this_thread::yield();
+
+    if (m_processing)
+    {
+        ActingAsAudioThread = true;
+        m_plugin->stop_processing(m_plugin);
+        ActingAsAudioThread = false;
+        m_processing = false;
+    }
+
+    if (m_active)
+    {
+        m_plugin->deactivate(m_plugin);
+        m_active = false;
+    }
+
+    m_active = m_plugin->activate(m_plugin, double(m_sampleRate), 1, MaxBlock);
+    m_failed = !m_active;
+    readLatency();
+    m_owned.store(false);
+}
+
+void PluginInstance::delay(float *left, float *right, int frames, bool output) noexcept
+{
+    const size_t size { m_ring[0].size() };
+
+    if (size == 0)
+        return;
+
+    const size_t mask { size - 1 }, lat { latency() };
+    float *io[2] { left, right };
+
+    for (int c = 0; c < 2; c++)
+    {
+        float *ring { m_ring[c].data() };
+
+        for (int i = 0; i < frames; i++)
+        {
+            const size_t w { (m_ringWrite + size_t(i)) & mask };
+            ring[w] = io[c][i];
+
+            if (output)
+                io[c][i] = ring[(w + size - lat) & mask];
+        }
+    }
+
+    m_ringWrite = (m_ringWrite + size_t(frames)) & mask;
 }
 
 void PluginInstance::process(float *left, float *right, int frames, const NoteEvent *notes, int noteCount,
                              const uint8_t (*midi)[3], int midiCount) noexcept
 {
-    if (!m_active || m_failed || frames <= 0 || frames > MaxBlock || bypass.load(std::memory_order_relaxed))
+    // Not while the main thread has it (restart()): the audio passes through
+    m_busy.store(true);
+    struct Done { std::atomic<bool> &busy; ~Done() { busy.store(false, std::memory_order_release); } } done { m_busy };
+
+    if (m_owned.load() || !m_active || m_failed || frames <= 0 || frames > MaxBlock)
+        return;
+
+    // Bypassed: delayed as much as it delays, so nothing moves in time. Its input is always kept,
+    // so bypassing doesn't play what came before
+    const bool bypassed { bypass.load(std::memory_order_relaxed) };
+    delay(left, right, frames, bypassed);
+
+    if (bypassed)
         return;
 
     if (!m_processing)

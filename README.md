@@ -15,7 +15,10 @@ For now it does the basics:
 - Regions: import (WAVE and AIFF natively, anything else through ffmpeg), move, trim, split, copy,
   repeat, with snapping to the grid and undo.
 - A Tracks area and a Mixer, with sends and auxes.
-- CLAP audio effects as inserts on tracks and on the output, with their parameters drawn by the app.
+- CLAP audio effects as inserts on tracks, auxes and the output, with their parameters drawn by the
+  app (or their own interface, with AudioBox's kay-ui), and plug-in delay compensation: plug-ins
+  with latency (linear phase EQs, lookahead limiters) stay in time with everything else, through
+  sends and auxes too, while playing and in bounces.
 - Software instrument tracks played by built-in sounds (a synth and a drum kit, with a Library of
   patches) or CLAP instruments; MIDI regions edited in a Piano Roll; Musical Typing; MIDI keyboards
   (every MIDI input, with the sustain pedal; Settings › MIDI); Standard MIDI File import.

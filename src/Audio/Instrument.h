@@ -39,8 +39,11 @@ public:
     virtual std::vector<uint8_t> saveState() const = 0;
     virtual bool loadState(const std::vector<uint8_t> &state) = 0;
 
-    /// What a CLAP instrument asked to be done on the main thread.
-    virtual void idle() {}
+    /// What a CLAP instrument asked to be done on the main thread. True if its latency changed.
+    virtual bool idle() { return false; }
+
+    /// Frames its sound comes late (a CLAP instrument's latency).
+    virtual uint32_t latency() const noexcept { return 0; }
 
     /* ---------------------------------- Live notes (any thread) -------------------------------- */
 

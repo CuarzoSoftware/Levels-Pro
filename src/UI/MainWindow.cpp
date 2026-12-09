@@ -198,7 +198,7 @@ MainWindow::MainWindow() noexcept :
         else if (what == "instrument-open")
             openInstrumentWindow(session.instrumentTarget.trackId);
         else if (what == "plugin-menu")
-            showMenu({ "plugin-open", "plugin-bypass", "-", "plugin-remove" }, event);
+            showMenu({ "plugin-open", "plugin-bypass", "plugin-replace", "-", "plugin-remove" }, event);
         else if (what == "io-menu")
             showIOMenu(event);
         else if (what == "send-menu")
@@ -451,6 +451,7 @@ void MainWindow::addCommands()
         if (const PluginSlot *slot { session.project.plugin(session.pluginTarget.trackId, session.pluginTarget.slotId) })
             session.project.setPluginBypass(session.pluginTarget.trackId, session.pluginTarget.slotId, !slot->bypass);
     }, hasPlugin);
+    add("plugin-replace", "Replace…", "", 0, None, [this]{ pickPlugin(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
     add("plugin-remove", "Remove Plug-in", "", 0, None, [this]{ session.project.removePlugin(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
     add("track-plugin", "Add Audio FX to Track…", "", 0, None, [this]{
         setMixerShown(true);
@@ -490,15 +491,25 @@ void MainWindow::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
 {
     MToplevel::keyboardKeyEvent(e);
 
-    // Typing in a text field (a track's name, a search): the keys are its own, no command runs.
-    // Releases still reach Musical Typing, so a note it was holding stops
+    // Typing in a text field (a track's name, a search): the keys are its own, no command runs
     const bool typingText { dynamic_cast<AKCoreTextEditor*>(scene().keyboardFocus()) != nullptr };
 
-    // While Musical Typing is shown, the keys it plays are its own (as in Logic): no shortcut runs
-    if (m_typing && (!typingText || !e.isPressed) && m_typing->key(e.code, e.isPressed))
-        return;
-
     if (typingText)
+    {
+        // Releases still reach Musical Typing, so a note it was holding stops
+        if (m_typing && !e.isPressed)
+            m_typing->key(e.code, false);
+
+        return;
+    }
+
+    appKey(e);
+}
+
+void MainWindow::appKey(const CZKeyboardKeyEvent &e)
+{
+    // While Musical Typing is shown, the keys it plays are its own (as in Logic): no shortcut runs
+    if (m_typing && m_typing->key(e.code, e.isPressed))
         return;
 
     shortcut(e);
@@ -702,6 +713,7 @@ void MainWindow::openInstrumentWindow(uint64_t trackId)
     if (!window)
     {
         window = std::make_unique<PluginWindow>(session, trackId, 0);
+        window->onOtherKey = [this](const CZKeyboardKeyEvent &e){ appKey(e); };
         window->setParentToplevel(this);
     }
 
@@ -1596,21 +1608,23 @@ void MainWindow::scanPlugins()
     });
 }
 
-void MainWindow::pickPlugin(uint64_t trackId)
+void MainWindow::pickPlugin(uint64_t trackId, uint64_t replaceSlot)
 {
     if (!session.project.plugins(trackId))
         return;
 
     if (!m_picker)
         m_picker = std::make_unique<PluginPicker>();
-        m_picker->setParentToplevel(this);
+
+    m_picker->setParentToplevel(this);
 
     m_picker->setPlugins(&m_plugins, m_scanning);
-    m_picker->open([this, trackId](const PluginInfo &info){
+    m_picker->open([this, trackId, replaceSlot](const PluginInfo &info){
         // Not from inside the picker's own click
-        later([this, trackId, info]{
+        later([this, trackId, replaceSlot, info]{
             std::string error;
-            const uint64_t slot { session.project.addPlugin(trackId, info, error) };
+            const uint64_t slot { replaceSlot ? session.project.replacePlugin(trackId, replaceSlot, info, error)
+                                              : session.project.addPlugin(trackId, info, error) };
 
             if (!slot)
                 alert("“" + info.name + "” couldn’t be loaded.", error);
@@ -1636,8 +1650,12 @@ void MainWindow::openPluginWindow(uint64_t trackId, uint64_t slotId)
     auto &window { m_pluginWindows[slotId] };
 
     if (!window)
+    {
         window = std::make_unique<PluginWindow>(session, trackId, slotId);
-        window->setParentToplevel(this);
+        window->onOtherKey = [this](const CZKeyboardKeyEvent &e){ appKey(e); };
+    }
+
+    window->setParentToplevel(this);
 
     window->setMapped(true);
 }

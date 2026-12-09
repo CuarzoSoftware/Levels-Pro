@@ -138,6 +138,10 @@ private:
     /// The command a key press is the shortcut of, if any, run.
     void shortcut(const CZ::CZKeyboardKeyEvent &e);
 
+    /// A key pressed or released in this window, or one another window passes on (a plug-in's):
+    /// Musical Typing's first, else a shortcut.
+    void appKey(const CZ::CZKeyboardKeyEvent &e);
+
     /// The menu of session.instrumentTarget's instrument slot: its window, the patches, the CLAP instruments.
     void showInstrumentMenu(const CZ::CZInputEvent *event);
     void openInstrumentWindow(uint64_t trackId);
@@ -157,7 +161,8 @@ private:
 
     /* Plug-ins */
     void scanPlugins();
-    void pickPlugin(uint64_t trackId);
+    /// The plug-in picker, to add an insert to a channel, or put another in place of @p replaceSlot.
+    void pickPlugin(uint64_t trackId, uint64_t replaceSlot = 0);
     void openPluginWindow(uint64_t trackId, uint64_t slotId);
     void togglePluginWindows();
     void closeOrphanPluginWindows();

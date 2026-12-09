@@ -6,6 +6,9 @@
 #include <CZ/Core/Events/CZPointerButtonEvent.h>
 #include <CZ/Core/Events/CZPointerMoveEvent.h>
 #include <CZ/Core/Events/CZPointerScrollEvent.h>
+#include <CZ/Core/Events/CZKeyboardKeyEvent.h>
+#include <CZ/AK/Nodes/AKCoreTextEditor.h>
+#include <CZ/AK/AKScene.h>
 #include <linux/input-event-codes.h>
 #include <algorithm>
 #include <cmath>
@@ -633,6 +636,36 @@ void PluginWindow::fitEditor(uint32_t width, uint32_t height, bool resizable) no
     layout().setHeight(float(h));
     setMinSize(resizable ? SkISize::Make(320, 160) : SkISize::Make(w, h));
     setMaxSize(resizable ? SkISize::Make(0, 0) : SkISize::Make(w, h));
+}
+
+void PluginWindow::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
+{
+    ToolWindow::keyboardKeyEvent(e);
+
+    if (!onOtherKey)
+        return;
+
+    AKNode *focus { scene().keyboardFocus() };
+
+    // Typing in a text field (the plug-in's, say): the keys are its own
+    if (dynamic_cast<AKCoreTextEditor*>(focus))
+        return;
+
+    // The plug-in's interface keeps the keys it edits with while it has the keyboard (Delete
+    // removes an EQ's band, not the selected region)
+    if (focus && (focus == &m_editor || focus->isSubchildOf(&m_editor)))
+    {
+        switch (e.code)
+        {
+        case KEY_BACKSPACE: case KEY_DELETE: case KEY_ESC: case KEY_TAB:
+        case KEY_UP: case KEY_DOWN: case KEY_LEFT: case KEY_RIGHT:
+            return;
+        default:
+            break;
+        }
+    }
+
+    onOtherKey(e);
 }
 
 void PluginWindow::sync() noexcept

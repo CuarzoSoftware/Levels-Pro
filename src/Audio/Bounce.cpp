@@ -27,6 +27,10 @@ void DetachParams(MixSnapshot &snapshot)
             copies[t.params.get()] = copy;
             t.params = std::move(copy);
 
+            // Delay lines of its own (compensation), starting silent
+            if (t.delay)
+                t.delay = std::make_shared<DelayLine>(t.delay->maxDelay());
+
             for (auto &send : t.sends)
             {
                 auto sp { std::make_shared<SendParams>() };
@@ -66,6 +70,17 @@ bool Bounce(MixSnapshot &snapshot, int64_t start, int64_t end, const std::filesy
     };
 
     silence();
+
+    // Plug-ins with latency: it starts early (what comes out then is dropped), so they've played the
+    // start of the range by the time the file starts
+    std::vector<float> scrap[2] { std::vector<float>(Mixer::MaxBlock), std::vector<float>(Mixer::MaxBlock) };
+
+    for (int64_t t = start - snapshot.latency; t < start; )
+    {
+        const int n { int(std::min<int64_t>(Mixer::MaxBlock, start - t)) };
+        mixer->process(snapshot, t, n, scrap[0].data(), scrap[1].data());
+        t += n;
+    }
 
     for (int64_t done = 0; done < frames; )
     {

@@ -51,6 +51,31 @@ inline float FaderToDb(float pos) noexcept
 /* --------------------------------------- Shared with RT --------------------------------------- */
 
 /**
+ * @brief A stereo delay line (plug-in delay compensation): a channel's audio, kept so that what it
+ *        sends one way can come later than what it sends another. Rendering thread, but allocated
+ *        by the main thread: its size never changes.
+ */
+class DelayLine
+{
+public:
+    /// Holds up to @p maxDelay frames of delay.
+    explicit DelayLine(int maxDelay);
+
+    int maxDelay() const noexcept { return m_maxDelay; }
+
+    /// Adds a block (call once per block, before read()).
+    void push(const float *left, const float *right, int frames) noexcept;
+
+    /// The block just pushed, @p delay frames late, into @p left and @p right.
+    void read(int delay, int frames, float *left, float *right) const noexcept;
+
+private:
+    std::vector<float> m_data[2];
+    size_t m_mask { 0 }, m_write { 0 };
+    int m_maxDelay { 0 };
+};
+
+/**
  * @brief The mixer state of a channel (a track or the master), shared by the model, the views and
  *        the audio thread.
  *
@@ -68,6 +93,10 @@ struct ChannelParams
 
     /// The peak of a channel since the last call (main thread).
     float takePeak(int ch) noexcept { return peak[ch].exchange(0.f, std::memory_order_relaxed); }
+
+    /// Main thread: the channel's delay line, kept from snapshot to snapshot so it doesn't start
+    /// over (silent) on every edit. Replaced by a larger one when the compensation needs it.
+    std::shared_ptr<DelayLine> delayCache;
 
     // Audio thread only: the gains being applied (smoothed towards the controls)
     float rtGain[2] { 0.f, 0.f };
@@ -96,6 +125,7 @@ struct MixSend
     int bus { 0 };
     SendMode mode { SendMode::PostPan };
     std::shared_ptr<SendParams> params;
+    int delay { 0 }; ///< Compensation: frames it's delayed by (MixTrack::delay)
 };
 
 /* ------------------------------------------- Routing ------------------------------------------ */
@@ -196,6 +226,16 @@ struct MixTrack
     bool stereo { false };          ///< Its format. Mono sums its input to one channel; pan is a balance on stereo ones
     std::vector<std::shared_ptr<PluginInstance>> plugins; ///< Its inserts, in order, before the fader
     int inputBus { -1 };            ///< Auxes: the bus they play
+
+    /**
+     * Plug-in delay compensation. Tracks play their regions and notes @p lead frames early: the
+     * latency of their inserts and of what comes after them (auxes, Stereo Out's inserts). Where
+     * the paths it takes (its output, its sends) come late by different amounts, the quicker ones
+     * are delayed (@p outputDelay, MixSend::delay) through @p delay.
+     */
+    int64_t lead { 0 };
+    int outputDelay { 0 };
+    std::shared_ptr<DelayLine> delay;
     Route output { Route::Master, 0 };
     std::vector<MixSend> sends;
 
@@ -239,6 +279,7 @@ struct MixSnapshot
     bool live { false };       ///< A track monitors its input: heard while stopped too
     double framesPerBeat { 24000.0 }; ///< The metronome's beats
     int beatsPerBar { 4 };
+    int64_t latency { 0 };     ///< The longest compensation (the most a track leads): how far a bounce starts early
 };
 
 /**
@@ -277,8 +318,18 @@ public:
     void idle(const MixSnapshot &snap, int frames) noexcept;
 
     /// Stops the notes the regions started (the transport jumped or stopped, the notes changed):
-    /// on the next block.
-    static void ReleaseNotes(const MixSnapshot &snap) noexcept;
+    /// on the next block. @p leading: those of the tracks that play early too (not at the cycle's
+    /// end: process() let theirs go as they went past it).
+    static void ReleaseNotes(const MixSnapshot &snap, bool leading = true) noexcept;
+
+    /// The cycle being played (the transport jumps from @p end to @p start): tracks that play early
+    /// go round it ahead of the transport. Off: they play straight on.
+    void setCycle(bool on, int64_t start = 0, int64_t end = 0) noexcept
+    {
+        m_cycleOn = on && end > start;
+        m_cycleStart = start;
+        m_cycleEnd = end;
+    }
 
     static constexpr int MaxEvents { 1024 };
 
@@ -290,9 +341,25 @@ private:
     const float *const *m_in { nullptr };
     int m_inChannels { 0 };
 
-    /// The notes of @p track's MIDI regions starting or stopping in the block, into m_events. Their count.
-    int collectNotes(const MixTrack &track, int64_t pos, int frames) noexcept;
+    /// The notes of @p track's MIDI regions starting or stopping in [@p pos, @p pos + @p frames),
+    /// added to the @p n in m_events at @p at frames into the block. Their count.
+    int collectNotes(const MixTrack &track, int64_t pos, int frames, int at, int n) noexcept;
     NoteEvent m_events[MaxEvents];
+
+    /// A stretch of the timeline played in a block: [@p from, @p from + @p frames) at @p at frames
+    /// into it. @p wrapped: it starts where the cycle went back to its start.
+    struct Stretch { int64_t from; int at, frames; bool wrapped; };
+    static constexpr int MaxStretches { 16 };
+
+    /// What a track playing @p lead frames early plays in the block at @p pos: one stretch, or
+    /// more if it goes round the cycle. Their count.
+    int stretches(int64_t pos, int64_t lead, int frames, Stretch *out) const noexcept;
+
+    /// The regions of @p track in a stretch, added to m_track.
+    void renderRegions(const MixTrack &track, const Stretch &s) noexcept;
+
+    bool m_cycleOn { false };
+    int64_t m_cycleStart { 0 }, m_cycleEnd { 0 };
 
     void channel(const MixTrack &track, bool anySolo, int64_t pos, int frames, float coeff, float envFrom, float envTo,
                  bool regions, float *const *out, int channels) noexcept;
@@ -300,6 +367,8 @@ private:
 
     float m_track[2][MaxBlock];
     float m_sum[2][MaxBlock];
+    float m_pre[2][MaxBlock]; // Compensation: the channel undelayed, while m_track is delayed
+    float m_tmp[2][MaxBlock]; // Compensation: a send delayed
     std::vector<float> m_buses; // BusCount × 2 channels × MaxBlock
 };
 

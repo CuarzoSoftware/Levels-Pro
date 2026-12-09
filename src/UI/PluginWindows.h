@@ -167,6 +167,13 @@ public:
     /// The title and the bypass button as the project has them now.
     void sync() noexcept;
 
+    /// The keys pressed and released while it has the keyboard that aren't the plug-in's: the
+    /// app's (Space plays, Return goes to the beginning, Musical Typing plays...), as in Logic.
+    std::function<void(const CZ::CZKeyboardKeyEvent &e)> onOtherKey;
+
+protected:
+    void keyboardKeyEvent(const CZ::CZKeyboardKeyEvent &e) override;
+
 private:
     // The plug-in's own user interface (kay-ui), in m_editor
     bool createEditor() noexcept;

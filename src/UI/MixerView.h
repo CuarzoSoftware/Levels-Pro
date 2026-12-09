@@ -60,8 +60,9 @@ private:
  * @brief The Audio FX slots of a channel strip: a button per plug-in (blue; gray if bypassed), and
  *        an empty one below them to add another.
  *
- * A click on a plug-in opens its window, a right click its menu; a click on the empty slot opens
- * the plug-in picker.
+ * Like Logic's, a plug-in's slot under the pointer shows a power button at its left (bypass) and
+ * an arrow at its right (another plug-in in its place). A click elsewhere on it opens its window,
+ * a right click its menu; a click on the empty slot opens the plug-in picker.
  */
 class InsertSlots final : public Canvas
 {
@@ -76,10 +77,19 @@ public:
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+    void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
 
 private:
+    /// Where the pointer is on a plug-in's slot: its power button, its arrow or the rest.
+    enum class Part { None, Bypass, Replace, Body };
+    static constexpr float ButtonWidth { 15.f };
+    Part partAt(SkPoint p, int *row) const noexcept;
+
     Session &m_session;
     uint64_t m_id;
+    int m_hoverRow { -1 };
+    Part m_hoverPart { Part::None };
 };
 
 /**

@@ -158,7 +158,142 @@ bool Silenced(const MixTrack &t, bool anySolo) noexcept
 
 }
 
+/* ------------------------------------------ DelayLine ------------------------------------------ */
+
+DelayLine::DelayLine(int maxDelay) : m_maxDelay(std::max(0, maxDelay))
+{
+    size_t size { 1 };
+
+    while (size < size_t(m_maxDelay) + size_t(Mixer::MaxBlock))
+        size <<= 1;
+
+    m_mask = size - 1;
+
+    for (auto &ch : m_data)
+        ch.assign(size, 0.f);
+}
+
+void DelayLine::push(const float *left, const float *right, int frames) noexcept
+{
+    const float *in[2] { left, right };
+
+    for (int c = 0; c < 2; c++)
+    {
+        float *data { m_data[c].data() };
+
+        for (int i = 0; i < frames; i++)
+            data[(m_write + size_t(i)) & m_mask] = in[c][i];
+    }
+
+    m_write = (m_write + size_t(frames)) & m_mask;
+}
+
+void DelayLine::read(int delay, int frames, float *left, float *right) const noexcept
+{
+    delay = std::clamp(delay, 0, m_maxDelay);
+    const size_t start { (m_write - size_t(frames) - size_t(delay)) & m_mask };
+    float *out[2] { left, right };
+
+    for (int c = 0; c < 2; c++)
+    {
+        const float *data { m_data[c].data() };
+
+        for (int i = 0; i < frames; i++)
+            out[c][i] = data[(start + size_t(i)) & m_mask];
+    }
+}
+
+/* -------------------------------------------- Mixer -------------------------------------------- */
+
 Mixer::Mixer() : m_buses(size_t(BusCount) * 2 * MaxBlock, 0.f) {}
+
+int Mixer::stretches(int64_t pos, int64_t lead, int frames, Stretch *out) const noexcept
+{
+    const int64_t from { pos + lead };
+
+    // Straight on: no cycle, or the transport itself goes round it (it splits blocks at its end)
+    if (!m_cycleOn || lead <= 0 || pos >= m_cycleEnd || from + frames <= m_cycleEnd)
+    {
+        out[0] = { from, 0, frames, false };
+        return 1;
+    }
+
+    // Past its end, what the transport will play once it went back to its start
+    const int64_t length { m_cycleEnd - m_cycleStart };
+    int count { 0 }, at { 0 };
+    int64_t t { from };
+
+    while (at < frames && count < MaxStretches)
+    {
+        int64_t mapped, room;
+
+        if (t < m_cycleEnd)
+        {
+            mapped = t;
+            room = m_cycleEnd - t;
+        }
+        else
+        {
+            const int64_t into { (t - m_cycleEnd) % length };
+            mapped = m_cycleStart + into;
+            room = length - into;
+        }
+
+        const int n { int(std::min<int64_t>(room, frames - at)) };
+        out[count++] = { mapped, at, n, t >= m_cycleEnd && mapped == m_cycleStart };
+        at += n;
+        t += n;
+    }
+
+    return count;
+}
+
+void Mixer::renderRegions(const MixTrack &track, const Stretch &s) noexcept
+{
+    const int64_t pos { s.from }, end { s.from + s.frames };
+    float *dl { m_track[0] + s.at }, *dr { m_track[1] + s.at };
+
+    for (const MixRegion &r : track.regions)
+    {
+        if (r.position >= end)
+            break;
+
+        const int64_t rEnd { r.end };
+
+        if (rEnd <= pos)
+            continue;
+
+        const int64_t from { std::max(pos, r.position) }, to { std::min(end, rEnd) };
+
+        if (r.length <= 0 || r.offset + r.length > r.source->frames)
+            continue;
+
+        int64_t k { (from - r.position) % r.length }; // Into the region (it starts over when looped)
+        const float *sl { r.source->channel(0) }, *sr { r.source->channel(1) };
+
+        for (int64_t t = from; t < to; t++)
+        {
+            float g { r.gain };
+
+            // Short fades at both ends: a region never starts or ends with a click
+            if (k < r.fadeIn)
+                g *= float(k) / float(r.fadeIn);
+
+            if (r.length - 1 - k < r.fadeOut)
+                g *= float(r.length - 1 - k) / float(r.fadeOut);
+
+            dl[t - pos] += sl[r.offset + k] * g;
+            // Looped: the last repetition may be cut short
+            if (rEnd - 1 - t < r.fadeOut)
+                g *= float(rEnd - 1 - t) / float(r.fadeOut);
+
+            dr[t - pos] += sr[r.offset + k] * g;
+
+            if (++k == r.length)
+                k = 0;
+        }
+    }
+}
 
 void Mixer::process(const MixSnapshot &snap, int64_t pos, int frames, float *const *out, int channels, float envFrom, float envTo, bool regions) noexcept
 {
@@ -209,7 +344,6 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
                     bool regions, float *const *out, int channels) noexcept
 {
     ChannelParams &p { *track.params };
-    const int64_t end { pos + frames };
     const bool silenced { Silenced(track, anySolo) };
     float target[2];
     Targets(p, track.stereo, silenced, target);
@@ -223,10 +357,29 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
 
     bool any { false };
 
+    // What it plays: early by its compensation, going round the cycle ahead of the transport
+    Stretch stretch[MaxStretches];
+    const int stretchCount { regions ? stretches(pos, track.lead, frames, stretch) : 0 };
+
     if (track.instrument)
     {
         // A software instrument track: its instrument plays the notes of the block
-        const int count { regions ? collectNotes(track, pos, frames) : 0 };
+        int count { 0 };
+
+        for (int i = 0; i < stretchCount; i++)
+        {
+            // Back at the cycle's start: the notes still held stop there
+            if (stretch[i].wrapped)
+                for (int key = 0; key < 128 && count < MaxEvents; key++)
+                    if (track.instrument->regionKeys.test(size_t(key)))
+                    {
+                        m_events[count++] = { stretch[i].at, uint8_t(key), 0 };
+                        track.instrument->regionKeys.reset(size_t(key));
+                    }
+
+            count = collectNotes(track, stretch[i].from, stretch[i].frames, stretch[i].at, count);
+        }
+
         track.instrument->render(m_events, count, m_track[0], m_track[1], frames);
         any = true;
     }
@@ -240,16 +393,8 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
         any = true;
     }
 
-    for (const MixRegion &r : track.regions)
+    if (regions && !track.regions.empty())
     {
-        if (!regions || r.position >= end)
-            break;
-
-        const int64_t rEnd { r.end };
-
-        if (rEnd <= pos)
-            continue;
-
         if (!any)
         {
             std::memset(m_track[0], 0, sizeof(float) * size_t(frames));
@@ -257,35 +402,8 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
             any = true;
         }
 
-        const int64_t from { std::max(pos, r.position) }, to { std::min(end, rEnd) };
-
-        if (r.length <= 0 || r.offset + r.length > r.source->frames)
-            continue;
-
-        int64_t k { (from - r.position) % r.length }; // Into the region (it starts over when looped)
-        const float *sl { r.source->channel(0) }, *sr { r.source->channel(1) };
-
-        for (int64_t t = from; t < to; t++)
-        {
-            float g { r.gain };
-
-            // Short fades at both ends: a region never starts or ends with a click
-            if (k < r.fadeIn)
-                g *= float(k) / float(r.fadeIn);
-
-            if (r.length - 1 - k < r.fadeOut)
-                g *= float(r.length - 1 - k) / float(r.fadeOut);
-
-            m_track[0][t - pos] += sl[r.offset + k] * g;
-            // Looped: the last repetition may be cut short
-            if (rEnd - 1 - t < r.fadeOut)
-                g *= float(rEnd - 1 - t) / float(r.fadeOut);
-
-            m_track[1][t - pos] += sr[r.offset + k] * g;
-
-            if (++k == r.length)
-                k = 0;
-        }
+        for (int i = 0; i < stretchCount; i++)
+            renderRegions(track, stretch[i]);
     }
 
     // Its input, live (input monitoring): a mono track takes one input, a stereo one a pair
@@ -327,6 +445,14 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
             plugin->process(m_track[0], m_track[1], frames);
     }
 
+    if (!any && track.delay)
+    {
+        // Its delay line goes on (silence), or it would play what it had when sound comes back
+        std::memset(m_track[0], 0, sizeof(float) * size_t(frames));
+        std::memset(m_track[1], 0, sizeof(float) * size_t(frames));
+        any = true;
+    }
+
     if (!any)
     {
         // Still glide the gains, so they're where they should when its regions come
@@ -343,6 +469,44 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
     const bool envelope { envFrom != 1.f || envTo != 1.f };
     const float step { (envTo - envFrom) / float(frames) };
 
+    // Compensation: its output and its sends may each come later. m_track: the output's, pre: as
+    // it is now
+    const float *pre[2] { m_track[0], m_track[1] };
+
+    if (track.delay)
+    {
+        track.delay->push(m_track[0], m_track[1], frames);
+
+        if (track.outputDelay > 0)
+        {
+            std::memcpy(m_pre[0], m_track[0], sizeof(float) * size_t(frames));
+            std::memcpy(m_pre[1], m_track[1], sizeof(float) * size_t(frames));
+            pre[0] = m_pre[0];
+            pre[1] = m_pre[1];
+            track.delay->read(track.outputDelay, frames, m_track[0], m_track[1]);
+        }
+    }
+
+    // What a send takes (before the fader): delayed as it needs to be
+    const auto sendSource { [&](const MixSend &send, const float **src) {
+        if (send.delay == track.outputDelay)
+        {
+            src[0] = m_track[0];
+            src[1] = m_track[1];
+        }
+        else if (send.delay == 0 || !track.delay)
+        {
+            src[0] = pre[0];
+            src[1] = pre[1];
+        }
+        else
+        {
+            track.delay->read(send.delay, frames, m_tmp[0], m_tmp[1]);
+            src[0] = m_tmp[0];
+            src[1] = m_tmp[1];
+        }
+    } };
+
     // Sends before the fader, and after it but before the pan (the fader alone, gliding)
     bool postPan { false };
 
@@ -357,11 +521,13 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
         SendParams &sp { *send.params };
         const float sendTarget { SendTarget(sp, silenced) };
         float g { sp.rtGain };
+        const float *src[2];
+        sendSource(send, src);
 
         for (int c = 0; c < 2; c++)
         {
             if (send.mode == SendMode::PreFader)
-                g = AddGliding(bus(send.bus, c), m_track[c], frames, sp.rtGain, sendTarget, coeff, envFrom, step);
+                g = AddGliding(bus(send.bus, c), src[c], frames, sp.rtGain, sendTarget, coeff, envFrom, step);
             else
             {
                 // The fader's glide times the send's: per sample
@@ -370,7 +536,7 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
 
                 for (int i = 0; i < frames; i++, e += step)
                 {
-                    dest[i] += m_track[c][i] * f * s * e;
+                    dest[i] += src[c][i] * f * s * e;
                     f += coeff * (faderTarget - f);
                     s += coeff * (sendTarget - s);
                 }
@@ -452,6 +618,27 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
             const float sendTarget { SendTarget(sp, silenced) };
             float g { sp.rtGain };
 
+            // Delayed otherwise than the output: from before the fader, at the gains it ended the block with
+            if (send.delay != track.outputDelay && track.delay)
+            {
+                const float *src[2];
+                sendSource(send, src);
+
+                for (int c = 0; c < 2; c++)
+                {
+                    float *tmp { m_tmp[c] };
+
+                    for (int i = 0; i < frames; i++)
+                        tmp[i] = src[c][i] * p.rtGain[c];
+                }
+
+                for (int c = 0; c < 2; c++)
+                    g = AddGliding(bus(send.bus, c), m_tmp[c], frames, sp.rtGain, sendTarget, coeff, envFrom, step);
+
+                sp.rtGain = g;
+                continue;
+            }
+
             for (int c = 0; c < 2; c++)
                 g = AddGliding(bus(send.bus, c), m_track[c], frames, sp.rtGain, sendTarget, coeff, envFrom, step);
 
@@ -459,18 +646,17 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
         }
 }
 
-int Mixer::collectNotes(const MixTrack &track, int64_t pos, int frames) noexcept
+int Mixer::collectNotes(const MixTrack &track, int64_t pos, int frames, int at0, int n) noexcept
 {
     const int64_t end { pos + frames };
     Instrument &instrument { *track.instrument };
-    int n { 0 };
 
     const auto add = [&](int64_t at, uint8_t key, uint8_t velocity) {
         if (n >= MaxEvents)
             return;
 
         // In order: by offset, note offs first (a note played again right as it ends)
-        NoteEvent e { int(at - pos), key, velocity };
+        NoteEvent e { int(at - pos) + at0, key, velocity };
         int i { n++ };
 
         while (i > 0 && (m_events[i - 1].offset > e.offset || (m_events[i - 1].offset == e.offset && m_events[i - 1].velocity > 0 && velocity == 0)))
@@ -536,10 +722,10 @@ int Mixer::collectNotes(const MixTrack &track, int64_t pos, int frames) noexcept
     return n;
 }
 
-void Mixer::ReleaseNotes(const MixSnapshot &snap) noexcept
+void Mixer::ReleaseNotes(const MixSnapshot &snap, bool leading) noexcept
 {
     for (const MixTrack &t : snap.tracks)
-        if (t.instrument)
+        if (t.instrument && (leading || t.lead <= 0))
             t.instrument->releaseRegionNotes();
 }
 
@@ -1121,6 +1307,7 @@ void Engine::process(float *out, int frames) noexcept
 
             if (run)
             {
+                m_mixer.setCycle(false);
                 m_mixer.setInputs(m_inBufs, m_inputs);
                 m_mixer.process(*m_current, pos, n, m_bufs, m_channels, 1.f, 1.f, false);
                 interleave(out + size_t(done) * size_t(m_channels), n);
@@ -1154,6 +1341,7 @@ void Engine::process(float *out, int frames) noexcept
         {
             n = int(std::min<int64_t>(n, left));
             pullInput(n, frames);
+            m_mixer.setCycle(false);
             m_mixer.setInputs(m_inBufs, m_inputs);
             m_mixer.process(*m_current, pos, n, m_bufs, m_channels, 1.f, 1.f, false);
             click(m_countInTotal.load(std::memory_order_relaxed) - left, n, 0);
@@ -1176,12 +1364,16 @@ void Engine::process(float *out, int frames) noexcept
             if (pos >= cEnd)
             {
                 pos = cStart;
-                Mixer::ReleaseNotes(*m_current); // Before the cycle's start plays again
+                // Before the cycle's start plays again. Not those of tracks playing early: they went
+                // round already (Mixer::stretches())
+                Mixer::ReleaseNotes(*m_current, false);
             }
 
             if (pos + n > cEnd)
                 n = int(cEnd - pos);
         }
+
+        m_mixer.setCycle(cycle && playing && cEnd > cStart && pos < cEnd, cStart, cEnd);
 
         // Starting fades in, stopping plays one last block fading out
         float from { 1.f }, to { 1.f };

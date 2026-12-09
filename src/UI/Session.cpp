@@ -673,7 +673,9 @@ int64_t Session::snapFrame(int64_t frame) const noexcept
 
 void Session::tick() noexcept
 {
-    project.idlePlugins();
+    // A plug-in's latency changed: the mix is compensated again
+    if (project.idlePlugins())
+        publish();
 
     const UInt64 now { CZTime::Us() };
     const float dt { m_lastTickUs ? std::min(0.25f, float(now - m_lastTickUs) * 1e-6f) : 0.016f };

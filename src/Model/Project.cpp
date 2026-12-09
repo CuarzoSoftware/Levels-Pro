@@ -798,6 +798,36 @@ uint64_t Project::addPlugin(uint64_t trackId, const PluginInfo &info, std::strin
     return id;
 }
 
+uint64_t Project::replacePlugin(uint64_t trackId, uint64_t slotId, const PluginInfo &info, std::string &error)
+{
+    if (!plugin(trackId, slotId))
+    {
+        error = "The plug-in is gone";
+        return 0;
+    }
+
+    auto instance { PluginInstance::Create(info.path, info.id, m_state.sampleRate, error) };
+
+    if (!instance)
+        return 0;
+
+    // The undo step keeps the one replaced, as it is
+    pushUndo();
+    PluginSlot &slot { *plugin(trackId, slotId) };
+    PluginSlot next;
+    next.id = newId();
+    next.clapId = info.id;
+    next.path = info.path;
+    next.name = info.name;
+    next.bypass = slot.bypass;
+    next.instance = std::move(instance);
+    next.instance->bypass.store(next.bypass);
+    const uint64_t id { next.id };
+    slot = std::move(next);
+    changed(Plugins);
+    return id;
+}
+
 void Project::removePlugin(uint64_t trackId, uint64_t slotId)
 {
     auto *slots { plugins(trackId) };
@@ -827,21 +857,30 @@ void Project::setPluginBypass(uint64_t trackId, uint64_t slotId, bool bypass) no
     changed(Plugins);
 }
 
-void Project::idlePlugins()
+bool Project::idlePlugins()
 {
+    bool latency { false };
+
     for (auto &t : m_state.tracks)
     {
         for (auto &slot : t.plugins)
             if (slot.instance)
-                slot.instance->idle();
+                latency |= slot.instance->idle();
 
         if (t.instrument.instance)
-            t.instrument.instance->idle();
+            latency |= t.instrument.instance->idle();
     }
+
+    for (auto &t : m_state.auxes)
+        for (auto &slot : t.plugins)
+            if (slot.instance)
+                latency |= slot.instance->idle();
 
     for (auto &slot : m_state.masterPlugins)
         if (slot.instance)
-            slot.instance->idle();
+            latency |= slot.instance->idle();
+
+    return latency;
 }
 
 void Project::loadPlugins(std::vector<PluginSlot> &slots)
@@ -2225,6 +2264,120 @@ void Project::reset(ProjectState state, const fs::path &path)
 
 /* -------------------------------------------- Engine ------------------------------------------- */
 
+namespace
+{
+
+int64_t Latency(const std::vector<std::shared_ptr<PluginInstance>> &plugins) noexcept
+{
+    int64_t sum { 0 };
+
+    for (const auto &p : plugins)
+        sum += p->latency();
+
+    return sum;
+}
+
+/**
+ * Plug-in delay compensation: everything reaches the speakers when it should, however many
+ * plug-ins it went through. Each place a channel's audio can go (Stereo Out, a bus, an output of
+ * the interface) has to get it some frames early ("in"): Stereo Out as many as its inserts delay
+ * it, an aux as many as its inserts and then where it goes. A channel's audio must come out early
+ * by the most its destinations need; the quicker ones get it delayed. Tracks play their regions
+ * early by that plus their own inserts' latency.
+ */
+void Compensate(MixSnapshot &snap)
+{
+    const int64_t master { Latency(snap.masterPlugins) };
+    int64_t auxIn[BusCount];
+    std::fill(std::begin(auxIn), std::end(auxIn), -1); // Per bus: what its aux needs (-1: no aux plays it)
+
+    // Where a route goes and how early it wants the audio (-1: nowhere)
+    const auto in { [&](Route::Kind kind, int index) -> int64_t {
+        switch (kind)
+        {
+        case Route::Master: return master;
+        case Route::Device: return 0;
+        case Route::Bus: return index >= 0 && index < BusCount ? auxIn[index] : -1;
+        default: return -1;
+        }
+    } };
+
+    const auto out { [&](const MixTrack &t) {
+        int64_t most { std::max<int64_t>(0, in(t.output.kind, t.output.index)) };
+
+        for (const MixSend &send : t.sends)
+            most = std::max(most, in(Route::Bus, send.bus));
+
+        return most;
+    } };
+
+    const auto own { [](const MixTrack &t) {
+        return Latency(t.plugins) + (t.instrument ? int64_t(t.instrument->latency()) : 0);
+    } };
+
+    // The auxes, from the last (they feed only later ones, unless buses loop: a few rounds settle it)
+    for (size_t round = 0; round <= snap.auxes.size(); round++)
+    {
+        bool changed { false };
+
+        for (auto it = snap.auxes.rbegin(); it != snap.auxes.rend(); ++it)
+        {
+            if (it->inputBus < 0 || it->inputBus >= BusCount)
+                continue;
+
+            const int64_t need { std::min<int64_t>(own(*it) + out(*it), int64_t(snap.sampleRate) * 10) };
+
+            if (need > auxIn[it->inputBus])
+            {
+                auxIn[it->inputBus] = need;
+                changed = true;
+            }
+        }
+
+        if (!changed)
+            break;
+    }
+
+    snap.latency = master;
+
+    for (auto *list : { &snap.tracks, &snap.auxes })
+        for (MixTrack &t : *list)
+        {
+            const int64_t early { out(t) };
+            int maxDelay { 0 };
+
+            const auto delayFor { [&](int64_t need) {
+                const int d { need < 0 ? 0 : int(early - need) };
+                maxDelay = std::max(maxDelay, d);
+                return d;
+            } };
+
+            t.outputDelay = delayFor(in(t.output.kind, t.output.index));
+
+            for (MixSend &send : t.sends)
+                send.delay = delayFor(in(Route::Bus, send.bus));
+
+            if (t.inputBus < 0)
+            {
+                t.lead = own(t) + early;
+                snap.latency = std::max(snap.latency, t.lead);
+            }
+
+            if (maxDelay > 0)
+            {
+                // The one it had, unless it's too short
+                auto &cache { t.params->delayCache };
+
+                if (!cache || cache->maxDelay() < maxDelay)
+                    cache = std::make_shared<DelayLine>(maxDelay);
+
+                t.delay = cache;
+            }
+        }
+}
+
+}
+
 std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
 {
     auto snap { std::make_unique<MixSnapshot>() };
@@ -2438,6 +2591,7 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
             snap->masterPlugins.emplace_back(slot.instance);
 
     snap->hasPlugins |= !snap->masterPlugins.empty();
+    Compensate(*snap);
     return snap;
 }
 

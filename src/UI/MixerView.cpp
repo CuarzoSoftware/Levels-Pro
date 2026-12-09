@@ -10,6 +10,8 @@
 #include <CZ/Core/Events/CZPointerButtonEvent.h>
 #include <CZ/Core/Events/CZPointerScrollEvent.h>
 #include <CZ/Core/Events/CZPointerLeaveEvent.h>
+#include <CZ/Core/Events/CZPointerMoveEvent.h>
+#include <CZ/skia/core/SkPathBuilder.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -646,7 +648,9 @@ InsertSlots::InsertSlots(Session &session, uint64_t trackId, AKNode *parent, flo
         if (!slot.instance)
             return { slot.name, "This plug-in couldn't be loaded. Its settings are kept in the project, for when it's installed again." };
 
-        return { slot.name, std::string(slot.bypass ? "Bypassed. " : "") + "Click to open its controls. Right-click to bypass or remove it." };
+        return { slot.name, std::string(slot.bypass ? "Bypassed. " : "") +
+                            "Click to open its controls. The power button at its left bypasses it, the arrow at its right puts another plug-in in its place. "
+                            "Right-click for more." };
     });
 
     sync();
@@ -690,9 +694,99 @@ void InsertSlots::draw(SkCanvas &c, const SkSize &s)
         }
 
         const PluginSlot &slot { (*slots)[i] };
-        DrawPlate(c, rect.makeInset(0.f, 0.5f).makeOffset(0.f, -0.5f), !slot.instance ? InsertMissing : slot.bypass ? InsertBypassed : InsertOn);
-        DrawText(c, Elide(slot.name, font, s.width() - 8.f), s.width() * 0.5f, CenterBaseline(font, rect.top(), RowHeight), font,
-                 slot.instance && !slot.bypass ? Text : TextSecondary, Align::Center);
+        const bool hover { int(i) == m_hoverRow };
+        const SkColor color { !slot.instance ? InsertMissing : slot.bypass ? InsertBypassed : InsertOn };
+        DrawPlate(c, rect.makeInset(0.f, 0.5f).makeOffset(0.f, -0.5f), color);
+        const SkColor text { slot.instance && !slot.bypass ? Text : TextSecondary };
+
+        if (!hover)
+        {
+            DrawText(c, Elide(slot.name, font, s.width() - 8.f), s.width() * 0.5f, CenterBaseline(font, rect.top(), RowHeight), font, text, Align::Center);
+            continue;
+        }
+
+        // Hovered: the power button and the arrow, each lit under the pointer, the name between them
+        const auto lit { [&](float left, Part part) {
+            if (m_hoverPart == part)
+                FillRect(c, SkRect::MakeLTRB(left, rect.top() + 1.f, left + ButtonWidth, rect.bottom() - 1.f), 0x26FFFFFF);
+        } };
+
+        lit(0.f, Part::Bypass);
+        lit(s.width() - ButtonWidth, Part::Replace);
+        FillRect(c, SkRect::MakeXYWH(ButtonWidth, rect.top() + 3.f, 1.f, RowHeight - 6.f), 0x40000000);
+        FillRect(c, SkRect::MakeXYWH(s.width() - ButtonWidth - 1.f, rect.top() + 3.f, 1.f, RowHeight - 6.f), 0x40000000);
+
+        SkPaint stroke;
+        stroke.setAntiAlias(true);
+        stroke.setStyle(SkPaint::kStroke_Style);
+        stroke.setStrokeWidth(1.3f);
+        stroke.setStrokeCap(SkPaint::kRound_Cap);
+        stroke.setStrokeJoin(SkPaint::kRound_Join);
+
+        // Power: an open ring and a bar, white while it's processing
+        const SkPoint power { ButtonWidth * 0.5f, rect.centerY() };
+        stroke.setColor(slot.instance && !slot.bypass ? Text : TextSecondary);
+        c.drawArc(SkRect::MakeLTRB(power.x() - 4.f, power.y() - 3.5f, power.x() + 4.f, power.y() + 4.5f), -55.f, 290.f, false, stroke);
+        c.drawLine(power.x(), power.y() - 5.f, power.x(), power.y(), stroke);
+
+        // The arrow down
+        const SkPoint arrow { s.width() - ButtonWidth * 0.5f, rect.centerY() };
+        SkPathBuilder chevron;
+        chevron.moveTo(arrow.x() - 3.f, arrow.y() - 1.5f);
+        chevron.lineTo(arrow.x(), arrow.y() + 1.5f);
+        chevron.lineTo(arrow.x() + 3.f, arrow.y() - 1.5f);
+        stroke.setColor(Text);
+        c.drawPath(chevron.detach(), stroke);
+
+        DrawText(c, Elide(slot.name, font, s.width() - 2.f * ButtonWidth - 4.f), s.width() * 0.5f, CenterBaseline(font, rect.top(), RowHeight), font,
+                 text, Align::Center);
+    }
+}
+
+InsertSlots::Part InsertSlots::partAt(SkPoint p, int *row) const noexcept
+{
+    const auto *slots { m_session.project.plugins(m_id) };
+    *row = p.y() < 0.f ? -1 : int(p.y() / (RowHeight + Gap));
+
+    if (!slots || *row < 0 || *row >= int(slots->size()) || p.x() < 0.f || p.x() >= size().width() ||
+        p.y() - float(*row) * (RowHeight + Gap) > RowHeight)
+        return Part::None;
+
+    if (p.x() < ButtonWidth)
+        return Part::Bypass;
+
+    if (p.x() >= size().width() - ButtonWidth)
+        return Part::Replace;
+
+    return Part::Body;
+}
+
+void InsertSlots::pointerMoveEvent(const CZPointerMoveEvent &e)
+{
+    Canvas::pointerMoveEvent(e);
+    int row;
+    const Part part { partAt(pointerPos(), &row) };
+
+    if (part == Part::None)
+        row = -1;
+
+    if (row != m_hoverRow || part != m_hoverPart)
+    {
+        m_hoverRow = row;
+        m_hoverPart = part;
+        redraw();
+    }
+}
+
+void InsertSlots::pointerLeaveEvent(const CZPointerLeaveEvent &e)
+{
+    Canvas::pointerLeaveEvent(e);
+
+    if (m_hoverRow >= 0)
+    {
+        m_hoverRow = -1;
+        m_hoverPart = Part::None;
+        redraw();
     }
 }
 
@@ -716,9 +810,33 @@ void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
     m_session.pluginTarget = { m_id, empty ? 0 : (*slots)[size_t(row)].id };
 
     if (empty)
+    {
         m_session.ask("plugin-add", &e);
-    else
-        m_session.ask(e.button == BTN_RIGHT ? "plugin-menu" : "plugin-open", &e);
+        return;
+    }
+
+    if (e.button == BTN_RIGHT)
+    {
+        m_session.ask("plugin-menu", &e);
+        return;
+    }
+
+    int at;
+
+    switch (partAt(pointerPos(), &at))
+    {
+    case Part::Bypass:
+        m_session.ask("plugin-bypass", &e);
+        break;
+    case Part::Replace:
+        m_session.ask("plugin-replace", &e);
+        break;
+    default:
+        m_session.ask("plugin-open", &e);
+        break;
+    }
+
+    redraw();
 }
 
 /* ----------------------------------------- ChannelStrip ---------------------------------------- */

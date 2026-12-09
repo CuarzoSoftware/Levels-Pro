@@ -365,7 +365,8 @@ public:
     void setParam(size_t i, double v) noexcept override { m_plugin->setParam(i, v); }
     std::vector<uint8_t> saveState() const override { return m_plugin->saveState(); }
     bool loadState(const std::vector<uint8_t> &state) override { return m_plugin->loadState(state); }
-    void idle() override { m_plugin->idle(); }
+    bool idle() override { return m_plugin->idle(); }
+    uint32_t latency() const noexcept override { return m_plugin->latency(); }
 
 protected:
     void process(const NoteEvent *events, int count, float *left, float *right, int frames) noexcept override

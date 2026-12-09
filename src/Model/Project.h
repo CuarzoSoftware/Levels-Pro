@@ -305,10 +305,15 @@ public:
     /// Loads a plug-in and adds it after the channel's other inserts. 0 (and @p error) if it can't be loaded.
     uint64_t addPlugin(uint64_t trackId, const PluginInfo &info, std::string &error);
     void removePlugin(uint64_t trackId, uint64_t slotId);
+
+    /// Loads a plug-in in place of the insert @p slotId (same position, same bypass). The new
+    /// slot's id (another one: its window is another), 0 (and @p error) if it can't be loaded.
+    uint64_t replacePlugin(uint64_t trackId, uint64_t slotId, const PluginInfo &info, std::string &error);
     void setPluginBypass(uint64_t trackId, uint64_t slotId, bool bypass) noexcept;
 
-    /// What the plug-ins asked to be done on the main thread. Call it often.
-    void idlePlugins();
+    /// What the plug-ins asked to be done on the main thread. Call it often. True if a plug-in's
+    /// latency changed (the snapshot must be made again: it compensates them).
+    bool idlePlugins();
 
     /// The plug-ins of the last file opened that couldn't be loaded ("name: why"). Cleared by reading it.
     std::vector<std::string> takePluginErrors() noexcept { return std::move(m_pluginErrors); }
