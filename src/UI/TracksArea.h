@@ -37,6 +37,68 @@ private:
 };
 
 /**
+ * @brief The automation controls of a lane's header, while automation is shown (like Logic's).
+ *
+ * On a track's header (a row under its controls):
+ * [ > | Read | Volume              | 0.0 dB ]
+ *   the disclosure triangle (its sub-lanes), the mode, what the lane shows, its value now.
+ *
+ * As the header of a sub-lane (all of it, darker), what the sub-lane shows and its value, with
+ * buttons to remove the sub-lane and add one while the pointer is over it.
+ *
+ * Dragging the value moves the whole curve up or down (the control itself if there's none).
+ */
+class AutoRow final : public Canvas
+{
+public:
+    static constexpr float Height { 18.f };
+
+    /// @p sub: -1 for the track's lane (the row of its header), else the index of its sub-lane.
+    AutoRow(Session &session, uint64_t trackId, int sub, CZ::AKNode *parent) noexcept;
+
+    int sub() const noexcept { return m_sub; }
+    uint64_t trackIdOf() const noexcept { return m_id; }
+
+    /// What it shows: its lane's target.
+    const AutoTarget *target() const noexcept;
+
+    /// Redraws if the value shown changed (each tick, while playing).
+    void update() noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+    void pointerEnterEvent(const CZ::CZPointerEnterEvent &e) override;
+    void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
+
+private:
+    struct Parts { SkRect chevron, mode, param, value, remove, add; };
+    Parts parts(const SkSize &size) const noexcept;
+    SkIRect world(const SkRect &rect) const noexcept;
+    std::string valueText() const;
+
+    Session &m_session;
+    uint64_t m_id;
+    int m_sub;
+    bool m_hover { false };
+    std::string m_shown;
+
+    // Dragging the value
+    bool m_trimming { false }, m_trimmed { false };
+    float m_trimY { 0.f }, m_trimControl { 0.f };
+    std::vector<float> m_trimValues;
+};
+
+/// The menu of what an automation lane can show: volume, pan, mute, the sends, and an item per
+/// plug-in that opens the menu of its parameters. Those with automation are marked.
+void ShowAutoParamMenu(Session &session, uint64_t trackId, const AutoTarget &current, std::function<void(const AutoTarget &)> pick,
+                       const CZ::CZInputEvent *event);
+
+/// The color of an automation curve (gray: it doesn't play).
+SkColor AutoColor(const AutoTarget &target, bool plays) noexcept;
+
+/**
  * @brief A track's header: number, icon, name, Mute and Solo (Record Enable and Input Monitoring
  *        on audio tracks with an input), the volume slider and the pan knob.
  *
@@ -83,6 +145,7 @@ private:
     Button m_monitor { "I", &m_controls };
     VolumeSlider m_volume { &m_controls };
     Knob m_pan { 24.f, &m_controls };
+    AutoRow m_autoRow { m_session, m_id, -1, &m_column };
     CZ::AKSolidColor m_separator { Theme::HeaderSeparator, this };
     ResizeGrip m_grip { this };
     float m_gripStartHeight { 0.f };
@@ -127,6 +190,16 @@ public:
     /// The index of the track whose lane is at @p y (may be past the last one), -1 above the first.
     int trackAt(float y) const noexcept;
 
+    /// A lane at a height of the workspace: a track's (sub -1) or one of its automation sub-lanes.
+    struct Lane
+    {
+        int track { -1 }, sub { -1 };
+        float top { 0.f }, height { 0.f };
+    };
+
+    /// The lane at @p y, if there's a track there.
+    bool laneAt(float y, Lane &lane) const noexcept;
+
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
@@ -165,6 +238,52 @@ private:
     void beginDrag() noexcept;
     void updateDrag() noexcept;
     void endDrag() noexcept;
+
+    /* Automation (TracksAutomation.cpp) */
+
+    struct AutoHit
+    {
+        Lane lane;
+        AutoTarget target;
+        int point { -1 };    ///< A point under the pointer
+        int segment { -1 };  ///< The segment under the pointer (from this point to the next), on its line
+        bool onLine { false };
+    };
+
+    enum class AutoDrag { None, PendingPoint, PendingLine, PendingRange, Points, Segment, Bend, Range };
+
+    /// What an automation lane shows at a height: none on a track's lane above its regions' bodies
+    /// (the name strip edits the regions) or while automation isn't shown.
+    bool autoLaneAt(const SkPoint &p, AutoHit &hit) const noexcept;
+    void autoHitTest(const SkPoint &p, AutoHit &hit) const;
+    const AutoTarget *laneTarget(const Track &track, int sub) const noexcept;
+    float valueY(float value, const Lane &lane) const noexcept;
+    float yValue(float y, const Lane &lane) const noexcept;
+    /// The points a lane draws: its own, and what's being written over them.
+    std::vector<AutoPoint> displayPoints(const Track &track, const AutoTarget &target) const;
+    void drawAutomation(SkCanvas &c, const Track &track, const AutoTarget &target, const Lane &lane, float width, bool ghosts);
+    void drawAutoHelpTag(SkCanvas &c, const SkSize &size);
+    bool autoPress(const CZ::CZPointerButtonEvent &e, const SkPoint &p);
+    void autoMove(const SkPoint &p);
+    void autoRelease();
+    float quantize(const Track &track, const AutoTarget &target, float value) const;
+
+    AutoDrag m_autoDrag { AutoDrag::None };
+    uint64_t m_autoTrack { 0 };
+    AutoTarget m_autoTarget;
+    Lane m_autoLane;
+    SkPoint m_autoPress {};
+    int m_autoGrab { -1 };          ///< The point grabbed, or the segment
+    struct AutoOrigin { size_t index; int64_t frame; float value; };
+    std::vector<AutoOrigin> m_autoOrigins;
+    std::vector<bool> m_autoWasSelected; ///< Range selection with Shift: what was selected before
+    float m_bendOrigin { 0.f };
+    int64_t m_rangeFrom { 0 }, m_rangeTo { 0 };
+    // Hover: the point under the pointer (a line down the lane through it)
+    uint64_t m_hoverTrack { 0 };
+    AutoTarget m_hoverTarget;
+    int m_hoverPoint { -1 };
+    Lane m_hoverLane;
 
     Session &m_session;
     Drag m_drag { Drag::None };
@@ -277,6 +396,8 @@ private:
     CZ::AKContainer m_headersClip { YGFlexDirectionColumn, true, &m_left };
     CZ::AKContainer m_headersList { YGFlexDirectionColumn, false, &m_headersClip };
     std::vector<std::unique_ptr<TrackHeader>> m_headers;
+    std::vector<std::unique_ptr<AutoRow>> m_subHeaders; ///< The headers of the tracks' automation sub-lanes
+    std::vector<std::pair<uint64_t, size_t>> m_headersShown; ///< Each track and its sub-lanes shown, as the headers were made
 
     CZ::AKSolidColor m_divider { Theme::Divider, &m_body };
 

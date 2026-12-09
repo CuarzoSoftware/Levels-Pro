@@ -15,6 +15,7 @@ here.
 | [plugins.md](plugins.md) | CLAP effects: insert slots, the picker, the parameter window |
 | [recording.md](recording.md) | Settings (Audio devices, buffer, monitoring; Recording), Record Enable, Input Monitoring, recording, metronome, count-in |
 | [midi.md](midi.md) | Instrument tracks, the New Track dialog, the Piano Roll, Musical Typing, MIDI files |
+| [automation.md](automation.md) | Automation lanes, curves and points, the modes, recording it |
 | [interaction.md](interaction.md) | Pointer gestures, key commands, menus |
 | [../architecture.md](../architecture.md) | Code layout, the audio engine, the project file |
 

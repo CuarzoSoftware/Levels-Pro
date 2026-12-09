@@ -203,7 +203,7 @@ MainWindow::MainWindow() noexcept :
 
     session.request = [this](const std::string &what, const CZInputEvent *event){
         if (what == "track-menu")
-            showMenu({ "new-track", "new-audio-track", "new-instrument-track", "-", "rename-track", "delete-track", "-", "mute", "solo", "-", "import" }, event);
+            showMenu({ "new-track", "new-audio-track", "new-instrument-track", "-", "rename-track", "delete-track", "-", "mute", "solo", "-", "toggle-automation", "-", "import" }, event);
         else if (what == "region-menu")
             showMenu({ "open-piano-roll", "-", "cut", "copy", "paste", "delete", "-", "split", "repeat", "loop", "-", "cycle-regions" }, event);
         else if (what == "instrument-menu")
@@ -230,6 +230,7 @@ MainWindow::MainWindow() noexcept :
     };
 
     session.showMenu = [this](const std::vector<MenuItem> &items, const CZInputEvent *event){ showItems(items, event); };
+    session.later = [this](std::function<void()> fn){ later(std::move(fn)); };
     session.onTransportChanged.subscribe(this, [this]{ updateMenuBar(); }); // Recording, the metronome, the count-in
 
     session.project.onChanged.subscribe(this, [this](uint32_t changes){
@@ -347,8 +348,14 @@ void MainWindow::addCommands()
     add("paste", "Paste", "⌘V", KEY_V, Cmd, [this, roll]{ roll() ? m_pianoRoll.pasteNotes() : session.project.pasteAt(session.playhead()); },
         [this, roll]{ return roll() ? m_pianoRoll.canPaste() && !m_pianoRoll.regions().empty()
                                     : session.project.canPaste() && session.project.selectedAudioTrack(); });
-    add("delete", "Delete", "⌫", KEY_BACKSPACE, None, [this, &p, roll]{ roll() ? m_pianoRoll.deleteSelected() : p.deleteSelectedRegions(); },
-        [roll, hasRegions, hasNotes]{ return roll() ? hasNotes() : hasRegions(); });
+    add("delete", "Delete", "⌫", KEY_BACKSPACE, None, [this, &p, roll]{
+            // Selected automation points first (like Logic's), then the regions
+            if (roll())
+                m_pianoRoll.deleteSelected();
+            else if (!p.deleteSelectedAutoPoints())
+                p.deleteSelectedRegions();
+        },
+        [&p, roll, hasRegions, hasNotes]{ return roll() ? hasNotes() : hasRegions() || p.hasSelectedAutoPoints(); });
     add("select-all", "Select All", "⌘A", KEY_A, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.selectAll() : p.selectAllRegions(); });
     add("split", "Split at Playhead", "⌘T", KEY_T, Cmd, [this]{ session.project.splitAt(session.playhead()); });
     add("repeat", "Repeat", "⌘R", KEY_R, Cmd, [&p]{ p.repeatSelectedRegions(); }, hasRegions);
@@ -476,6 +483,90 @@ void MainWindow::addCommands()
     add("toggle-inspector", "Show Inspector", "I", KEY_I, None, [this]{ setPanels(m_libraryShown, !m_inspectorShown, m_quickHelpShown, m_toolbarShown); });
     add("toggle-quick-help", "Show Quick Help", "?", KEY_SLASH, ShiftKey, [this]{ setPanels(m_libraryShown, m_inspectorShown, !m_quickHelpShown, m_toolbarShown); });
     add("toggle-toolbar", "Show Toolbar", "⌥⌘T", KEY_T, Cmd | AltKey, [this]{ setPanels(m_libraryShown, m_inspectorShown, m_quickHelpShown, !m_toolbarShown); });
+
+    /* Mix: automation (like Logic's) */
+    add("toggle-automation", "Show Automation", "A", KEY_A, None, [&p]{ p.setAutoView(!p.autoView()); });
+    add("auto-next", "Show Next Parameter with Automation", "⌘Y", KEY_Y, Cmd, [&p]{
+        // On the selected track's lane, the next parameter that has automation
+        const Track *t { p.selectedTrack() };
+
+        if (!t)
+            return;
+
+        std::vector<AutoTarget> used;
+
+        for (const AutoTarget &target : p.autoTargets(*t))
+            if (t->automates(target))
+                used.push_back(target);
+
+        if (used.empty())
+            return;
+
+        const auto it { std::find(used.begin(), used.end(), t->autoShown) };
+        const AutoTarget next { it == used.end() || it + 1 == used.end() ? used.front() : *(it + 1) };
+
+        if (!p.autoView())
+            p.setAutoView(true);
+
+        p.showAutomation(t->id, next);
+    }, [&p]{
+        const Track *t { p.selectedTrack() };
+        return t && std::any_of(t->automation.begin(), t->automation.end(), [](const AutoLane &l){ return !l.points.empty(); });
+    });
+    add("auto-delete-visible", "Delete Visible Automation on Selected Track", "⌥⌘⌫", KEY_BACKSPACE, Cmd | AltKey, [&p]{
+        const Track *t { p.selectedTrack() };
+
+        if (!t)
+            return;
+
+        // What its lanes show: its lane and its sub-lanes
+        std::vector<AutoTarget> shown { t->autoShown };
+
+        if (t->autoSubLanesOpen)
+            shown.insert(shown.end(), t->autoSubLanes.begin(), t->autoSubLanes.end());
+
+        const uint64_t id { t->id };
+        bool any { false };
+
+        for (const AutoTarget &target : shown)
+            any |= t->automates(target);
+
+        if (!any)
+            return;
+
+        p.pushUndo();
+
+        for (const AutoTarget &target : shown)
+            if (AutoLane *l { p.track(id) ? p.track(id)->lane(target) : nullptr })
+                l->points.clear();
+
+        p.commitAutomation(false);
+    }, [&p]{ return p.autoView() && p.selectedTrack(); });
+    add("auto-delete-all", "Delete All Automation on Selected Track", "⇧⌥⌘⌫", KEY_BACKSPACE, Cmd | AltKey | ShiftKey, [&p]{
+        if (const Track *t { p.selectedTrack() })
+            p.clearAutomation(t->id, {}, true);
+    }, [&p]{
+        const Track *t { p.selectedTrack() };
+        return t && std::any_of(t->automation.begin(), t->automation.end(), [](const AutoLane &l){ return !l.points.empty(); });
+    });
+
+    for (const AutoMode mode : { AutoMode::Off, AutoMode::Read, AutoMode::Touch, AutoMode::Latch, AutoMode::Write })
+    {
+        std::string name { AutoModeName(mode) };
+        std::string lower { name };
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch){ return char(std::tolower(ch)); });
+
+        // The selected track's mode
+        add("auto-mode-" + lower, name, "", 0, None, [&p, mode]{
+            if (const Track *t { p.selectedTrack() })
+                p.setAutoMode(t->id, mode);
+        }, hasTrack);
+        setChecked("auto-mode-" + lower, [&p, mode]{ const Track *t { p.selectedTrack() }; return t && t->autoMode == mode; }, true);
+
+        // Every track's (Logic's Set All Tracks to…, without Write)
+        if (mode != AutoMode::Write)
+            add("auto-all-" + lower, name, "", 0, None, [&p, mode]{ p.setAllAutoModes(mode); });
+    }
 
     /* View */
     add("toggle-mixer", "Show Mixer", "X", KEY_X, None, [this]{ setMixerShown(!m_mixer.visible()); });
@@ -772,7 +863,9 @@ void MainWindow::buildMenuBar()
         { "Navigate", { "play", "return", "rewind", "forward", "-", "cycle", "cycle-regions" } },
         { "Record", { "record", "-", "metronome", "count-in", ">Count-in Length:count-in-1,count-in-2,count-in-3,count-in-4", "-",
                       "record-enable", "input-monitoring", "-", "recording-settings", "audio-settings", "midi-settings" } },
-        { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "-", "toggle-mixer", "toggle-editor", "show-plugins", "musical-typing", "-", "zoom-in", "zoom-out", "-", "snap" } } };
+        { "Mix", { "toggle-automation", "auto-next", "-", ">Automation Mode:auto-mode-off,auto-mode-read,auto-mode-touch,auto-mode-latch,auto-mode-write",
+                   ">Set All Tracks to:auto-all-off,auto-all-read,auto-all-touch,auto-all-latch", "-", "auto-delete-visible", "auto-delete-all" } },
+        { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "-", "toggle-mixer", "toggle-editor", "toggle-automation", "show-plugins", "musical-typing", "-", "zoom-in", "zoom-out", "-", "snap" } } };
 
     // A command as an item: a toggle if it has a check, an action otherwise
     const auto addItem { [this](const std::string &id, HNMenu *menu) {
@@ -927,6 +1020,8 @@ void MainWindow::updateMenuBar()
 
         if (id == "toggle-mixer")
             action->setTitle(m_mixer.visible() ? "Hide Mixer" : "Show Mixer");
+        else if (id == "toggle-automation")
+            action->setTitle(session.project.autoView() ? "Hide Automation" : "Show Automation");
         else if (id == "toggle-editor")
             action->setTitle(m_pianoRoll.visible() ? "Hide Editor" : "Show Editor");
         else if (id == "musical-typing")
@@ -964,7 +1059,8 @@ void MainWindow::showMenu(const std::vector<std::string> &ids, const CZInputEven
         }
 
         const auto &c { m_commands[id] };
-        items.push_back({ c.title, [this, id]{ command(id); }, !c.enabled || c.enabled() });
+        const std::string title { id == "toggle-automation" && session.project.autoView() ? "Hide Automation" : c.title };
+        items.push_back({ title, [this, id]{ command(id); }, !c.enabled || c.enabled() });
     }
 
     showItems(items, event);

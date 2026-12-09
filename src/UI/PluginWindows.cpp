@@ -403,6 +403,10 @@ void ParamList::setFromPointer(Row &row) noexcept
     row.value = value;
     row.editedMs = CZTime::Ms();
     m_plugin->setParam(row.param, value);
+
+    if (onEdit)
+        onEdit(Edit::Value, p, value);
+
     redraw();
 }
 
@@ -415,6 +419,9 @@ void ParamList::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (!e.pressed)
     {
+        if (m_dragging >= 0 && m_dragging < int(m_rows.size()) && onEdit)
+            onEdit(Edit::End, m_plugin->params()[m_rows[size_t(m_dragging)].param], m_rows[size_t(m_dragging)].value);
+
         m_dragging = -1;
         grabPointer(false);
         return;
@@ -440,12 +447,20 @@ void ParamList::pointerButtonEvent(const CZPointerButtonEvent &e)
         row.value = value;
         row.editedMs = CZTime::Ms();
         m_plugin->setParam(row.param, value);
+
+        if (onEdit)
+            onEdit(Edit::Value, p, value);
+
         redraw();
         return;
     }
 
     m_dragging = index;
     grabPointer(true);
+
+    if (onEdit)
+        onEdit(Edit::Begin, p, row.value);
+
     setFromPointer(row);
 }
 
@@ -504,6 +519,16 @@ PluginWindow::PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) 
     m_count.setTextColor(TextTertiary);
     m_barLine.layout().setHeight(1.f);
     m_barLine.layout().setFlexShrink(0.f);
+
+    // Its parameters moved here: automation records them
+    m_list.onEdit = [this](ParamList::Edit edit, const PluginParam &p, double value){
+        const AutoTarget target { AutoTarget::Kind::Plugin, m_slotId, p.id };
+
+        if (edit != ParamList::Edit::Value)
+            m_session.touchControl(m_trackId, target, edit == ParamList::Edit::Begin);
+        else if (m_session.project.controlMoved)
+            m_session.project.controlMoved(m_trackId, target, p.max > p.min ? float(std::clamp((value - p.min) / (p.max - p.min), 0.0, 1.0)) : 0.f);
+    };
 
     m_bypass.onClick.subscribe(this, [this]{
         if (const PluginSlot *slot { m_session.project.plugin(m_trackId, m_slotId) })

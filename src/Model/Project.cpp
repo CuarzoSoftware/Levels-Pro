@@ -101,6 +101,16 @@ void Project::setTempo(double bpm) noexcept
                 moved = true;
             }
 
+    // Automation too: it's placed in bars and beats (Logic's is)
+    for (auto *list : { &m_state.tracks, &m_state.auxes })
+        for (Track &t : *list)
+            for (AutoLane &l : t.automation)
+                for (AutoPoint &pt : l.points)
+                {
+                    pt.frame = convert(pt.frame);
+                    moved = true;
+                }
+
     const bool cycle { m_state.cycleEnd > m_state.cycleStart };
 
     if (cycle)
@@ -109,7 +119,7 @@ void Project::setTempo(double bpm) noexcept
         m_state.cycleEnd = convert(m_state.cycleEnd);
     }
 
-    changed(Tempo | (moved ? Regions : 0) | (cycle ? Cycle : 0));
+    changed(Tempo | (moved ? Regions | Automation : 0) | (cycle ? Cycle : 0));
 }
 
 void Project::setSignature(int num, int den) noexcept
@@ -262,7 +272,8 @@ void Project::setPatch(uint64_t trackId, const Patch &patch)
     if (namedAfterPatch)
         t->name = patch.name;
 
-    changed(Plugins | Structure);
+    dropAutomation(*t, { AutoTarget::Kind::Plugin, 0 });
+    changed(Plugins | Structure | Automation);
 }
 
 bool Project::setClapInstrument(uint64_t trackId, const PluginInfo &info, std::string &error)
@@ -294,7 +305,8 @@ bool Project::setClapInstrument(uint64_t trackId, const PluginInfo &info, std::s
     if (namedAfterPatch)
         t->name = info.name;
 
-    changed(Plugins | Structure);
+    dropAutomation(*t, { AutoTarget::Kind::Plugin, 0 });
+    changed(Plugins | Structure | Automation);
     return true;
 }
 
@@ -309,7 +321,8 @@ void Project::removeInstrument(uint64_t trackId)
     t = track(trackId);
     t->instrument = {};
     t->instrument.name.clear();
-    changed(Plugins);
+    dropAutomation(*t, { AutoTarget::Kind::Plugin, 0 });
+    changed(Plugins | Automation);
 }
 
 void Project::loadInstrument(Track &t)
@@ -451,7 +464,7 @@ double Project::trackTop(int index) const noexcept
     double y { 0.0 };
 
     for (int i = 0; i < std::min(index, count); i++)
-        y += m_state.tracks[size_t(i)].height;
+        y += trackSpan(m_state.tracks[size_t(i)]);
 
     return y + double(std::max(0, index - count)) * DefaultTrackHeight;
 }
@@ -465,10 +478,12 @@ int Project::trackIndexAt(double y) const noexcept
 
     for (const Track &t : m_state.tracks)
     {
-        if (y < t.height)
+        const double span { trackSpan(t) };
+
+        if (y < span)
             return i;
 
-        y -= t.height;
+        y -= span;
         i++;
     }
 
@@ -549,7 +564,10 @@ void Project::syncParams() noexcept
                     slot.instance->bypass.store(slot.bypass);
 
             for (auto &send : t.sends)
+            {
                 send.params->gain.store(send.bypass ? 0.f : DbToGain(send.levelDb));
+                send.params->bypass.store(send.bypass);
+            }
         }
 
     masterParams->gain.store(DbToGain(m_state.masterGainDb));
@@ -744,7 +762,8 @@ void Project::removeSend(uint64_t trackId, uint64_t sendId)
     pushUndo();
     t = track(trackId);
     std::erase_if(t->sends, [sendId](const Send &s){ return s.id == sendId; });
-    changed(Routing);
+    dropAutomation(*t, { AutoTarget::Kind::Send, sendId });
+    changed(Routing | Automation);
 }
 
 void Project::setSendMode(uint64_t trackId, uint64_t sendId, SendMode mode)
@@ -770,6 +789,7 @@ void Project::setSendBypass(uint64_t trackId, uint64_t sendId, bool bypass)
     s = send(trackId, sendId);
     s->bypass = bypass;
     s->params->gain.store(bypass ? 0.f : DbToGain(s->levelDb));
+    s->params->bypass.store(bypass);
     changed(Routing);
 }
 
@@ -784,6 +804,9 @@ void Project::setSendLevel(uint64_t trackId, uint64_t sendId, float db) noexcept
     s->levelDb = db;
     s->params->gain.store(s->bypass ? 0.f : DbToGain(db));
     changed(MixerCh);
+
+    if (controlMoved)
+        controlMoved(trackId, { AutoTarget::Kind::Send, sendId }, DbToFader(db));
 }
 
 /* ------------------------------------------- Plug-ins ------------------------------------------ */
@@ -859,7 +882,11 @@ uint64_t Project::replacePlugin(uint64_t trackId, uint64_t slotId, const PluginI
     next.instance->bypass.store(next.bypass);
     const uint64_t id { next.id };
     slot = std::move(next);
-    changed(Plugins);
+
+    if (Track *t { track(trackId) })
+        dropAutomation(*t, { AutoTarget::Kind::Plugin, slotId });
+
+    changed(Plugins | Automation);
     return id;
 }
 
@@ -874,7 +901,11 @@ void Project::removePlugin(uint64_t trackId, uint64_t slotId)
     pushUndo();
     slots = plugins(trackId);
     std::erase_if(*slots, [slotId](const PluginSlot &s){ return s.id == slotId; });
-    changed(Plugins);
+
+    if (Track *t { track(trackId) })
+        dropAutomation(*t, { AutoTarget::Kind::Plugin, slotId });
+
+    changed(Plugins | Automation);
 }
 
 void Project::setPluginBypass(uint64_t trackId, uint64_t slotId, bool bypass) noexcept
@@ -1160,6 +1191,168 @@ static InstrumentSlot InstrumentFromJson(const Json &j)
     return slot;
 }
 
+/* Automation: what a lane moves by its place (sends and plug-ins get new ids when read), its points
+ * as [frame, value, curve] */
+static const char *AutoKindNames[] { "volume", "pan", "mute", "send", "plugin" };
+static const char *AutoModeNames[] { "off", "read", "touch", "latch", "write" };
+
+static Json AutoTargetToJson(const Track &t, const AutoTarget &target)
+{
+    Json j { Json::Object() };
+    j.set("kind", AutoKindNames[int(target.kind)]);
+
+    if (target.kind == AutoTarget::Kind::Send)
+    {
+        for (size_t i = 0; i < t.sends.size(); i++)
+            if (t.sends[i].id == target.id)
+                j.set("index", int(i));
+    }
+    else if (target.kind == AutoTarget::Kind::Plugin)
+    {
+        int index { -1 }; // The instrument
+
+        for (size_t i = 0; i < t.plugins.size(); i++)
+            if (t.plugins[i].id == target.id)
+                index = int(i);
+
+        j.set("index", index);
+        j.set("param", (long long)target.param);
+    }
+
+    return j;
+}
+
+static bool AutoTargetFromJson(const Track &t, const Json &j, AutoTarget &target)
+{
+    target = {};
+
+    for (int k = 0; k < 5; k++)
+        if (j["kind"].string() == AutoKindNames[k])
+            target.kind = AutoTarget::Kind(k);
+
+    const int index { int(j["index"].number(-1.0)) };
+
+    if (target.kind == AutoTarget::Kind::Send)
+    {
+        if (index < 0 || size_t(index) >= t.sends.size())
+            return false;
+
+        target.id = t.sends[size_t(index)].id;
+    }
+    else if (target.kind == AutoTarget::Kind::Plugin)
+    {
+        if (index >= int(t.plugins.size()))
+            return false;
+
+        target.id = index < 0 ? 0 : t.plugins[size_t(index)].id;
+        target.param = uint32_t(j["param"].number());
+    }
+
+    return true;
+}
+
+static void AutomationToJson(const Track &t, Json &jt)
+{
+    const bool any { std::any_of(t.automation.begin(), t.automation.end(), [](const AutoLane &l){ return !l.points.empty(); }) };
+
+    if (!any && t.autoMode == AutoMode::Read && t.autoShown == AutoTarget {} && t.autoSubLanes.empty())
+        return;
+
+    Json j { Json::Object() };
+    j.set("mode", AutoModeNames[int(t.autoMode)]);
+    j.set("shown", AutoTargetToJson(t, t.autoShown));
+
+    if (!t.autoSubLanes.empty())
+    {
+        Json subs { Json::Array() };
+
+        for (const AutoTarget &sub : t.autoSubLanes)
+            subs.push(AutoTargetToJson(t, sub));
+
+        j.set("subLanes", std::move(subs));
+        j.set("subLanesOpen", t.autoSubLanesOpen);
+    }
+
+    Json lanes { Json::Array() };
+
+    for (const AutoLane &l : t.automation)
+    {
+        if (l.points.empty())
+            continue;
+
+        Json jl { Json::Object() };
+        jl.set("target", AutoTargetToJson(t, l.target));
+        Json points { Json::Array() };
+
+        for (const AutoPoint &pt : l.points)
+        {
+            Json jp { Json::Array() };
+            jp.push((long long)pt.frame);
+            jp.push(double(std::round(pt.value * 1e6f) / 1e6f));
+
+            if (pt.curve != 0.f)
+                jp.push(double(pt.curve));
+
+            points.push(std::move(jp));
+        }
+
+        jl.set("points", std::move(points));
+        lanes.push(std::move(jl));
+    }
+
+    j.set("lanes", std::move(lanes));
+    jt.set("automation", std::move(j));
+}
+
+static void AutomationFromJson(Track &t, const Json &jt)
+{
+    const Json &j { jt["automation"] };
+
+    if (!j.isObject())
+        return;
+
+    for (int m = 0; m < 5; m++)
+        if (j["mode"].string("read") == AutoModeNames[m])
+            t.autoMode = AutoMode(m);
+
+    AutoTarget target;
+
+    if (AutoTargetFromJson(t, j["shown"], target))
+        t.autoShown = target;
+
+    for (const Json &js : j["subLanes"].items())
+        if (AutoTargetFromJson(t, js, target))
+            t.autoSubLanes.push_back(target);
+
+    t.autoSubLanesOpen = j["subLanesOpen"].boolean() && !t.autoSubLanes.empty();
+
+    for (const Json &jl : j["lanes"].items())
+    {
+        if (!AutoTargetFromJson(t, jl["target"], target) || t.lane(target))
+            continue;
+
+        AutoLane l;
+        l.target = target;
+
+        for (const Json &jp : jl["points"].items())
+        {
+            const auto &v { jp.items() };
+
+            if (v.size() < 2)
+                continue;
+
+            AutoPoint pt;
+            pt.frame = std::max<int64_t>(0, int64_t(v[0].number()));
+            pt.value = std::clamp(float(v[1].number()), 0.f, 1.f);
+            pt.curve = v.size() > 2 ? std::clamp(float(v[2].number()), -1.f, 1.f) : 0.f;
+            l.points.push_back(pt);
+        }
+
+        std::stable_sort(l.points.begin(), l.points.end(), [](const AutoPoint &a, const AutoPoint &b){ return a.frame < b.frame; });
+        t.automation.emplace_back(std::move(l));
+    }
+}
+
 /// Notes as [start, length, pitch, velocity] (ticks): short enough for thousands of them.
 static Json NotesToJson(const std::vector<Note> &notes)
 {
@@ -1212,6 +1405,9 @@ void Project::setTrackGain(uint64_t id, float db) noexcept
     t->gainDb = db;
     t->params->gain.store(DbToGain(db));
     changed(MixerCh);
+
+    if (controlMoved)
+        controlMoved(id, { AutoTarget::Kind::Volume }, DbToFader(db));
 }
 
 void Project::setTrackPan(uint64_t id, float pan) noexcept
@@ -1225,6 +1421,9 @@ void Project::setTrackPan(uint64_t id, float pan) noexcept
     t->pan = pan;
     t->params->pan.store(pan);
     changed(MixerCh);
+
+    if (controlMoved)
+        controlMoved(id, { AutoTarget::Kind::Pan }, (pan + 1.f) * 0.5f);
 }
 
 void Project::setTrackMute(uint64_t id, bool mute) noexcept
@@ -1237,6 +1436,9 @@ void Project::setTrackMute(uint64_t id, bool mute) noexcept
     t->mute = mute;
     t->params->mute.store(mute);
     changed(MixerCh);
+
+    if (controlMoved)
+        controlMoved(id, { AutoTarget::Kind::Mute }, mute ? 1.f : 0.f);
 }
 
 void Project::setTrackRecordEnabled(uint64_t id, bool enabled) noexcept
@@ -1781,6 +1983,12 @@ void Project::restore(ProjectState &&state)
                 t.recordEnabled = now->recordEnabled;
                 t.inputMonitoring = now->inputMonitoring;
 
+                // How its automation plays and is shown isn't either (its points are)
+                t.autoMode = now->autoMode;
+                t.autoShown = now->autoShown;
+                t.autoSubLanes = now->autoSubLanes;
+                t.autoSubLanesOpen = now->autoSubLanesOpen;
+
                 for (auto &send : t.sends)
                     for (const auto &nowSend : now->sends)
                         if (nowSend.id == send.id)
@@ -1791,6 +1999,7 @@ void Project::restore(ProjectState &&state)
     state.cycle = m_state.cycle;
     state.cycleStart = m_state.cycleStart;
     state.cycleEnd = m_state.cycleEnd;
+    state.autoView = m_state.autoView;
     m_state = std::move(state);
 
     if (!track(m_selectedTrack))
@@ -1922,6 +2131,9 @@ bool Project::save(const fs::path &path, std::string &error)
     cycle.set("end", (long long)m_state.cycleEnd);
     root.set("cycle", std::move(cycle));
 
+    if (m_state.autoView)
+        root.set("automationShown", true);
+
     // Each audio file once. Those in the project's folder (or below it) by their relative path, so
     // the folder can be moved
     std::map<const Source*, int> sourceIds;
@@ -2008,6 +2220,7 @@ bool Project::save(const fs::path &path, std::string &error)
         if (!t.sends.empty())
             jt.set("sends", SendsToJson(t.sends));
 
+        AutomationToJson(t, jt);
         tracks.push(std::move(jt));
     }
 
@@ -2033,6 +2246,7 @@ bool Project::save(const fs::path &path, std::string &error)
         if (!a.sends.empty())
             ja.set("sends", SendsToJson(a.sends));
 
+        AutomationToJson(a, ja);
         auxes.push(std::move(ja));
     }
 
@@ -2114,6 +2328,7 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
     out.cycle = root["cycle"]["enabled"].boolean();
     out.cycleStart = std::max<int64_t>(0, int64_t(root["cycle"]["start"].number()));
     out.cycleEnd = std::max(out.cycleStart, int64_t(root["cycle"]["end"].number()));
+    out.autoView = root["automationShown"].boolean();
 
     std::map<int, std::shared_ptr<const Source>> sources;
 
@@ -2203,6 +2418,9 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
         std::stable_sort(t.regions.begin(), t.regions.end(), [](const Region &a, const Region &b){ return a.position < b.position; });
         t.plugins = PluginsFromJson(jt["plugins"]); // Loaded by reset(), on the main thread
 
+        for (auto &slot : t.plugins)
+            slot.id = id++;
+
         // Projects from before formats: stereo if any region is (as they played)
         if (t.instrumentTrack())
             t.stereo = true;
@@ -2218,6 +2436,7 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
             t.input = { Route::None, 0 };
 
         t.sends = SendsFromJson(jt["sends"], id);
+        AutomationFromJson(t, jt);
         out.tracks.emplace_back(std::move(t));
     }
 
@@ -2240,7 +2459,12 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
             a.input = { Route::None, 0 };
 
         a.plugins = PluginsFromJson(ja["plugins"]);
+
+        for (auto &slot : a.plugins)
+            slot.id = id++;
+
         a.sends = SendsFromJson(ja["sends"], id);
+        AutomationFromJson(a, ja);
         out.auxes.emplace_back(std::move(a));
     }
 
@@ -2380,6 +2604,7 @@ void Compensate(MixSnapshot &snap)
         {
             const int64_t early { out(t) };
             int maxDelay { 0 };
+            t.early = early;
 
             const auto delayFor { [&](int64_t need) {
                 const int d { need < 0 ? 0 : int(early - need) };
@@ -2422,7 +2647,7 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
     snap->master = masterParams;
     snap->tracks.reserve(m_state.tracks.size());
 
-    const auto channel { [&snap](const Track &t) {
+    const auto channel { [this, &snap](const Track &t) {
         MixTrack mt;
         mt.id = t.id;
         mt.params = t.params;
@@ -2443,6 +2668,66 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
                 mt.plugins.emplace_back(slot.instance);
 
         snap->hasPlugins |= !mt.plugins.empty();
+
+        // Its automation, unless it's off
+        if (t.autoMode != AutoMode::Off)
+            for (const AutoLane &l : t.automation)
+            {
+                if (l.points.empty())
+                    continue;
+
+                MixAuto a;
+                a.kind = l.target.kind;
+                a.points = l.points;
+                a.live = l.live;
+                a.stepped = autoStepped(t, l.target);
+
+                if (a.kind == AutoTarget::Kind::Send)
+                {
+                    for (size_t i = 0; i < t.sends.size(); i++)
+                        if (t.sends[i].id == l.target.id)
+                            a.index = int(i);
+
+                    if (a.index < 0)
+                        continue;
+                }
+                else if (a.kind == AutoTarget::Kind::Plugin)
+                {
+                    int param;
+                    const ParamSource *source { autoSource(t, l.target, &param) };
+
+                    if (!source || param < 0)
+                        continue;
+
+                    // Its place among the inserts that are there (-1: the instrument)
+                    if (l.target.id != 0)
+                    {
+                        int k { 0 };
+
+                        for (const auto &slot : t.plugins)
+                        {
+                            if (slot.id == l.target.id)
+                                a.index = k;
+
+                            k += slot.instance ? 1 : 0;
+                        }
+
+                        if (a.index < 0)
+                            continue;
+                    }
+
+                    const PluginParam &p { source->params()[size_t(param)] };
+                    a.param = size_t(param);
+                    a.paramId = p.id;
+                    a.cookie = p.cookie;
+                    a.min = p.min;
+                    a.max = p.max;
+                }
+
+                mt.automation.emplace_back(std::move(a));
+                snap->automated = true;
+            }
+
         return mt;
     } };
 
@@ -2627,6 +2912,38 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
 
     snap->hasPlugins |= !snap->masterPlugins.empty();
     Compensate(*snap);
+
+    // How far ahead the automation is read: what the fader gets now was at the playhead plus the
+    // channel's compensation; what a plug-in gets, plus the latency of what comes after it
+    for (auto *list : { &snap->tracks, &snap->auxes })
+        for (MixTrack &t : *list)
+        {
+            if (t.automation.empty())
+                continue;
+
+            const int64_t instrument { t.instrument ? int64_t(t.instrument->latency()) : 0 };
+            int64_t inserts { 0 };
+
+            for (const auto &p : t.plugins)
+                inserts += p->latency();
+
+            for (MixAuto &a : t.automation)
+            {
+                a.offset = t.early;
+
+                if (a.kind != AutoTarget::Kind::Plugin)
+                    continue;
+
+                // From the input of the inserts: those after this one (and it) still delay it
+                int64_t after { inserts };
+
+                for (int k = 0; k < a.index && size_t(k) < t.plugins.size(); k++)
+                    after -= t.plugins[size_t(k)]->latency();
+
+                a.offset = t.early + (a.index < 0 ? instrument + inserts : after);
+            }
+        }
+
     return snap;
 }
 

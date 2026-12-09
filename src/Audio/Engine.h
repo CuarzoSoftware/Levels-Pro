@@ -1,6 +1,7 @@
 #ifndef LV_ENGINE_H
 #define LV_ENGINE_H
 
+#include <Audio/Automation.h>
 #include <Audio/Instrument.h>
 #include <Audio/MidiInput.h>
 #include <Audio/Source.h>
@@ -102,6 +103,16 @@ struct ChannelParams
     float rtGain[2] { 0.f, 0.f };
     float rtFader { 0.f }; ///< The fader alone (no pan): post fader sends
     bool rtPrimed { false };
+
+    // Audio thread only: what the automation sets this block, in place of the controls (-1, NaN: nothing)
+    float rtAutoGain { -1.f };
+    float rtAutoPan { NAN };
+    int8_t rtAutoMute { -1 };
+
+    /// The gain, pan and mute as they apply now: the automation's, or the controls' (audio thread).
+    float rtGainNow() const noexcept { return rtAutoGain >= 0.f ? rtAutoGain : gain.load(std::memory_order_relaxed); }
+    float rtPanNow() const noexcept { return std::isnan(rtAutoPan) ? pan.load(std::memory_order_relaxed) : rtAutoPan; }
+    bool rtMuteNow() const noexcept { return rtAutoMute >= 0 ? rtAutoMute > 0 : mute.load(std::memory_order_relaxed); }
 };
 
 /// Where a send takes the channel's audio from.
@@ -116,8 +127,10 @@ enum class SendMode : uint8_t
 struct SendParams
 {
     std::atomic<float> gain { 1.f }; ///< Linear; 0 while bypassed
+    std::atomic<bool> bypass { false };
     float rtGain { 0.f };
     bool rtPrimed { false };
+    float rtAutoGain { -1.f }; ///< Audio thread: the automation's level this block (-1: the control's)
 };
 
 struct MixSend
@@ -126,6 +139,26 @@ struct MixSend
     SendMode mode { SendMode::PostPan };
     std::shared_ptr<SendParams> params;
     int delay { 0 }; ///< Compensation: frames it's delayed by (MixTrack::delay)
+};
+
+/**
+ * @brief A lane of automation as the audio thread plays it (see Automation.h): what it moves, and
+ *        how far ahead of the playhead it's read (plug-in delay compensation: it moves what the
+ *        channel plays then).
+ */
+struct MixAuto
+{
+    AutoTarget::Kind kind { AutoTarget::Kind::Volume };
+    int index { -1 };            ///< Send: into MixTrack::sends. Plugin: into MixTrack::plugins (-1: the instrument)
+    size_t param { 0 };          ///< Plugin: the parameter's index…
+    uint32_t paramId { 0 };      ///< … its CLAP id and cookie
+    void *cookie { nullptr };
+    double min { 0.0 }, max { 1.0 };
+    bool stepped { false };      ///< Mute, stepped parameters: no line between points, a step
+    int64_t offset { 0 };
+    std::vector<AutoPoint> points;
+    std::shared_ptr<AutoLive> live;
+    mutable size_t hint { 0 };   ///< Audio thread: the segment played last
 };
 
 /* ------------------------------------------- Routing ------------------------------------------ */
@@ -251,6 +284,11 @@ struct MixTrack
     // Solo: a channel isn't silenced by others' solo if one it feeds (through buses) is soloed, nor
     // an aux if one that feeds it is. Point into the same snapshot.
     std::vector<const ChannelParams*> downstream, upstream;
+
+    /// Its automation (none with its mode Off), and how early what its fader gets comes (the
+    /// compensation: frames from the playhead to what's at the fader now).
+    std::vector<MixAuto> automation;
+    int64_t early { 0 };
 };
 
 /// A MIDI message recorded for a track, at the timeline frame of the buffer it was played in.
@@ -280,6 +318,7 @@ struct MixSnapshot
     double framesPerBeat { 24000.0 }; ///< The metronome's beats
     int beatsPerBar { 4 };
     int64_t latency { 0 };     ///< The longest compensation (the most a track leads): how far a bounce starts early
+    bool automated { false };  ///< A channel has automation: blocks are rendered in AutoBlock pieces at most
 };
 
 /**
@@ -314,8 +353,11 @@ public:
         process(snap, pos, frames, out, 2, envFrom, envTo, regions);
     }
 
-    /// Keeps the smoothed gains moving and the output silent while stopped.
-    void idle(const MixSnapshot &snap, int frames) noexcept;
+    /// Keeps the smoothed gains moving and the output silent while stopped (the automation at @p pos).
+    void idle(const MixSnapshot &snap, int64_t pos, int frames) noexcept;
+
+    /// The longest piece of a block rendered at once with automation: how often it's read.
+    static constexpr int AutoBlock { 128 };
 
     /// Stops the notes the regions started (the transport jumped or stopped, the notes changed):
     /// on the next block. @p leading: those of the tracks that play early too (not at the cycle's
@@ -344,6 +386,13 @@ public:
 private:
     const float *const *m_in { nullptr };
     int m_inChannels { 0 };
+
+    /// A block (or a piece of one, with automation) of process().
+    void render(const MixSnapshot &snap, int64_t pos, int frames, float *const *out, int channels,
+                float envFrom, float envTo, bool regions) noexcept;
+
+    /// Sets what @p track's automation moves, as it is at @p pos (rendering thread).
+    void automate(const MixTrack &track, int64_t pos) noexcept;
 
     /// The notes of @p track's MIDI regions starting or stopping in [@p pos, @p pos + @p frames),
     /// added to the @p n in m_events at @p at frames into the block. Their count.

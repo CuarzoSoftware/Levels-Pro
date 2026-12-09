@@ -644,6 +644,46 @@ void PluginInstance::setParam(size_t index, double value) noexcept
     m_queueHead.store(next, std::memory_order_release);
 }
 
+void PluginInstance::automateParam(size_t, uint32_t id, void *cookie, double value) noexcept
+{
+    // The latest value of each parameter: one event per block
+    for (int i = 0; i < m_automatedCount; i++)
+        if (m_automated[i].id == id)
+        {
+            m_automated[i].value = value;
+            return;
+        }
+
+    if (m_automatedCount < MaxAutomated)
+        m_automated[m_automatedCount++] = { id, cookie, value };
+}
+
+void PluginInstance::pushEdit(const Edit &edit) noexcept
+{
+    const uint32_t head { m_editsHead.load(std::memory_order_relaxed) }, next { (head + 1) % EditsSize };
+
+    // Full (the main thread isn't reading): dropped
+    if (next == m_editsTail.load(std::memory_order_acquire))
+        return;
+
+    m_edits[head] = edit;
+    m_editsHead.store(next, std::memory_order_release);
+}
+
+void PluginInstance::takeEdits(std::vector<Edit> &out)
+{
+    uint32_t tail { m_editsTail.load(std::memory_order_relaxed) };
+    const uint32_t head { m_editsHead.load(std::memory_order_acquire) };
+
+    while (tail != head)
+    {
+        out.push_back(m_edits[tail]);
+        tail = (tail + 1) % EditsSize;
+    }
+
+    m_editsTail.store(tail, std::memory_order_release);
+}
+
 std::vector<uint8_t> PluginInstance::saveState() const
 {
     std::vector<uint8_t> data;
@@ -861,6 +901,27 @@ void PluginInstance::process(float *left, float *right, int frames, const NoteEv
 
     m_queueTail.store(tail, std::memory_order_release);
 
+    // Then automation's (after the user's: it wins while it plays)
+    for (int i = 0; i < m_automatedCount && events.count < MaxEvents; i++)
+    {
+        const Change &c { m_automated[i] };
+        clap_event_param_value_t &e { events.list[events.count++].param };
+        e = {};
+        e.header.size = sizeof(e);
+        e.header.time = 0;
+        e.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        e.header.type = CLAP_EVENT_PARAM_VALUE;
+        e.param_id = c.id;
+        e.cookie = c.cookie;
+        e.note_id = -1;
+        e.port_index = -1;
+        e.channel = -1;
+        e.key = -1;
+        e.value = c.value;
+    }
+
+    m_automatedCount = 0;
+
     for (int i = 0; i < midiCount && events.count < MaxEvents; i++)
     {
         clap_event_midi_t &e { events.list[events.count++].midi };
@@ -897,10 +958,29 @@ void PluginInstance::process(float *left, float *right, int frames, const NoteEv
         return i < e->count ? &e->list[i].header : nullptr;
     };
 
-    // What the plug-in says back (its own parameter moves) isn't needed: views read the values
+    // What the plug-in says back: the user's edits in its interface (views read the values; automation
+    // writes them, and leaves the parameter alone while it's held)
     clap_output_events_t out;
-    out.ctx = nullptr;
-    out.try_push = [](const clap_output_events_t *, const clap_event_header_t *) { return true; };
+    out.ctx = this;
+    out.try_push = [](const clap_output_events_t *list, const clap_event_header_t *h) {
+        if (h->space_id != CLAP_CORE_EVENT_SPACE_ID)
+            return true;
+
+        auto *self { static_cast<PluginInstance*>(list->ctx) };
+
+        if (h->type == CLAP_EVENT_PARAM_VALUE)
+        {
+            const auto *e { reinterpret_cast<const clap_event_param_value_t*>(h) };
+            self->pushEdit({ Edit::Value, e->param_id, e->value });
+        }
+        else if (h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN || h->type == CLAP_EVENT_PARAM_GESTURE_END)
+        {
+            const auto *e { reinterpret_cast<const clap_event_param_gesture_t*>(h) };
+            self->pushEdit({ h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN ? Edit::Begin : Edit::End, e->param_id, 0.0 });
+        }
+
+        return true;
+    };
 
     constexpr size_t MaxPorts { 8 };
     clap_audio_buffer_t inputs[MaxPorts] {}, outputs[MaxPorts] {};

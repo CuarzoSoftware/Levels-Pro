@@ -43,7 +43,7 @@ Session::Session() noexcept
     project.onChanged.subscribe(this, [this](uint32_t changes){
         // The tempo too: looped regions end at a bar. The selection: with input monitoring for
         // the selected track only
-        if (changes & (Project::Structure | Project::Regions | Project::Tempo | Project::Plugins | Project::Routing | Project::Notes) ||
+        if (changes & (Project::Structure | Project::Regions | Project::Tempo | Project::Plugins | Project::Routing | Project::Notes | Project::Automation) ||
             (changes & Project::Selection && settings.focusedMonitoring))
             publish();
 
@@ -53,6 +53,8 @@ Session::Session() noexcept
         if (changes & Project::Cycle)
             engine.setCycle(project.state().cycle, project.state().cycleStart, project.state().cycleEnd);
     });
+
+    project.controlMoved = [this](uint64_t trackId, const AutoTarget &target, float value){ controlChanged(trackId, target, value); };
 
     m_timer.setCallback([this](CZTimer *timer){
         tick();
@@ -288,7 +290,10 @@ bool Session::record() noexcept
     engine.record(countIn);
 
     if (!wasPlaying)
+    {
         engine.play();
+        startedPlaying();
+    }
 
     onTransportChanged.notify();
     return true;
@@ -581,6 +586,7 @@ void Session::play() noexcept
         engine.locate(s.cycleStart);
 
     engine.play();
+    startedPlaying();
     onTransportChanged.notify();
 }
 
@@ -591,6 +597,7 @@ void Session::stop() noexcept
 
     engine.pause();
     finishRecording();
+    finishPasses();
     onTransportChanged.notify();
 }
 
@@ -608,7 +615,15 @@ void Session::locate(int64_t frame) noexcept
     if (m_recording)
         stop();
 
+    // What's being written ends where the playhead was; the controls moved while stopped follow
+    // their automation again from where it goes (Write goes on writing from there)
+    finishPasses(false);
+    releaseStoppedHolds();
     engine.locate(std::max<int64_t>(0, frame));
+
+    if (playing())
+        startedPlaying();
+
     onTick.notify();
 }
 
@@ -688,6 +703,8 @@ void Session::tick() noexcept
         drainMidi();
     }
 
+    drainPluginEdits();
+    writeAutomation();
     updateLatency();
 
     if (const std::bitset<128> keys { engine.midiKeys() }; keys != m_midiKeys)
@@ -771,6 +788,409 @@ void Session::stopNotes() noexcept
     for (int k = 0; k < 128; k++)
         if (m_liveKeys.test(size_t(k)))
             playNote(k, 0);
+}
+
+}
+
+namespace LV
+{
+
+/* ------------------------------------------ Automation ----------------------------------------- */
+
+bool Session::autoPlays(const Track &track, const AutoTarget &target) const noexcept
+{
+    const AutoLane *l { track.lane(target) };
+    return track.autoMode != AutoMode::Off && l && !l->points.empty() && !l->live->touched.load(std::memory_order_relaxed);
+}
+
+float Session::autoValueNow(const Track &track, const AutoTarget &target) const
+{
+    if (autoPlays(track, target))
+    {
+        // What the audio thread plays (it knows the delay compensation), or the lane here
+        const AutoLane &l { *track.lane(target) };
+
+        if (const float v { l.live->value.load(std::memory_order_relaxed) }; v >= 0.f)
+            return v;
+
+        return AutoValueAt(l.points, playhead(), project.autoStepped(track, target));
+    }
+
+    return project.autoControlValue(track, target);
+}
+
+Session::AutoPass *Session::pass(uint64_t trackId, const AutoTarget &target) noexcept
+{
+    for (auto &p : m_passes)
+        if (p.trackId == trackId && p.target == target)
+            return &p;
+
+    return nullptr;
+}
+
+Session::AutoPass *Session::startPass(uint64_t trackId, const AutoTarget &target, float value) noexcept
+{
+    AutoLane *l { project.autoLane(trackId, target) };
+
+    if (!l)
+        return nullptr;
+
+    const int64_t at { playhead() };
+    AutoPass p;
+    p.trackId = trackId;
+    p.target = target;
+    p.from = at;
+    p.before = l->points;
+    p.value = value;
+
+    // From what was there: the lane's value where it starts (a lane without points: the control's
+    // value before, from the project's start, as it sounded so far)
+    if (l->points.empty())
+    {
+        const Track *t { project.track(trackId) };
+        const float was { t ? project.autoControlValue(*t, target) : value };
+        p.from = 0;
+        p.points.push_back({ 0, was });
+        p.points.push_back({ at, was });
+    }
+    else if (const Track *t { project.track(trackId) })
+        p.points.push_back({ at, AutoValueAt(l->points, at, project.autoStepped(*t, target)) });
+
+    p.points.push_back({ at, value });
+
+    // The control as the user sets it from now on, not the lane (the audio thread leaves it alone)
+    l->live->touched.store(true, std::memory_order_relaxed);
+
+    // Shown on the track's lane (like Logic: what's written is what's shown)
+    if (project.autoView())
+        if (const Track *t { project.track(trackId) }; t && !(t->autoShown == target) &&
+            std::find(t->autoSubLanes.begin(), t->autoSubLanes.end(), target) == t->autoSubLanes.end())
+            project.showAutomation(trackId, target);
+
+    m_passes.push_back(std::move(p));
+    return &m_passes.back();
+}
+
+void Session::touchControl(uint64_t trackId, const AutoTarget &target, bool down) noexcept
+{
+    const Track *t { project.track(trackId) };
+
+    if (!t)
+        return;
+
+    if (!playing() || !AutoModeWrites(t->autoMode))
+        return;
+
+    AutoPass *p { pass(trackId, target) };
+
+    if (down)
+    {
+        if (!p)
+        {
+            // From what plays now: the control takes the automation's value (it moves from there)
+            const float now { autoValueNow(*t, target) };
+
+            if (autoPlays(*t, target))
+            {
+                const auto moved { project.controlMoved };
+                project.controlMoved = nullptr;
+                project.setAutoControlValue(trackId, target, now);
+                project.controlMoved = moved;
+            }
+
+            p = startPass(trackId, target, now);
+        }
+
+        if (p)
+            p->held = true;
+
+        return;
+    }
+
+    if (!p)
+        return;
+
+    p->held = false;
+
+    // Touch: back to what was there (Latch and Write go on until the transport stops)
+    if (t->autoMode == AutoMode::Touch)
+        finishPass(size_t(p - m_passes.data()), playhead(), true);
+}
+
+void Session::controlChanged(uint64_t trackId, const AutoTarget &target, float value) noexcept
+{
+    Track *t { project.track(trackId) };
+
+    if (!t)
+        return;
+
+    if (!playing())
+    {
+        // Stopped: modes are ignored. A control with automation stays as it's set until playing
+        // starts or the playhead moves (then it follows its automation again, like Logic's)
+        if (t->autoMode != AutoMode::Off)
+            if (AutoLane *l { t->lane(target) }; l && !l->points.empty() && !l->live->touched.exchange(true))
+                m_stoppedHolds.push_back(l->live);
+
+        return;
+    }
+
+    if (!AutoModeWrites(t->autoMode))
+        return;
+
+    AutoPass *p { pass(trackId, target) };
+
+    if (!p)
+    {
+        // Moved without being held (a click, the wheel, a switch): Latch and Write go on from
+        // here; Touch writes it at the playhead and goes back
+        p = startPass(trackId, target, value);
+
+        if (!p)
+            return;
+
+        if (t->autoMode == AutoMode::Touch && target.kind != AutoTarget::Kind::Mute)
+        {
+            finishPass(size_t(p - m_passes.data()), playhead(), true);
+            return;
+        }
+    }
+
+    const int64_t at { std::max(playhead(), p->points.empty() ? p->from : p->points.back().frame) };
+
+    // The old value held up to here (a switch steps; a control left still, then moved, too)
+    if (!p->points.empty() && p->points.back().value != value &&
+        (project.autoStepped(*t, target) || at - p->points.back().frame > int64_t(0.05 * project.sampleRate())))
+        p->points.push_back({ at, p->points.back().value });
+
+    p->points.push_back({ at, value });
+    p->value = value;
+}
+
+void Session::writeAutomation() noexcept
+{
+    // A track turned to Write while playing: it writes from here
+    if (playing() && !m_bouncing)
+        for (const auto *list : { &project.tracks(), &project.auxes() })
+            for (const auto &t : *list)
+                if (t.autoMode == AutoMode::Write && std::find(m_writing.begin(), m_writing.end(), t.id) == m_writing.end())
+                {
+                    startWritePasses(false);
+                    break;
+                }
+
+    if (m_passes.empty())
+    {
+        m_lastWritePos = -1;
+        return;
+    }
+
+    // Stopped some other way (a bounce, the end): done
+    if (!playing())
+    {
+        finishPasses();
+        return;
+    }
+
+    const int64_t now { playhead() };
+
+    // Gone back (the cycle went round, a jump): what was written ends where it got to, and what's
+    // still held (or latched) goes on from here
+    if (m_lastWritePos >= 0 && now < m_lastWritePos)
+    {
+        const int64_t end { m_lastWritePos };
+        std::vector<std::tuple<uint64_t, AutoTarget, float, bool>> again;
+
+        for (const auto &p : m_passes)
+            again.emplace_back(p.trackId, p.target, p.value, p.held);
+
+        while (!m_passes.empty())
+            finishPass(m_passes.size() - 1, end, false);
+
+        for (const auto &[trackId, target, value, held] : again)
+            if (AutoPass *p { startPass(trackId, target, value) })
+                p->held = held;
+    }
+
+    // The value held goes on being written (a point per tick while it changes, the last one at the end)
+    for (auto &p : m_passes)
+        if (!p.points.empty() && now > p.points.back().frame && p.points.back().value != p.value)
+            p.points.push_back({ now, p.value });
+
+    m_lastWritePos = now;
+}
+
+void Session::finishPass(size_t index, int64_t end, bool ramp) noexcept
+{
+    if (index >= m_passes.size())
+        return;
+
+    AutoPass p { std::move(m_passes[index]) };
+    m_passes.erase(m_passes.begin() + long(index));
+    Track *t { project.track(p.trackId) };
+
+    if (AutoLane *l { t ? t->lane(p.target) : nullptr })
+        l->live->touched.store(false, std::memory_order_relaxed);
+
+    if (!t || p.points.empty())
+        return;
+
+    end = std::max(end, p.points.back().frame);
+    std::vector<AutoPoint> points { std::move(p.points) };
+    points.push_back({ end, p.value });
+    int64_t to { end };
+
+    // Touch: back to what was there, over the ramp time. Latch and Write: right there, if there's
+    // more of it ahead (else the lane holds the last value)
+    if (ramp && !p.before.empty())
+    {
+        to = end + int64_t(RampSeconds * project.sampleRate());
+        points.push_back({ to, AutoValueAt(p.before, to, project.autoStepped(*t, p.target)) });
+    }
+    else if (!p.before.empty() && p.before.back().frame > end)
+        points.push_back({ end, AutoValueAt(p.before, end, project.autoStepped(*t, p.target)) });
+
+    // Fewer points: those on the line between their neighbours (within a hair) go
+    std::vector<AutoPoint> thin;
+
+    // The same point twice: once
+    points.erase(std::unique(points.begin(), points.end(), [](const AutoPoint &a, const AutoPoint &b){
+        return a.frame == b.frame && a.value == b.value; }), points.end());
+
+    for (size_t i = 0; i < points.size(); i++)
+    {
+        if (i > 0 && i + 1 < points.size() && !thin.empty())
+        {
+            const AutoPoint &a { thin.back() }, &b { points[i] }, &c { points[i + 1] };
+            const double span { double(c.frame - a.frame) };
+            const float expected { span > 0.0 ? a.value + (c.value - a.value) * float(double(b.frame - a.frame) / span) : a.value };
+
+            if (std::abs(expected - b.value) < 0.002f && b.frame != a.frame && b.frame != c.frame)
+                continue;
+        }
+
+        thin.push_back(points[i]);
+    }
+
+    project.pushUndo();
+    project.writeAutomation(p.trackId, p.target, p.from, to, thin);
+}
+
+void Session::finishPasses(bool stopped) noexcept
+{
+    const int64_t end { m_lastWritePos >= 0 ? m_lastWritePos : playhead() };
+
+    while (!m_passes.empty())
+        finishPass(m_passes.size() - 1, end, false);
+
+    m_lastWritePos = -1;
+
+    if (!stopped)
+        return;
+
+    // Write turns into Touch once it played (Logic's "Write mode changes to")
+    bool any { false };
+
+    for (const uint64_t id : m_writing)
+        if (Track *t { project.track(id) }; t && t->autoMode == AutoMode::Write)
+        {
+            t->autoMode = AutoMode::Touch;
+            any = true;
+        }
+
+    m_writing.clear();
+
+    if (any)
+        project.changed(Project::Automation);
+}
+
+void Session::startedPlaying() noexcept
+{
+    releaseStoppedHolds();
+    m_lastWritePos = playhead();
+    startWritePasses(true);
+}
+
+void Session::startWritePasses(bool all) noexcept
+{
+    // Write: every lane with points is written over from here, with its control as it is (the
+    // value it plays here, until it's moved). Not @p all: the tracks that just turned to Write
+    for (auto *list : { &project.tracks(), &project.auxes() })
+        for (auto &t : *list)
+        {
+            if (t.autoMode != AutoMode::Write)
+                continue;
+
+            if (std::find(m_writing.begin(), m_writing.end(), t.id) == m_writing.end())
+                m_writing.push_back(t.id);
+            else if (!all)
+                continue;
+
+            std::vector<AutoTarget> targets;
+
+            for (const auto &l : t.automation)
+                if (!l.points.empty())
+                    targets.push_back(l.target);
+
+            for (const AutoTarget &target : targets)
+            {
+                const AutoLane *l { t.lane(target) };
+                const float v { AutoValueAt(l->points, playhead(), project.autoStepped(t, target)) };
+                const auto moved { project.controlMoved };
+                project.controlMoved = nullptr;
+                project.setAutoControlValue(t.id, target, v);
+                project.controlMoved = moved;
+                startPass(t.id, target, v);
+            }
+        }
+}
+
+void Session::releaseStoppedHolds() noexcept
+{
+    for (const auto &live : m_stoppedHolds)
+        live->touched.store(false, std::memory_order_relaxed);
+
+    m_stoppedHolds.clear();
+}
+
+void Session::drainPluginEdits() noexcept
+{
+    // What the user did in the plug-ins' own interfaces: holds and values of their parameters
+    for (auto &t : project.tracks())
+    {
+        const auto drain { [&](ParamSource *source, uint64_t slotId) {
+            if (!source)
+                return;
+
+            m_edits.clear();
+            source->takeEdits(m_edits);
+
+            for (const auto &e : m_edits)
+            {
+                const AutoTarget target { AutoTarget::Kind::Plugin, slotId, e.id };
+
+                if (e.type != ParamSource::Edit::Value)
+                {
+                    touchControl(t.id, target, e.type == ParamSource::Edit::Begin);
+                    continue;
+                }
+
+                const int index { source->paramIndexOf(e.id) };
+
+                if (index < 0)
+                    continue;
+
+                const PluginParam &p { source->params()[size_t(index)] };
+                controlChanged(t.id, target, p.max > p.min ? float(std::clamp((e.value - p.min) / (p.max - p.min), 0.0, 1.0)) : 0.f);
+            }
+        } };
+
+        if (t.instrumentTrack())
+            drain(t.instrument.instance.get(), 0);
+
+        for (auto &slot : t.plugins)
+            drain(slot.instance.get(), slot.id);
+    }
 }
 
 }

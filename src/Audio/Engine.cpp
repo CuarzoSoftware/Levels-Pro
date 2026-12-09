@@ -99,8 +99,8 @@ inline float AddGliding(float *dest, const float *src, int frames, float current
 void Targets(ChannelParams &p, bool stereo, bool silenced, float target[2]) noexcept
 {
     float l, r;
-    PanGains(p.pan.load(std::memory_order_relaxed), stereo, l, r);
-    const float g { silenced ? 0.f : p.gain.load(std::memory_order_relaxed) };
+    PanGains(p.rtPanNow(), stereo, l, r);
+    const float g { silenced ? 0.f : p.rtGainNow() };
     target[0] = g * l;
     target[1] = g * r;
 
@@ -116,7 +116,8 @@ void Targets(ChannelParams &p, bool stereo, bool silenced, float target[2]) noex
 // A send's level: nothing while its channel is silenced
 float SendTarget(SendParams &s, bool silenced) noexcept
 {
-    const float target { silenced ? 0.f : s.gain.load(std::memory_order_relaxed) };
+    const float target { silenced || s.bypass.load(std::memory_order_relaxed) ? 0.f :
+                         s.rtAutoGain >= 0.f ? s.rtAutoGain : s.gain.load(std::memory_order_relaxed) };
 
     if (!s.rtPrimed)
     {
@@ -151,7 +152,7 @@ bool Silenced(const MixTrack &t, bool anySolo) noexcept
 {
     const ChannelParams &p { *t.params };
 
-    if (p.mute.load(std::memory_order_relaxed))
+    if (p.rtMuteNow())
         return true;
 
     return anySolo && !p.solo.load(std::memory_order_relaxed) && !AnySolo(t.downstream) && !AnySolo(t.upstream);
@@ -316,6 +317,45 @@ void Mixer::process(const MixSnapshot &snap, int64_t pos, int frames, float *con
 {
     frames = std::min(frames, int(MaxBlock));
     channels = std::clamp(channels, 0, MaxDeviceChannels);
+
+    if (!snap.automated || frames <= AutoBlock)
+    {
+        render(snap, pos, frames, out, channels, envFrom, envTo, regions);
+        return;
+    }
+
+    // Automation is read once per piece: in pieces of AutoBlock frames at most (the outputs, the
+    // inputs and the envelope split with them)
+    const float *const *in { m_in };
+    float *pieceOut[MaxDeviceChannels];
+    const float *pieceIn[MaxDeviceChannels];
+
+    for (int done = 0; done < frames; )
+    {
+        const int n { std::min(frames - done, AutoBlock) };
+
+        for (int c = 0; c < channels; c++)
+            pieceOut[c] = out[c] + done;
+
+        if (in)
+        {
+            for (int c = 0; c < m_inChannels; c++)
+                pieceIn[c] = in[c] + done;
+
+            m_in = pieceIn;
+        }
+
+        const float from { envFrom + (envTo - envFrom) * float(done) / float(frames) };
+        const float to { envFrom + (envTo - envFrom) * float(done + n) / float(frames) };
+        render(snap, pos + done, n, pieceOut, channels, from, to, regions);
+        done += n;
+    }
+
+    m_in = in;
+}
+
+void Mixer::render(const MixSnapshot &snap, int64_t pos, int frames, float *const *out, int channels, float envFrom, float envTo, bool regions) noexcept
+{
     const float coeff { std::min(1.f, 156.825f / float(snap.sampleRate)) };
     const bool anySolo { AnySolo(snap) };
 
@@ -343,7 +383,7 @@ void Mixer::process(const MixSnapshot &snap, int64_t pos, int frames, float *con
 
     ChannelParams &m { *snap.master };
     float target[2];
-    Targets(m, true, m.mute.load(std::memory_order_relaxed), target);
+    Targets(m, true, m.rtMuteNow(), target);
 
     for (int c = 0; c < 2; c++)
     {
@@ -361,10 +401,11 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
                     bool regions, float *const *out, int channels) noexcept
 {
     ChannelParams &p { *track.params };
+    automate(track, pos);
     const bool silenced { Silenced(track, anySolo) };
     float target[2];
     Targets(p, track.stereo, silenced, target);
-    const float faderTarget { silenced ? 0.f : p.gain.load(std::memory_order_relaxed) };
+    const float faderTarget { silenced ? 0.f : p.rtGainNow() };
 
     // Nothing to hear and nothing fading out (sends: a pre fader one may be heard with the fader
     // down). Instruments always play: their notes must start and stop when they should
@@ -739,6 +780,78 @@ int Mixer::collectNotes(const MixTrack &track, int64_t pos, int frames, int at0,
     return n;
 }
 
+void Mixer::automate(const MixTrack &track, int64_t pos) noexcept
+{
+    ChannelParams &p { *track.params };
+    p.rtAutoGain = -1.f;
+    p.rtAutoPan = NAN;
+    p.rtAutoMute = -1;
+
+    if (track.automation.empty())
+        return;
+
+    for (const MixSend &send : track.sends)
+        send.params->rtAutoGain = -1.f;
+
+    for (const MixAuto &a : track.automation)
+    {
+        // Held by the user (writing it): the control is as they set it
+        if (a.live->touched.load(std::memory_order_relaxed))
+            continue;
+
+        // What the channel plays then (its compensation), going round the cycle like it does
+        int64_t at { pos + a.offset };
+
+        if (m_cycleOn && pos < m_cycleEnd && at >= m_cycleEnd)
+            at = m_cycleStart + (at - m_cycleEnd) % (m_cycleEnd - m_cycleStart);
+
+        const float v { AutoValueAt(a.points, at, a.stepped, &a.hint) };
+
+        if (v < 0.f)
+            continue;
+
+        a.live->value.store(v, std::memory_order_relaxed);
+
+        switch (a.kind)
+        {
+        case AutoTarget::Kind::Volume:
+            p.rtAutoGain = DbToGain(FaderToDb(v));
+            break;
+        case AutoTarget::Kind::Pan:
+            p.rtAutoPan = std::clamp(v * 2.f - 1.f, -1.f, 1.f);
+            break;
+        case AutoTarget::Kind::Mute:
+            p.rtAutoMute = v >= 0.5f ? 1 : 0;
+            break;
+        case AutoTarget::Kind::Send:
+            if (a.index >= 0 && size_t(a.index) < track.sends.size())
+                track.sends[size_t(a.index)].params->rtAutoGain = DbToGain(FaderToDb(v));
+            break;
+        case AutoTarget::Kind::Plugin:
+        {
+            ParamSource *source { a.index < 0 ? static_cast<ParamSource*>(track.instrument.get()) :
+                                  size_t(a.index) < track.plugins.size() ? track.plugins[size_t(a.index)].get() : nullptr };
+
+            if (!source)
+                break;
+
+            double value { a.min + double(v) * (a.max - a.min) };
+
+            if (a.stepped)
+                value = std::round(value);
+
+            // Sent when it changes (a plug-in gets it as an event at the start of its next block)
+            if (float(value) != a.live->rtSent)
+            {
+                a.live->rtSent = float(value);
+                source->automateParam(a.param, a.paramId, a.cookie, value);
+            }
+            break;
+        }
+        }
+    }
+}
+
 void Mixer::ReleaseNotes(const MixSnapshot &snap, bool leading) noexcept
 {
     for (const MixTrack &t : snap.tracks)
@@ -746,9 +859,14 @@ void Mixer::ReleaseNotes(const MixSnapshot &snap, bool leading) noexcept
             t.instrument->releaseRegionNotes();
 }
 
-void Mixer::idle(const MixSnapshot &snap, int) noexcept
+void Mixer::idle(const MixSnapshot &snap, int64_t pos, int) noexcept
 {
     const bool anySolo { AnySolo(snap) };
+
+    // The automation as it is at the playhead first: a mute there silences in the solo chains too
+    for (const auto *list : { &snap.tracks, &snap.auxes })
+        for (const MixTrack &track : *list)
+            automate(track, pos);
 
     for (const auto *list : { &snap.tracks, &snap.auxes })
         for (const MixTrack &track : *list)
@@ -759,7 +877,7 @@ void Mixer::idle(const MixSnapshot &snap, int) noexcept
             Targets(p, track.stereo, silenced, target);
             p.rtGain[0] = target[0];
             p.rtGain[1] = target[1];
-            p.rtFader = silenced ? 0.f : p.gain.load(std::memory_order_relaxed);
+            p.rtFader = silenced ? 0.f : p.rtGainNow();
 
             for (const MixSend &send : track.sends)
                 send.params->rtGain = SendTarget(*send.params, silenced);
@@ -767,7 +885,7 @@ void Mixer::idle(const MixSnapshot &snap, int) noexcept
 
     ChannelParams &m { *snap.master };
     float target[2];
-    Targets(m, true, m.mute.load(std::memory_order_relaxed), target);
+    Targets(m, true, m.rtMuteNow(), target);
     m.rtGain[0] = target[0];
     m.rtGain[1] = target[1];
 }
@@ -1352,7 +1470,7 @@ void Engine::process(float *out, int frames) noexcept
         }
 
         if (m_current && !run)
-            m_mixer.idle(*m_current, frames);
+            m_mixer.idle(*m_current, pos, frames);
 
         m_wasPlaying = false;
         return;

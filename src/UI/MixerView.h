@@ -134,6 +134,10 @@ private:
     uint64_t m_dragging { 0 }; // The send whose knob is being dragged
     int m_hovered { -1 };      // The send whose button the pointer is over: it shows its menu's arrow
     float m_dragStartY { 0.f }, m_dragStartPos { 0.f };
+    std::vector<float> m_shownLevels; // The knobs as drawn (automation moves them)
+public:
+    /// Redraws if automation moved a knob.
+    void update() noexcept;
 };
 
 /**
@@ -161,6 +165,26 @@ private:
 };
 
 /**
+ * @brief A channel strip's automation mode, below its output slot (like Logic's): Off, Read,
+ *        Touch, Latch or Write, in the mode's color. A click opens the menu of modes.
+ */
+class AutoModeSlot final : public Canvas
+{
+public:
+    static constexpr float Height { 17.f };
+    AutoModeSlot(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
+    void sync() noexcept { redraw(); }
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+
+private:
+    Session &m_session;
+    uint64_t m_id;
+};
+
+/**
  * @brief A channel strip of the mixer: a track's, or the master's (Stereo Out: trackId 0).
  *
  * From top to bottom: the input slot, the Audio FX slots, the sends, the output slot, icon, pan knob, the fader's gain and the peak level (click it to clear it),
@@ -182,7 +206,7 @@ public:
 
     /// Where its parts are (global coordinates, in points): the middle of a row (of the first one
     /// of the inserts and sends), and the fader's box. For the Mixer's label column.
-    struct Rows { float input, inserts, sends, output, pan, values; SkRect fader; };
+    struct Rows { float input, inserts, sends, output, automation, pan, values; SkRect fader; };
     Rows rows() const noexcept;
 
 protected:
@@ -198,6 +222,7 @@ private:
     InsertSlots m_inserts { m_session, m_id, this };
     SendSlots m_sends { m_session, m_id, this, m_inInspector };
     IOSlot m_outputSlot { m_session, m_id, false, this };
+    AutoModeSlot m_autoSlot { m_session, m_id, this };
     TrackIcon m_icon { this };
     CZ::AKContainer m_panBox { YGFlexDirectionRow, false, this };
     Knob m_pan { 38.f, &m_panBox };
@@ -227,7 +252,7 @@ private:
 class MixerLabels final : public Canvas
 {
 public:
-    static constexpr float Width { 66.f };
+    static constexpr float Width { 74.f };
     MixerLabels(const ChannelStrip &reference, CZ::AKNode *parent) noexcept;
 
 protected:

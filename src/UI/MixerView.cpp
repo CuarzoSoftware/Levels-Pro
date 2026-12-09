@@ -231,6 +231,30 @@ int SendSlots::Rows(Project &project) noexcept
     return int(most) + 1;
 }
 
+void SendSlots::update() noexcept
+{
+    const Track *t { m_session.project.track(m_id) };
+
+    if (!t)
+        return;
+
+    std::vector<float> levels;
+
+    for (const Send &send : t->sends)
+    {
+        const AutoTarget target { AutoTarget::Kind::Send, send.id };
+        levels.push_back(m_session.autoPlays(*t, target) ? m_session.autoValueNow(*t, target) : DbToFader(send.levelDb));
+    }
+
+    // Only those drawn with a level are compared (an empty slot draws none)
+    std::erase_if(levels, [](float v){ return v <= 0.f; });
+    std::vector<float> shown { m_shownLevels };
+    std::erase_if(shown, [](float v){ return v <= 0.f; });
+
+    if (levels != shown)
+        redraw();
+}
+
 void SendSlots::sync() noexcept
 {
     layout().setHeight(float(Rows(m_session.project)) * (RowHeight + Gap) - Gap);
@@ -268,6 +292,16 @@ void SendSlots::draw(SkCanvas &c, const SkSize &s)
     const float buttonWidth { s.width() - KnobWidth - 1.f };
     SkPaint paint;
     paint.setAntiAlias(true);
+    const Track *track { m_session.project.track(m_id) };
+    m_shownLevels.clear();
+
+    // What automation plays, else the level
+    const auto sendPos = [&](const Send &send) {
+        const AutoTarget target { AutoTarget::Kind::Send, send.id };
+        const float pos { track && m_session.autoPlays(*track, target) ? m_session.autoValueNow(*track, target) : DbToFader(send.levelDb) };
+        m_shownLevels.push_back(pos);
+        return pos;
+    };
 
     // The level knob, like Logic's: a wide dark band with the level on it in green, around a light disc
     const auto knob = [&](float y, const Send &send) {
@@ -280,7 +314,7 @@ void SendSlots::draw(SkCanvas &c, const SkSize &s)
         c.drawCircle(centre, r, paint);
 
         // The level: from the bottom left, the fader's law (0 dB at three quarters)
-        if (const float pos { DbToFader(send.levelDb) }; pos > 0.f)
+        if (const float pos { sendPos(send) }; pos > 0.f)
         {
             const float mid { r - band * 0.5f };
             paint.setStyle(SkPaint::kStroke_Style);
@@ -370,6 +404,7 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
     {
         if (m_dragging)
         {
+            m_session.touchControl(m_id, { AutoTarget::Kind::Send, m_dragging }, false);
             m_dragging = 0;
             grabPointer(false);
             redraw();
@@ -410,6 +445,19 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
             m_dragging = sendId;
             m_dragStartY = AKApp::Get()->pointer().pos().y();
             m_dragStartPos = DbToFader(send.levelDb);
+
+            // Automation writes meanwhile (from what it plays: the level takes it)
+            if (const Track *t { m_session.project.track(m_id) })
+            {
+                const AutoTarget target { AutoTarget::Kind::Send, sendId };
+                const bool plays { m_session.autoPlays(*t, target) };
+                const float now { m_session.autoValueNow(*t, target) };
+                m_session.touchControl(m_id, target, true);
+
+                if (plays)
+                    m_dragStartPos = now;
+            }
+
             grabPointer(true);
             redraw();
             return;
@@ -847,6 +895,83 @@ void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 /* ----------------------------------------- ChannelStrip ---------------------------------------- */
 
+/* ---------------------------------------- AutoModeSlot ----------------------------------------- */
+
+AutoModeSlot::AutoModeSlot(Session &session, uint64_t trackId, AKNode *parent) noexcept :
+    Canvas(parent), m_session(session), m_id(trackId)
+{
+    layout().setHeight(Height);
+    layout().setFlexShrink(0.f);
+    layout().setMargin(YGEdgeBottom, 4.f);
+
+    // Stereo Out has none: just the room, so the strips line up
+    if (m_id == 0)
+        setInputRegion(&NoInput);
+    else
+        QuickHelp::Set(this, "Automation Mode", "How the channel's automation plays and records. Off: it's ignored. Read: it moves the controls. "
+                                                "Touch: moving a control while playing records it, and letting go goes back to what was there. "
+                                                "Latch: like Touch, but the last value stays until you stop. Write: records over everything as it plays.");
+}
+
+void AutoModeSlot::draw(SkCanvas &c, const SkSize &s)
+{
+    const Track *t { m_id ? m_session.project.track(m_id) : nullptr };
+
+    if (!t)
+        return;
+
+    // Like the header's popup: the mode's color (Read: green text without automation, a green box with it)
+    const bool any { std::any_of(t->automation.begin(), t->automation.end(), [](const AutoLane &l){ return !l.points.empty(); }) };
+    SkColor fill { IOSlotFill }, text { Text };
+
+    switch (t->autoMode)
+    {
+    case AutoMode::Off: text = TextSecondary; break;
+    case AutoMode::Read:
+        if (any)
+            fill = AutoReadOn;
+        else
+            text = AutoReadText;
+        break;
+    case AutoMode::Touch: fill = AutoTouch; break;
+    case AutoMode::Latch: fill = AutoLatch; break;
+    case AutoMode::Write: fill = AutoWrite; break;
+    }
+
+    const SkRect rect { SkRect::MakeWH(s.width(), s.height() - 1.f) };
+    DrawPlate(c, rect, fill);
+    const SkFont font { Font(9.5f, Weight::Medium) };
+    DrawText(c, AutoModeName(t->autoMode), s.width() * 0.5f, CenterBaseline(font, 0.f, rect.height()), font, text, Align::Center);
+}
+
+void AutoModeSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+
+    if (!e.pressed || m_id == 0 || (e.button != BTN_LEFT && e.button != BTN_RIGHT))
+        return;
+
+    const Track *t { m_session.project.track(m_id) };
+
+    if (!t)
+        return;
+
+    SelectFromStrip(this, m_session, m_id);
+    std::vector<MenuItem> items;
+    Session *s { &m_session };
+    const uint64_t id { m_id };
+
+    for (const AutoMode mode : { AutoMode::Off, AutoMode::Read, AutoMode::Touch, AutoMode::Latch, AutoMode::Write })
+        items.push_back({ AutoModeName(mode), [s, id, mode]{ s->project.setAutoMode(id, mode); }, true, t->autoMode == mode });
+
+    m_session.menuBelow = worldRect();
+
+    if (m_session.showMenu)
+        m_session.showMenu(items, &e);
+}
+
+/* ---------------------------------------- ChannelStrip ----------------------------------------- */
+
 ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, bool inInspector) noexcept :
     AKSolidColor(Strip, parent),
     m_session(session),
@@ -856,7 +981,7 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
     const bool master { trackId == 0 };
     layout().setFlexShrink(0.f);
 
-    for (Canvas *slot : std::initializer_list<Canvas*> { &m_inputSlot, &m_inserts, &m_sends, &m_outputSlot })
+    for (Canvas *slot : std::initializer_list<Canvas*> { &m_inputSlot, &m_inserts, &m_sends, &m_outputSlot, &m_autoSlot })
     {
         if (inInspector)
         {
@@ -932,6 +1057,8 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
         m_fader.onChanged.subscribe(this, [this, &project](float pos){ project.setTrackGain(m_id, FaderToDb(pos)); });
         m_fader.onReset.subscribe(this, [this, &project]{ project.setTrackGain(m_id, 0.f); });
         m_pan.onChanged.subscribe(this, [this, &project](float pan){ project.setTrackPan(m_id, pan); });
+        m_fader.onTouch.subscribe(this, [this](bool down){ m_session.touchControl(m_id, { AutoTarget::Kind::Volume }, down); });
+        m_pan.onTouch.subscribe(this, [this](bool down){ m_session.touchControl(m_id, { AutoTarget::Kind::Pan }, down); });
         m_mute.onClick.subscribe(this, [this, &project]{
             if (const Track *t { project.track(m_id) })
                 project.setTrackMute(m_id, !t->mute);
@@ -1002,7 +1129,7 @@ float ChannelStrip::ContentHeight(Project &project) noexcept
     // (each with its margins). Keep in step with the constructor
     const float inserts { float(InsertSlots::Rows(project)) * (InsertSlots::RowHeight + InsertSlots::Gap) - InsertSlots::Gap };
     const float sends { float(SendSlots::Rows(project)) * (SendSlots::RowHeight + SendSlots::Gap) - SendSlots::Gap };
-    return 6.f + (IOSlot::Height + 4.f) + (inserts + 8.f) + (sends + 8.f) + (IOSlot::Height + 8.f) + 24.f + (8.f + 38.f) +
+    return 6.f + (IOSlot::Height + 4.f) + (inserts + 8.f) + (sends + 8.f) + (IOSlot::Height + 8.f) + (AutoModeSlot::Height + 4.f) + 24.f + (8.f + 38.f) +
            (8.f + 19.f) + (6.f + FaderHeight) + (8.f + 17.f) + (6.f + 17.f + 6.f) + 25.f;
 }
 
@@ -1012,6 +1139,7 @@ void ChannelStrip::sync() noexcept
     m_sends.sync();
     m_inputSlot.sync();
     m_outputSlot.sync();
+    m_autoSlot.sync();
 
     Project &project { m_session.project };
 
@@ -1054,6 +1182,7 @@ ChannelStrip::Rows ChannelStrip::rows() const noexcept
         .inserts = middle(m_inserts, InsertSlots::RowHeight - 1.f),
         .sends   = middle(m_sends, SendSlots::RowHeight - 1.f),
         .output  = middle(m_outputSlot, IOSlot::Height - 1.f),
+        .automation = middle(m_autoSlot, AutoModeSlot::Height - 1.f),
         .pan     = middle(m_panBox, float(m_panBox.worldRect().height())),
         .values  = middle(m_values, float(m_values.worldRect().height())),
         .fader   = SkRect::Make(m_fader.worldRect()) };
@@ -1068,6 +1197,28 @@ void ChannelStrip::updateLevel() noexcept
 
     const Level &l { m_session.level(p) };
     m_meter.setLevels(l.db[0], l.db[1], l.hold[0], l.hold[1]);
+
+    // What the automation plays moves the controls (like Logic's)
+    if (const Track *t { m_id ? m_session.project.track(m_id) : nullptr })
+    {
+        using K = AutoTarget::Kind;
+
+        if (m_session.autoPlays(*t, { K::Volume }))
+        {
+            const float v { m_session.autoValueNow(*t, { K::Volume }) };
+            m_fader.setValue(v);
+            m_gainBox.setText(FormatDb(FaderToDb(v)), Text);
+        }
+        else if (m_fader.value() != DbToFader(t->gainDb))
+        {
+            m_fader.setValue(DbToFader(t->gainDb));
+            m_gainBox.setText(FormatDb(t->gainDb), Text);
+        }
+
+        m_pan.setValue(m_session.autoPlays(*t, { K::Pan }) ? m_session.autoValueNow(*t, { K::Pan }) * 2.f - 1.f : t->pan);
+        m_mute.setOn(m_session.autoPlays(*t, { K::Mute }) ? m_session.autoValueNow(*t, { K::Mute }) >= 0.5f : t->mute);
+        m_sends.update();
+    }
 
     // The highest peak so far: red once it went over full scale
     if (l.maxDb <= -100.f)
@@ -1131,7 +1282,7 @@ void MixerLabels::draw(SkCanvas &c, const SkSize &s)
     const SkFont font { Font(11.f) };
 
     for (const auto &[name, y] : { std::pair { "Input", rows.input }, { "Audio FX", rows.inserts }, { "Sends", rows.sends },
-                                   { "Output", rows.output }, { "Pan", rows.pan }, { "dB", rows.values } })
+                                   { "Output", rows.output }, { "Automation", rows.automation }, { "Pan", rows.pan }, { "dB", rows.values } })
         DrawText(c, name, right, CenterBaseline(font, y - top - 8.f, 16.f), font, LabelText, Align::Right);
 
     // The faders' scale: gains above and below 0 dB (no signs, like Logic's), a tick at each
@@ -1199,7 +1350,7 @@ MixerView::MixerView(Session &session, AKNode *parent) noexcept :
             m_labels.redraw(); // Rows moved
         }
 
-        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Plugins | Project::Routing))
+        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Plugins | Project::Routing | Project::Automation))
         {
             for (auto &s : m_strips)
                 s->sync();

@@ -212,6 +212,9 @@ public:
     /// Shows a menu of anything (the window does it: at the pointer, or below menuBelow).
     std::function<void(const std::vector<MenuItem> &items, const CZ::CZInputEvent *event)> showMenu;
 
+    /// Runs @p fn on the next tick (what can't run inside the event of a node it would destroy).
+    std::function<void(std::function<void()> fn)> later;
+
     /// Where a "workspace-menu" was asked for: the track (0: none) and the frame under the pointer.
     struct { uint64_t trackId { 0 }; int64_t frame { 0 }; } workspaceTarget;
 
@@ -235,6 +238,40 @@ public:
     /// keyboard light them.
     const std::bitset<128> &liveKeys() const noexcept { return m_shownKeys; }
     CZ::CZSignal<> onLiveKeysChanged;
+
+    /* ---------------------------------------- Automation --------------------------------------- */
+
+    /**
+     * @brief A control of a track was taken hold of (@p down) or let go: the fader, a knob, a
+     *        plug-in's control. While playing in Touch, Latch or Write it writes the lane it moves
+     *        meanwhile (Touch: until it's let go, then back to what was there; Latch and Write: until
+     *        the transport stops). Changes without a hold (a click) write too.
+     */
+    void touchControl(uint64_t trackId, const AutoTarget &target, bool down) noexcept;
+
+    /// Whether a lane moves its control now: it has points, its track's mode isn't Off, and the
+    /// user doesn't hold the control.
+    bool autoPlays(const Track &track, const AutoTarget &target) const noexcept;
+
+    /// What a parameter of a track is now (normalized): its automation as it plays, or its control.
+    float autoValueNow(const Track &track, const AutoTarget &target) const;
+
+    /// A lane being written: the points so far (drawn over it as they come).
+    struct AutoPass
+    {
+        uint64_t trackId { 0 };
+        AutoTarget target;
+        int64_t from { 0 };               ///< Where it started
+        std::vector<AutoPoint> points;
+        std::vector<AutoPoint> before;    ///< The lane as it was, to come back to (Touch)
+        bool held { false };              ///< The control is held; let go in Latch and Write it goes on
+        float value { 0.f };              ///< The control's value now
+    };
+
+    const std::vector<AutoPass> &autoPasses() const noexcept { return m_passes; }
+
+    /// How long a control let go in Touch takes to go back to the automation that was there.
+    static constexpr double RampSeconds { 0.2 };
 
     /* ------------------------------------------ Editors ---------------------------------------- */
 
@@ -262,6 +299,23 @@ private:
     void finishMidiTakes(std::vector<Take> &takes, std::vector<Project::Recording> &recordings, int64_t latency) noexcept;
     std::vector<Take> m_takes;
     bool m_recording { false };
+
+    // Automation
+    void controlChanged(uint64_t trackId, const AutoTarget &target, float value) noexcept;
+    AutoPass *pass(uint64_t trackId, const AutoTarget &target) noexcept;
+    AutoPass *startPass(uint64_t trackId, const AutoTarget &target, float value) noexcept;
+    void finishPass(size_t index, int64_t end, bool ramp) noexcept;
+    void finishPasses(bool stopped = true) noexcept; ///< Stopped: Write turns into Touch
+    void startedPlaying() noexcept;
+    void startWritePasses(bool all) noexcept;
+    void writeAutomation() noexcept;      // Each tick while playing
+    void drainPluginEdits() noexcept;
+    void releaseStoppedHolds() noexcept;
+    std::vector<AutoPass> m_passes;
+    std::vector<uint64_t> m_writing; // Tracks that played in Write (they turn into Touch when stopped)
+    int64_t m_lastWritePos { -1 };
+    std::vector<std::shared_ptr<AutoLive>> m_stoppedHolds; // Controls moved while stopped: kept until playing
+    std::vector<ParamSource::Edit> m_edits;
     struct { uint64_t trackId { 0 }, sendId { 0 }; } m_shownSend;
     std::array<std::weak_ptr<Instrument>, 128> m_liveTargets;
     std::bitset<128> m_liveKeys, m_midiKeys, m_shownKeys;

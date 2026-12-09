@@ -6,6 +6,8 @@
 #include <CZ/Core/CZObject.h>
 #include <CZ/Core/CZSignal.h>
 #include <filesystem>
+#include <algorithm>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -16,6 +18,7 @@ namespace LV
 struct MidiFileData;
 
 inline constexpr float DefaultTrackHeight { 64.f }, MinTrackHeight { 48.f }, MaxTrackHeight { 400.f };
+inline constexpr float AutoLaneMinHeight { 86.f }; ///< Lanes while automation is shown (their headers have one more row)
 
 /**
  * @brief A region: a piece of a Source on an audio track, or notes on a software instrument track
@@ -104,6 +107,19 @@ struct Track
     InstrumentSlot instrument; ///< Software instrument tracks
     std::shared_ptr<ChannelParams> params { std::make_shared<ChannelParams>() };
 
+    /* Automation (see Automation.h) */
+    AutoMode autoMode { AutoMode::Read };
+    std::vector<AutoLane> automation; ///< Its lanes (those with points, and those shown)
+    AutoTarget autoShown;             ///< What its track lane shows while automation is shown (Volume)
+    std::vector<AutoTarget> autoSubLanes; ///< More lanes shown below it (its disclosure triangle open)
+    bool autoSubLanesOpen { false };
+
+    AutoLane *lane(const AutoTarget &target) noexcept;
+    const AutoLane *lane(const AutoTarget &target) const noexcept { return const_cast<Track*>(this)->lane(target); }
+
+    /// Whether it has points of automation for @p target.
+    bool automates(const AutoTarget &target) const noexcept { const AutoLane *l { lane(target) }; return l && !l->points.empty(); }
+
     Region *region(uint64_t regionId) noexcept;
     bool aux() const noexcept { return kind == Kind::Aux; }
     bool instrumentTrack() const noexcept { return kind == Kind::Instrument; }
@@ -130,6 +146,7 @@ struct ProjectState
     std::vector<PluginSlot> masterPlugins;
     bool cycle { false };
     int64_t cycleStart { 0 }, cycleEnd { 0 };
+    bool autoView { false }; ///< Automation shown in the Tracks area (A)
 };
 
 /**
@@ -154,7 +171,8 @@ public:
         Plugins   = 1 << 8, ///< Inserts added, removed or bypassed
         Routing   = 1 << 9, ///< Formats, inputs and outputs
         Notes     = 1 << 10, ///< Notes of MIDI regions added, removed, moved or changed (or selected)
-        Everything = 0x7FF
+        Automation = 1 << 11, ///< Automation points, modes or the lanes shown
+        Everything = 0xFFF
     };
 
     Project() noexcept;
@@ -390,6 +408,89 @@ public:
     Region *findRegion(uint64_t regionId, Track **track = nullptr) noexcept;
     uint64_t newId() noexcept { return m_nextId++; }
 
+    /* ---------------------------------------- Automation --------------------------------------- */
+
+    /// Whether the Tracks area shows automation (A): on the tracks' lanes, and their sub-lanes.
+    bool autoView() const noexcept { return m_state.autoView; }
+    void setAutoView(bool shown) noexcept;
+
+    /// How tall a track is in the Tracks area: its lane, and its sub-lanes while they're shown.
+    float trackSpan(const Track &track) const noexcept
+    {
+        return laneHeight(track) * (1.f + (m_state.autoView && track.autoSubLanesOpen ? float(track.autoSubLanes.size()) : 0.f));
+    }
+
+    /// The height of a track's lane, and of each of its sub-lanes: its height, at least what fits
+    /// the automation row of its header while automation is shown.
+    float laneHeight(const Track &track) const noexcept
+    {
+        return m_state.autoView ? std::max(track.height, AutoLaneMinHeight) : track.height;
+    }
+
+    /// A control a lane can move was moved by the user (the Session writes automation with it):
+    /// the track, what moved, and its new value (normalized).
+    std::function<void(uint64_t trackId, const AutoTarget &target, float value)> controlMoved;
+
+    /// How a track's automation plays and records. Like the mixer, not an undo step.
+    void setAutoMode(uint64_t trackId, AutoMode mode) noexcept;
+
+    /// Every track's (and aux's) mode at once (Logic's "Set All Tracks to…").
+    void setAllAutoModes(AutoMode mode) noexcept;
+
+    /// What a track's lane shows while automation is shown. Not an undo step.
+    void showAutomation(uint64_t trackId, const AutoTarget &target) noexcept;
+
+    /// Opens or closes a track's sub-lanes (the lanes with points other than the one shown, and
+    /// those added), or adds one below the others (the next parameter with points, or not shown).
+    void setAutoSubLanesOpen(uint64_t trackId, bool open) noexcept;
+    void addAutoSubLane(uint64_t trackId);
+    void setAutoSubLane(uint64_t trackId, size_t index, const AutoTarget &target) noexcept;
+    void removeAutoSubLane(uint64_t trackId, size_t index) noexcept;
+
+    /// The lane of a track for @p target, made (empty) if it has none. Null if there's no such track.
+    AutoLane *autoLane(uint64_t trackId, const AutoTarget &target) noexcept;
+
+    /**
+     * @brief The points of automation lanes were edited in place (pushUndo() first): they're
+     *        played as they are now, sorted by time unless @p sort is false (while a drag goes on).
+     */
+    void commitAutomation(bool sort = true);
+
+    /// Removes a lane's points (every lane of the track with @p all). One undo step.
+    void clearAutomation(uint64_t trackId, const AutoTarget &target, bool all = false);
+
+    /// Removes the selected points of every lane. One undo step. False if none were.
+    bool deleteSelectedAutoPoints();
+    bool hasSelectedAutoPoints() const noexcept;
+    void clearAutoSelection() noexcept;
+
+    /**
+     * @brief Replaces what a lane has between @p from and @p to by @p points (sorted, within that
+     *        range): what a pass of writing recorded. No undo step of its own (pushUndo() first).
+     */
+    void writeAutomation(uint64_t trackId, const AutoTarget &target, int64_t from, int64_t to, const std::vector<AutoPoint> &points);
+
+    /// What @p target is called on a track ("Volume", "Send to Bus 1", "Channel EQ: Gain").
+    std::string autoName(const Track &track, const AutoTarget &target) const;
+
+    /// A value of @p target (normalized) as the control shows it ("-3.2 dB", "L 23", "On").
+    std::string autoText(const Track &track, const AutoTarget &target, float value) const;
+
+    /// What @p target's control is set to now (normalized): the value a lane with no points has. -1 if it's gone.
+    float autoControlValue(const Track &track, const AutoTarget &target) const;
+
+    /// Sets @p target's control (normalized): the fader, the knob, the plug-in's parameter.
+    void setAutoControlValue(uint64_t trackId, const AutoTarget &target, float value);
+
+    /// Whether @p target moves in steps (mute, stepped parameters): no lines between its points.
+    bool autoStepped(const Track &track, const AutoTarget &target) const;
+
+    /// What a track's automation can move: volume, pan, mute, each send, each plug-in's parameters.
+    std::vector<AutoTarget> autoTargets(const Track &track) const;
+
+    /// The plug-in (or instrument, slot 0) a Plugin target is about, and its parameter's index (-1: gone).
+    ParamSource *autoSource(const Track &track, const AutoTarget &target, int *index = nullptr) const;
+
     /* ------------------------------------------ Cycle ------------------------------------------ */
 
     void setCycle(bool enabled, int64_t start, int64_t end) noexcept;
@@ -467,6 +568,10 @@ private:
     std::vector<std::string> m_pluginErrors;
     void loadPlugins(std::vector<PluginSlot> &slots);
     void loadInstrument(Track &track);
+
+    /// Removes the lanes of what's gone from a track: a send, or a plug-in (@p target's kind and id,
+    /// every parameter). What showed them shows Volume.
+    void dropAutomation(Track &track, const AutoTarget &target) noexcept;
 };
 
 }

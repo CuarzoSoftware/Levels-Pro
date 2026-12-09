@@ -363,6 +363,8 @@ public:
     double paramValue(size_t i) const noexcept override { return m_plugin->paramValue(i); }
     std::string paramText(size_t i, double v) const override { return m_plugin->paramText(i, v); }
     void setParam(size_t i, double v) noexcept override { m_plugin->setParam(i, v); }
+    void automateParam(size_t i, uint32_t id, void *cookie, double v) noexcept override { m_plugin->automateParam(i, id, cookie, v); }
+    void takeEdits(std::vector<Edit> &out) override { m_plugin->takeEdits(out); }
     std::vector<uint8_t> saveState() const override { return m_plugin->saveState(); }
     bool loadState(const std::vector<uint8_t> &state) override { return m_plugin->loadState(state); }
     bool idle() override { return m_plugin->idle(); }

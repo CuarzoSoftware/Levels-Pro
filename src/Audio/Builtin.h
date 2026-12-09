@@ -54,6 +54,7 @@ public:
     double paramValue(size_t index) const noexcept override;
     std::string paramText(size_t index, double value) const override;
     void setParam(size_t index, double value) noexcept override;
+    void automateParam(size_t index, uint32_t, void *, double value) noexcept override { setParam(index, value); }
     std::vector<uint8_t> saveState() const override;
     bool loadState(const std::vector<uint8_t> &state) override;
 

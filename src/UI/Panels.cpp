@@ -408,7 +408,7 @@ InspectorView::InspectorView(Session &session, AKNode *parent) noexcept : AKSoli
         if (changes & (Project::Structure | Project::Selection | Project::Routing))
             syncStrips();
 
-        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Plugins | Project::Routing))
+        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Plugins | Project::Routing | Project::Automation))
             for (auto *strip : { m_track.get(), m_dest.get() })
                 if (strip)
                     strip->sync();

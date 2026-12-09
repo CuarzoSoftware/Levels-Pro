@@ -63,11 +63,14 @@ divisions) while Snap is on.
 | ⌥⌘N | New track (the Create New Track dialog) |
 | ⌥⌘A / ⌥⌘S | New audio track / new software instrument track |
 | ⌘⌫ | Delete the selected track |
-| ⌫ or Delete | Delete the selected regions |
+| ⌫ or Delete | Delete the selected automation points, or else the selected regions |
+| A | Show or hide automation |
+| ⌘Y | Show the selected track's next parameter with automation |
+| ⌥⌘⌫ / ⇧⌥⌘⌫ | Delete the selected track's visible automation / all its automation |
 | ⌘T | Split at the playhead (the selected regions, or those of the selected track) |
 | ⌘R | Repeat the selected regions |
 | L | Loop the selected regions (again: stop looping them) |
-| ⌘L | Set the cycle to the selected regions and turn it on |
+| ⌘U | Set the cycle to the selected regions and turn it on |
 | ⌘X ⌘C ⌘V | Cut, copy, paste at the playhead on the selected track |
 | ⌘A | Select all regions (the notes, when the Piano Roll has the focus) |
 | Q | Quantize the Piano Roll's selected notes |

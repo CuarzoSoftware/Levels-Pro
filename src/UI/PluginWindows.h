@@ -115,6 +115,10 @@ public:
     /// The height all the rows take.
     float contentHeight() const noexcept { return m_contentHeight; }
 
+    /// A parameter taken hold of (Begin), moved to a value, let go (End): automation records it.
+    enum class Edit { Begin, Value, End };
+    std::function<void(Edit edit, const PluginParam &param, double value)> onEdit;
+
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;

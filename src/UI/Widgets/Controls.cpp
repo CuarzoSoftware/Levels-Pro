@@ -399,11 +399,13 @@ void Knob::pointerButtonEvent(const CZPointerButtonEvent &e)
         m_dragValue = m_value;
         m_dragY = pointerPos().y();
         grabPointer(true);
+        onTouch.notify(true);
     }
     else if (m_dragging)
     {
         m_dragging = false;
         grabPointer(false);
+        onTouch.notify(false);
     }
 }
 
@@ -513,11 +515,13 @@ void Fader::pointerButtonEvent(const CZPointerButtonEvent &e)
         m_dragValue = m_value;
         m_dragY = pointerPos().y();
         grabPointer(true);
+        onTouch.notify(true);
     }
     else if (m_dragging)
     {
         m_dragging = false;
         grabPointer(false);
+        onTouch.notify(false);
     }
 }
 
@@ -718,11 +722,13 @@ void VolumeSlider::pointerButtonEvent(const CZPointerButtonEvent &e)
         m_dragValue = m_value;
         m_dragX = pointerPos().x();
         grabPointer(true);
+        onTouch.notify(true);
     }
     else if (m_dragging)
     {
         m_dragging = false;
         grabPointer(false);
+        onTouch.notify(false);
     }
 }
 

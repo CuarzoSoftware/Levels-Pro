@@ -127,6 +127,10 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     m_volume.layout().setMargin(YGEdgeLeft, 12.f);
     m_volume.layout().setMargin(YGEdgeRight, 10.f);
 
+    m_autoRow.layout().setHeight(AutoRow::Height);
+    m_autoRow.layout().setMargin(YGEdgeRight, -4.f);
+    m_autoRow.setVisible(m_session.project.autoView());
+
     m_separator.setInputRegion(&NoInput);
     m_separator.layout().setPositionType(YGPositionTypeAbsolute);
     m_separator.layout().setPosition(YGEdgeLeft, 0.f);
@@ -194,6 +198,8 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     });
 
     m_volume.onChanged.subscribe(this, [this](float pos){ m_session.project.setTrackGain(m_id, FaderToDb(pos)); });
+    m_volume.onTouch.subscribe(this, [this](bool down){ m_session.touchControl(m_id, { AutoTarget::Kind::Volume }, down); });
+    m_pan.onTouch.subscribe(this, [this](bool down){ m_session.touchControl(m_id, { AutoTarget::Kind::Pan }, down); });
     m_volume.onReset.subscribe(this, [this]{ m_session.project.setTrackGain(m_id, 0.f); });
     m_pan.onChanged.subscribe(this, [this](float pan){ m_session.project.setTrackPan(m_id, pan); });
     sync();
@@ -207,7 +213,9 @@ void TrackHeader::sync() noexcept
         return;
 
     const bool selected { m_session.project.selectedTrackId() == m_id };
-    layout().setHeight(t->height);
+    layout().setHeight(m_session.project.laneHeight(*t));
+    m_autoRow.setVisible(m_session.project.autoView());
+    m_autoRow.redraw();
     setColor(CZAdaptiveColor(selected ? HeaderSelected : Header));
     m_number.setText(std::to_string(m_session.project.trackIndex(m_id) + 1));
     m_icon.setColor(ColorsFull[t->color % ColorCount]);
@@ -227,9 +235,9 @@ void TrackHeader::sync() noexcept
     m_monitor.setVisible(canRecord);
     m_monitor.setColors(selected ? HeaderButtonSel : HeaderButton, MonitorOn);
     m_monitor.setOn(t->inputMonitoring);
-    updateLevel();
     m_volume.setValue(DbToFader(t->gainDb));
     m_pan.setValue(t->pan);
+    updateLevel();
 }
 
 void TrackHeader::updateLevel() noexcept
@@ -241,6 +249,20 @@ void TrackHeader::updateLevel() noexcept
 
     const Level &l { m_session.level(t->params) };
     m_volume.setLevels(l.db[0], l.db[1]);
+
+    // What the automation plays moves the controls (like Logic's)
+    using K = AutoTarget::Kind;
+
+    if (m_session.autoPlays(*t, { K::Volume }))
+        m_volume.setValue(m_session.autoValueNow(*t, { K::Volume }));
+
+    if (m_session.autoPlays(*t, { K::Pan }))
+        m_pan.setValue(m_session.autoValueNow(*t, { K::Pan }) * 2.f - 1.f);
+
+    m_mute.setOn(m_session.autoPlays(*t, { K::Mute }) ? m_session.autoValueNow(*t, { K::Mute }) >= 0.5f : t->mute);
+
+    if (m_autoRow.visible())
+        m_autoRow.update();
 
     if (!t->canRecord())
         return;
@@ -556,6 +578,25 @@ void Ruler::pointerMoveEvent(const CZPointerMoveEvent &e)
 Workspace::Workspace(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
 {
     QuickHelp::SetDynamic(this, [this]() -> HelpText {
+        if (AutoHit a; autoLaneAt(pointerPos(), a))
+        {
+            autoHitTest(pointerPos(), a);
+            const Track &t { m_session.project.tracks()[size_t(a.lane.track)] };
+            const std::string name { m_session.project.autoName(t, a.target) };
+
+            if (a.point >= 0)
+                return { name + " Point", "Drag to move it (Control: finer). Shift-click adds it to the selection; double-click deletes it, as Delete does with the selected points." };
+
+            if (a.onLine)
+                return { name + " Automation", "Click the line to add a point on it. Drag it up or down to move the segment; Control-Shift-drag bends it into a curve." };
+
+            if (!t.automates(a.target))
+                return { name + " Automation", "Click to start automating it: a point there, and one at the start of the project with the same value. "
+                                               "Or move its control while playing in Touch, Latch or Write." };
+
+            return { name + " Automation", "Drag to select the points in a range (Shift adds them). Double-click to add a point. Hide Automation with A." };
+        }
+
         const Hit hit { hitTest(pointerPos()) };
 
         switch (hit.part)
@@ -595,6 +636,24 @@ int Workspace::trackAt(float y) const noexcept
     return m_session.project.trackIndexAt(double(y) + m_session.scrollY);
 }
 
+bool Workspace::laneAt(float y, Lane &lane) const noexcept
+{
+    const Project &p { m_session.project };
+    lane = {};
+    lane.track = trackAt(y);
+
+    if (lane.track < 0 || lane.track >= int(p.tracks().size()))
+        return false;
+
+    const Track &t { p.tracks()[size_t(lane.track)] };
+    const float top { float(p.trackTop(lane.track) - m_session.scrollY) };
+    lane.height = p.laneHeight(t);
+    const int subs { p.autoView() && t.autoSubLanesOpen ? int(t.autoSubLanes.size()) : 0 };
+    lane.sub = std::clamp(int(std::floor((y - top) / lane.height)) - 1, -1, subs - 1);
+    lane.top = top + float(lane.sub + 1) * lane.height;
+    return true;
+}
+
 void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, float laneY, float laneHeight, float width,
                            bool repetition, int64_t position, int64_t length, bool content)
 {
@@ -625,7 +684,16 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
         fill.setColor(Mix(fill.getColor(), Theme::Workspace, 0.5f));
     c.save();
     c.clipRRect(rr, true);
+
+    // Automation shown: the region's body darker, its name strip as it is (like Logic's)
+    if (m_session.project.autoView())
+        fill.setColor(Mix(fill.getColor(), 0xFF000000, 0.42f));
+
     c.drawPaint(fill);
+
+    if (m_session.project.autoView())
+        FillRect(c, SkRect::MakeLTRB(rect.left(), rect.top(), rect.right(), rect.top() + RegionNameStrip),
+                 repetition ? Mix(base, Theme::Workspace, 0.5f) : muted ? Mix(0xFF4A4A4A, base, 0.6f) : base);
 
     if (r.selected && !repetition)
         FillRect(c, SkRect::MakeLTRB(rect.left(), rect.top(), rect.right(), rect.top() + RegionNameStrip), pale);
@@ -876,7 +944,7 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
 
     // The selected track's lane, a touch lighter
     if (const int sel { p.trackIndex(p.selectedTrackId()) }; sel >= 0)
-        FillRect(c, SkRect::MakeXYWH(0.f, float(p.trackTop(sel) - m_session.scrollY), s.width(), tracks[size_t(sel)].height - 1.f), WorkspaceSelected);
+        FillRect(c, SkRect::MakeXYWH(0.f, float(p.trackTop(sel) - m_session.scrollY), s.width(), p.laneHeight(tracks[size_t(sel)]) - 1.f), WorkspaceSelected);
 
     // Grid: bars, beats and divisions, as the zoom lets them fit
     const double rate { double(p.sampleRate()) };
@@ -911,13 +979,30 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
 
     for (size_t i = 0; i < tracks.size(); i++)
     {
-        const float h { tracks[i].height };
+        const float h { p.laneHeight(tracks[i]) };
         const float y { float(p.trackTop(int(i)) - m_session.scrollY) };
 
-        if (y > s.height() || y + h < 0.f)
+        if (y > s.height() || y + p.trackSpan(tracks[i]) < 0.f)
             continue;
 
         FillRect(c, SkRect::MakeXYWH(0.f, y + h - 1.f, s.width(), 1.f), LaneSeparator);
+
+        // Its automation sub-lanes: darker, with their curves
+        if (p.autoView() && tracks[i].autoSubLanesOpen)
+            for (size_t k = 0; k < tracks[i].autoSubLanes.size(); k++)
+            {
+                const Lane lane { int(i), int(k), y + float(k + 1) * h, h };
+
+                if (lane.top > s.height() || lane.top + h < 0.f)
+                    continue;
+
+                FillRect(c, SkRect::MakeXYWH(0.f, lane.top, s.width(), h - 1.f), SkColorSetA(0xFF000000, 0x38));
+                FillRect(c, SkRect::MakeXYWH(0.f, lane.top + h - 1.f, s.width(), 1.f), LaneSeparator);
+                drawAutomation(c, tracks[i], tracks[i].autoSubLanes[k], lane, s.width(), false);
+            }
+
+        if (y > s.height() || y + h < 0.f)
+            continue;
 
         for (const Region &r : tracks[i].regions)
         {
@@ -955,14 +1040,28 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
         if (index < 0 || take.start < 0)
             continue;
 
-        const float h { tracks[size_t(index)].height };
+        const float h { p.laneHeight(tracks[size_t(index)]) };
         drawTake(c, take, float(p.trackTop(index) - m_session.scrollY), h, s.width());
     }
+
+    // The automation of the tracks' lanes, over their regions
+    if (p.autoView())
+        for (size_t i = 0; i < tracks.size(); i++)
+        {
+            const float h { p.laneHeight(tracks[i]) };
+            const float y { float(p.trackTop(int(i)) - m_session.scrollY) };
+
+            if (y <= s.height() && y + h >= 0.f)
+                drawAutomation(c, tracks[i], tracks[i].autoShown, { int(i), -1, y, h }, s.width(), true);
+        }
 
     // The cycle's ends, down the workspace
     if (const auto &st { p.state() }; st.cycle && st.cycleEnd > st.cycleStart)
         for (const int64_t f : { st.cycleStart, st.cycleEnd })
             FillRect(c, SkRect::MakeXYWH(float(std::round(m_session.frameToX(f))), 0.f, 1.f, s.height()), SkColorSetA(CycleYellow, 0x90));
+
+    if (p.autoView())
+        drawAutoHelpTag(c, s);
 }
 
 Workspace::Hit Workspace::hitTest(const SkPoint &p) noexcept
@@ -975,6 +1074,11 @@ Workspace::Hit Workspace::hitTest(const SkPoint &p) noexcept
         return hit;
 
     const Track &track { tracks[size_t(hit.track)] };
+
+    // Sub-lanes have no regions
+    if (Lane lane; laneAt(p.y(), lane) && lane.sub >= 0)
+        return hit;
+
     // The name strip of the lane's regions: their right edge there loops them
     const bool upper { double(p.y()) + m_session.scrollY < m_session.project.trackTop(hit.track) + 1.0 + double(RegionNameStrip) };
 
@@ -1026,12 +1130,22 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &e)
     if (!e.pressed)
     {
         if (e.button == BTN_LEFT)
-            endDrag();
+        {
+            if (m_autoDrag != AutoDrag::None)
+                autoRelease();
+            else
+                endDrag();
+        }
 
         return;
     }
 
     m_session.onEndEditing.notify();
+
+    // Automation lanes take the presses, but on the regions' name strips
+    if (autoPress(e, p))
+        return;
+
     const Hit hit { hitTest(p) };
 
     if (hit.track >= 0 && hit.track < int(project.tracks().size()))
@@ -1242,6 +1356,21 @@ void Workspace::pointerMoveEvent(const CZPointerMoveEvent &e)
     Canvas::pointerMoveEvent(e);
     const SkPoint p { pointerPos() };
 
+    if (m_autoDrag != AutoDrag::None || (m_drag == Drag::None && m_session.project.autoView()))
+    {
+        autoMove(p);
+
+        if (m_autoDrag != AutoDrag::None)
+            return;
+
+        if (AutoHit h; autoLaneAt(p, h))
+        {
+            setCursor(CZCursorShape::Default);
+            showLoopPointer(false);
+            return;
+        }
+    }
+
     if (m_drag == Drag::None)
     {
         const Hit hit { hitTest(p) };
@@ -1426,13 +1555,14 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     m_right.layout().setMinWidth(0.f);
 
     m_session.project.onChanged.subscribe(this, [this](uint32_t changes){
-        if (changes & Project::Structure)
+        if (changes & (Project::Structure | Project::Automation | Project::Layout))
             rebuildHeaders();
 
-        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Layout | Project::Routing))
+        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Layout | Project::Routing | Project::Automation | Project::Plugins))
             syncHeaders();
 
-        if (changes & (Project::Structure | Project::Regions | Project::Selection | Project::Tempo | Project::Cycle | Project::MixerCh | Project::Layout))
+        if (changes & (Project::Structure | Project::Regions | Project::Selection | Project::Tempo | Project::Cycle | Project::MixerCh | Project::Layout |
+                       Project::Automation | Project::Plugins))
             m_workspace.redraw();
 
         if (changes & (Project::Tempo | Project::Cycle))
@@ -1456,13 +1586,19 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
         for (auto &h : m_headers)
             h->updateLevel();
 
+        for (auto &h : m_subHeaders)
+            h->update();
+
         // The recording grows
         m_playhead.setRecording(m_session.recording());
 
-        if (m_session.recording() || m_hadTakes)
+        // The recording grows, the automation being written too (and the values on the curves move)
+        const bool live { m_session.recording() || !m_session.autoPasses().empty() };
+
+        if (live || m_hadTakes || (m_session.project.autoView() && m_session.playing()))
             m_workspace.redraw();
 
-        m_hadTakes = m_session.recording();
+        m_hadTakes = live;
     });
 
     /* Gliding (see Axis) and pinch to zoom */
@@ -1497,26 +1633,42 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
 
 void TracksArea::rebuildHeaders() noexcept
 {
-    const auto &tracks { m_session.project.tracks() };
-    bool same { tracks.size() == m_headers.size() };
+    const Project &p { m_session.project };
+    std::vector<std::pair<uint64_t, size_t>> shown;
 
-    for (size_t i = 0; same && i < tracks.size(); i++)
-        same = m_headers[i]->trackId() == tracks[i].id;
+    for (const Track &t : p.tracks())
+        shown.emplace_back(t.id, p.autoView() && t.autoSubLanesOpen ? t.autoSubLanes.size() : 0);
 
-    // Only when tracks were added, removed or reordered (a rename comes from inside a header)
-    if (same)
+    // Only when tracks were added, removed or reordered, or sub-lanes shown or hidden (a rename
+    // comes from inside a header)
+    if (shown == m_headersShown)
         return;
 
+    m_headersShown = shown;
+    m_subHeaders.clear();
     m_headers.clear();
 
-    for (const Track &t : tracks)
-        m_headers.emplace_back(std::make_unique<TrackHeader>(m_session, t.id, &m_headersList));
+    for (const auto &[id, subs] : shown)
+    {
+        m_headers.emplace_back(std::make_unique<TrackHeader>(m_session, id, &m_headersList));
+
+        for (size_t k = 0; k < subs; k++)
+            m_subHeaders.emplace_back(std::make_unique<AutoRow>(m_session, id, int(k), &m_headersList));
+    }
 }
 
 void TracksArea::syncHeaders() noexcept
 {
     for (auto &h : m_headers)
         h->sync();
+
+    for (auto &h : m_subHeaders)
+    {
+        if (const Track *t { m_session.project.track(h->trackIdOf()) })
+            h->layout().setHeight(m_session.project.laneHeight(*t));
+
+        h->redraw();
+    }
 }
 
 void TracksArea::applyScroll() noexcept

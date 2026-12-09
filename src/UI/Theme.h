@@ -76,6 +76,26 @@ inline constexpr SkColor GridBar            { 0xFF454545 };
 inline constexpr SkColor GridBeat           { 0xFF3F3F3F };
 inline constexpr SkColor GridDiv            { 0xFF393939 };
 inline constexpr SkColor LaneSeparator      { 0xFF262626 };
+
+// Automation (Logic's: a color per kind of parameter, the modes' colors on their popups)
+inline constexpr SkColor AutoVolume         { 0xFFFFF05B };
+inline constexpr SkColor AutoPan            { 0xFF66D468 };
+inline constexpr SkColor AutoMute           { 0xFF55EDDE };
+inline constexpr SkColor AutoSend           { 0xFFFFA65B };
+inline constexpr SkColor AutoPlugin         { 0xFF78BBFF };
+inline constexpr SkColor AutoDisabled       { 0xFF8E8E8E }; // A lane that doesn't play (Off, or the track muted)
+inline constexpr SkColor AutoEmptyLine      { 0xFF5A5A5A }; // A lane without points: where its control is
+inline constexpr SkColor AutoReadText       { 0xFF66FF80 }; // Read, on a track without automation
+inline constexpr SkColor AutoReadOn         { 0xFF007B27 }; // Read, on a track with automation
+inline constexpr SkColor AutoTouch          { 0xFF9E7F00 };
+inline constexpr SkColor AutoLatch          { 0xFFC06100 };
+inline constexpr SkColor AutoWrite          { 0xFF7B3FB0 };
+inline constexpr SkColor AutoPopup          { 0xFF2D2D2D }; // The popups and the value box of a header's automation row
+inline constexpr SkColor AutoSubLane        { 0xFF3A3A3A }; // A sub-lane's header
+inline constexpr SkColor AutoSubLaneArea    { 0xFF2A2A2A }; // A sub-lane, in the workspace
+inline constexpr SkColor HelpTag            { 0xFF121212 }; // The box that tells where a dragged point is
+inline constexpr SkColor HelpTagBorder      { 0xFF4A4A4A };
+inline constexpr SkColor HelpTagPosition    { 0xFFC9B27A };
 inline constexpr SkColor RegionBorder       { 0xFF101010 };
 inline constexpr SkColor Playhead           { 0xFFDADADA };
 inline constexpr SkColor PlayheadHead       { 0xFFA9A9A9 };

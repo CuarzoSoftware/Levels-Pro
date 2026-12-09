@@ -35,6 +35,7 @@ void DetachParams(MixSnapshot &snapshot)
             {
                 auto sp { std::make_shared<SendParams>() };
                 sp->gain.store(send.params->gain.load());
+                sp->bypass.store(send.params->bypass.load());
                 send.params = std::move(sp);
             }
         }
@@ -45,6 +46,12 @@ void DetachParams(MixSnapshot &snapshot)
                 for (const ChannelParams *&p : *chain)
                     if (const auto it { copies.find(p) }; it != copies.end())
                         p = it->second.get();
+
+    // Its automation plays as it's written: nothing held by the user
+    for (auto *list : { &snapshot.tracks, &snapshot.auxes })
+        for (auto &t : *list)
+            for (MixAuto &a : t.automation)
+                a.live = std::make_shared<AutoLive>();
 
     snapshot.master = Clone(*snapshot.master);
 }

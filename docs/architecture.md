@@ -8,6 +8,7 @@ src/
   Audio/Midi          notes in ticks (960 a quarter), note names (C3 is 60)
   Audio/MidiFile      Standard MIDI File reader, General MIDI programs to built-in sounds
   Audio/Instrument    instruments: the interface, the built-in patches, CLAP instruments
+  Audio/Automation    automation points and lanes, the modes, a lane's value at a frame
   Audio/Synth, Drums  the built-in instruments
   Audio/Engine        Mixer (the DSP) and Engine (PipeWire output and input, transport, recording, click)
   Audio/Bounce        offline render with the same Mixer
@@ -175,7 +176,11 @@ JSON, written atomically (temporary file, then rename). Times are in frames at t
       "sends": [ { "bus": 1, "levelDb": -6, "mode": "postPan" } ],
       "plugins": [ { "clap": "michaelwillis.dragonfly.room", "path": "/home/me/.clap/DragonflyRoomReverb.clap",
                      "name": "Dragonfly Room Reverb", "bypass": false, "state": "<base64>" } ],
-      "regions": [ { "name": "drums", "source": 1, "position": 0, "offset": 0, "length": 384000, "gainDb": 0, "loop": true, "loopSpan": 768000 } ]
+      "regions": [ { "name": "drums", "source": 1, "position": 0, "offset": 0, "length": 384000, "gainDb": 0, "loop": true, "loopSpan": 768000 } ],
+      "automation": { "mode": "read", "shown": { "kind": "volume" },
+                      "subLanes": [ { "kind": "plugin", "index": 0, "param": 3 } ], "subLanesOpen": true,
+                      "lanes": [ { "target": { "kind": "volume" }, "points": [ [0, 0.62], [96000, 0.75, 0.4] ] },
+                                 { "target": { "kind": "send", "index": 0 }, "points": [ [0, 0.5] ] } ] }
     },
     {
       "name": "Electric Piano", "kind": "instrument", "…": "the rest as above",
@@ -192,7 +197,14 @@ JSON, written atomically (temporary file, then rename). Times are in frames at t
 ```
 
 An instrument's `type` is `synth`, `drums` or `clap` (then with `clap` and `path`, like an insert,
-and its state). Notes are `[start, length, pitch, velocity]`, start and length in ticks.
+and its state).
+
+Automation points are `[frame, value, curve]` (the curve only when the segment to the next point
+bends). Values are normalized as the lanes draw them: volume and sends as the fader's travel
+(`DbToFader()`), pan from 0 (left) to 1 (right), mute 0 or 1, plug-in parameters from their minimum
+(0) to their maximum (1). A target's `kind` is `volume`, `pan`, `mute`, `send` (`index`: of the
+track's sends) or `plugin` (`index`: of its inserts, -1 for the instrument; `param`: the CLAP
+parameter id). The root's `automationShown` says whether automation is shown (A). Notes are `[start, length, pitch, velocity]`, start and length in ticks.
 
 Routes are `none`, `master` (Stereo Out), `device` (the interface's channel, from 0: the first of a
 pair) or `bus` (from 0). Bus indexes and device channels are shown from 1.
@@ -206,6 +218,33 @@ has as many channels as the default output device (asked once at start).
 Sources are referenced by path, relative to the project's folder (they're all in its Audio Files
 once it's saved), so the folder can be moved or copied whole. A source that can't be found is
 reported when opening and its regions are left out.
+
+## Automation
+
+`Track::automation` holds a lane per parameter (`AutoLane`: sorted points and a shared `AutoLive`).
+`Project::makeSnapshot()` gives each channel of the audio thread's snapshot its lanes as `MixAuto`
+(unless the track is Off), each with what it moves: the channel's gain, pan or mute, a send's gain,
+or a plug-in parameter (its index, CLAP id and cookie).
+
+On the audio thread, `Mixer::automate()` runs before each channel. It evaluates every lane at the
+block's position, plus the channel's delay compensation so the automation lands where the audio
+does. Plug-ins further down the chain get the latency of the plug-ins after them added. The
+results set real-time overrides of the channel's controls (`rtAutoGain`, `rtAutoPan`,
+`rtAutoMute`, the sends' `rtAutoGain`), which leave the user's values untouched, and send plug-in
+parameters as CLAP param value events. When a snapshot has automation, blocks are cut into pieces
+of `Mixer::AutoBlock` (128) frames, so ramps are smooth whatever the buffer size. While stopped,
+`Mixer::idle()` applies the automation at the playhead.
+
+`AutoLive` is shared between the two threads. The audio thread writes `value` (what the lane plays,
+for the interface to show). The main thread writes `touched`, which makes the audio thread leave
+that control alone while the user holds it or records it. Bounces copy the lanes with fresh
+`AutoLive`s, so nothing the user is touching reaches them.
+
+`Session` records automation (`touchControl()`, `Project::controlMoved`): a pass per control being
+written, kept on the main thread and drawn live, written into the lane when it ends
+(`Project::writeAutomation()`, one undo step). Plug-ins' own interfaces are heard through their
+CLAP output events (gestures and parameter values), queued by the audio thread and read on each
+tick (`ParamSource::takeEdits()`).
 
 ## Undo
 

@@ -70,6 +70,7 @@ public:
     void setValue(float value) noexcept; ///< -1 … 1
     float value() const noexcept { return m_value; }
     CZ::CZSignal<float> onChanged;
+    CZ::CZSignal<bool> onTouch; ///< Taken hold of (true) and let go (false): automation writes meanwhile
 
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
@@ -96,6 +97,7 @@ public:
     void setValue(float pos) noexcept;
     float value() const noexcept { return m_value; }
     CZ::CZSignal<float> onChanged;
+    CZ::CZSignal<bool> onTouch; ///< Taken hold of (true) and let go (false): automation writes meanwhile
     CZ::CZSignal<> onReset;
 
     /// The y of the cap's center for a travel @p pos in a fader @p height tall (meters line up with it).
@@ -156,6 +158,7 @@ public:
     float value() const noexcept { return m_value; }
     void setLevels(float left, float right) noexcept; ///< dBFS
     CZ::CZSignal<float> onChanged;
+    CZ::CZSignal<bool> onTouch; ///< Taken hold of (true) and let go (false): automation writes meanwhile
     CZ::CZSignal<> onReset;
 
 protected:

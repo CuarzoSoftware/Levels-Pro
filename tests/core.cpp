@@ -872,6 +872,84 @@ int main()
         CHECK(!p.canUndo());
     }
 
+    /* Automation: played in the mix (volume, mute), off, held by the user, saved, and following the tempo */
+    {
+        Project p;
+        p.setTempo(120.0);
+        const uint64_t tid { p.addTrack().id };
+        auto dc { Source::FromSamples({ std::vector<float>(48000 * 4, 0.5f) }, 48000, "dc") };
+        p.addRegion(tid, dc, 0);
+        const float full { 0.5f * 0.7079f }; // Mono, centered, 0 dB
+
+        // Full volume at the start, down to silence a second later
+        AutoLane *l { p.autoLane(tid, { AutoTarget::Kind::Volume }) };
+        l->points = { { 0, DbToFader(0.f) }, { 12000, DbToFader(0.f) }, { 48000, 0.f } };
+        p.commitAutomation();
+
+        std::vector<float> L(128), R(128);
+        Mixer mixer;
+        auto level { [&](int64_t at, bool detach = true) {
+            auto snap { p.makeSnapshot() };
+
+            if (detach)
+                DetachParams(*snap);
+
+            for (int i = 0; i < 60; i++) // Settled
+                mixer.process(*snap, at, 128, L.data(), R.data());
+
+            return Rms(L.data(), 128);
+        } };
+
+        CHECK(std::abs(level(1000) - full) < 0.01f);
+        CHECK(level(60000) < 1e-4f);               // After the last point: its value
+        const float half { level(30000) };          // Halfway down the fader: quieter, not silent
+        CHECK(half > 0.001f && half < full * 0.8f);
+
+        // Off: the fader as it's set
+        p.setAutoMode(tid, AutoMode::Off);
+        CHECK(std::abs(level(60000) - full) < 0.01f);
+        p.setAutoMode(tid, AutoMode::Read);
+
+        // Held by the user: their value, not the lane's (a bounce plays the lane)
+        p.track(tid)->lane({ AutoTarget::Kind::Volume })->live->touched.store(true);
+        CHECK(std::abs(level(60000, false) - full) < 0.01f);
+        CHECK(level(60000) < 1e-4f);
+        p.track(tid)->lane({ AutoTarget::Kind::Volume })->live->touched.store(false);
+
+        // A long block is read in pieces: the fade is heard inside it
+        {
+            auto snap { p.makeSnapshot() };
+            DetachParams(*snap);
+            std::vector<float> bl(4096), br(4096);
+
+            for (int i = 0; i < 4; i++)
+                mixer.process(*snap, 20000, 4096, bl.data(), br.data());
+
+            CHECK(Rms(bl.data(), 128) > Rms(bl.data() + 3968, 128) * 1.02f);
+        }
+
+        // Mute steps on: silent past its point (no line from off to on)
+        p.clearAutomation(tid, {}, true);
+        AutoLane *m { p.autoLane(tid, { AutoTarget::Kind::Mute }) };
+        m->points = { { 0, 0.f }, { 48000, 1.f } };
+        p.commitAutomation();
+        CHECK(std::abs(level(40000) - full) < 0.01f);
+        CHECK(level(50000) < 1e-4f);
+
+        // Saved and read back
+        CHECK(p.save(dir / "automation.levels", error));
+        ProjectState state;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "automation.levels", state, error, warnings));
+        CHECK(state.tracks.size() == 1 && state.tracks[0].automates({ AutoTarget::Kind::Mute }));
+        CHECK(state.tracks[0].lane({ AutoTarget::Kind::Mute })->points.size() == 2 &&
+              state.tracks[0].lane({ AutoTarget::Kind::Mute })->points[1].frame == 48000);
+
+        // Half the tempo: the points twice as far
+        p.setTempo(60.0);
+        CHECK(p.track(tid)->lane({ AutoTarget::Kind::Mute })->points[1].frame == 96000);
+    }
+
     /* MIDI regions keep their bars and beats through tempo changes (audio regions their time) */
     {
         Project p;

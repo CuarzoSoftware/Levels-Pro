@@ -59,6 +59,37 @@ public:
     virtual double paramValue(size_t index) const noexcept = 0;
     virtual std::string paramText(size_t index, double value) const = 0;
     virtual void setParam(size_t index, double value) noexcept = 0;
+
+    /// The index of the parameter with the CLAP id @p id (Levels Pro's own: its index), or -1.
+    int paramIndexOf(uint32_t id) const noexcept
+    {
+        const auto &list { params() };
+
+        for (size_t i = 0; i < list.size(); i++)
+            if (list[i].id == id)
+                return int(i);
+
+        return -1;
+    }
+
+    /**
+     * @brief Rendering thread: automation sets a parameter, from the next block rendered on. Its
+     *        index, and its CLAP id and cookie as they were when the snapshot was made.
+     */
+    virtual void automateParam(size_t index, uint32_t id, void *cookie, double value) noexcept = 0;
+
+    /// A change the user made in the plug-in's own interface (it told the host): a gesture
+    /// starting (they took hold of a control) or ending, or a value.
+    struct Edit
+    {
+        enum Type : uint8_t { Begin, Value, End };
+        Type type { Value };
+        uint32_t id { 0 };
+        double value { 0.0 };
+    };
+
+    /// Main thread: the edits the plug-in reported since the last call, appended to @p out.
+    virtual void takeEdits(std::vector<Edit> &) {}
 };
 
 /// The plug-ins in a .clap file. Loads it in this process: a broken one can take the process down
@@ -115,6 +146,8 @@ public:
     double paramValue(size_t index) const noexcept override;
     std::string paramText(size_t index, double value) const override;
     void setParam(size_t index, double value) noexcept override;
+    void automateParam(size_t index, uint32_t id, void *cookie, double value) noexcept override;
+    void takeEdits(std::vector<Edit> &out) override;
 
     /// Whether it has a note input (an instrument).
     bool takesNotes() const noexcept { return m_noteInput; }
@@ -202,6 +235,20 @@ private:
     static constexpr uint32_t QueueSize { 512 };
     Change m_queue[QueueSize];
     std::atomic<uint32_t> m_queueHead { 0 }, m_queueTail { 0 };
+
+    // Rendering thread: what automation set since the last block (the last value of each parameter)
+    static constexpr int MaxAutomated { 128 };
+    Change m_automated[MaxAutomated];
+    int m_automatedCount { 0 };
+
+public:
+    // What the plug-in said back from process() (edits in its interface): rendering thread → main thread
+    void pushEdit(const Edit &edit) noexcept;
+
+private:
+    static constexpr uint32_t EditsSize { 1024 };
+    Edit m_edits[EditsSize];
+    std::atomic<uint32_t> m_editsHead { 0 }, m_editsTail { 0 };
 };
 
 }

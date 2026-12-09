@@ -26,6 +26,9 @@ For now it does the basics:
   latency, recording delay, software monitoring), Record Enable and Input Monitoring, a count-in
   and a metronome, takes saved as WAVE or AIFF in the project's Audio Files folder. MIDI recording on
   software instrument tracks, which have R and I too.
+- Track automation, Logic style (A shows it): volume, pan, mute, sends and plug-in parameters drawn
+  as curves on the tracks' lanes and sub-lanes, or recorded by moving the controls while playing,
+  with the Off, Read, Touch, Latch and Write modes.
 - Cycle playback, and bouncing to a WAVE file.
 
 ## Build
