@@ -21,12 +21,13 @@ static constexpr SkColor PaneSelected  { 0xFF4C4C4C };
 static constexpr SkColor FieldFill     { 0xFF262626 };
 
 static constexpr float ToolbarHeight { 64.f }, LabelRight { 196.f }, ControlLeft { 206.f }, RowStep { 36.f };
+static constexpr float AutoLabelRight { 254.f }, AutoLeft { 264.f }, AutoStep { 30.f }; // The Automation pane's longer labels
 static constexpr int MaxDelay { 2000 }; // Samples, either way
 
 SettingsView::SettingsView(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
 {
     layout().setFlex(1.f);
-    QuickHelp::Set(this, "Settings", "Audio: the devices Levels Pro plays and records through, and how inputs are monitored. Recording: the files recordings are saved as, and the count-in. MIDI: the keyboards and controllers that play the selected track.");
+    QuickHelp::Set(this, "Settings", "Audio: the devices Levels Pro plays and records through, and how inputs are monitored. Recording: the files recordings are saved as, and the count-in. MIDI: the keyboards and controllers that play the selected track. Automation: what happens to track automation when regions move, how points snap, and what Touch, Latch and Write record.");
 }
 
 void SettingsView::show(Pane pane) noexcept
@@ -64,7 +65,7 @@ void SettingsView::select(Pane pane, Tab tab) noexcept
     m_tab = tab;
 
     if (onTitle)
-        onTitle(pane == Pane::Audio ? "Audio" : pane == Pane::Recording ? "Recording" : "MIDI");
+        onTitle(pane == Pane::Audio ? "Audio" : pane == Pane::Recording ? "Recording" : pane == Pane::Midi ? "MIDI" : "Automation");
 
     redraw();
 }
@@ -102,9 +103,10 @@ SettingsView::Rects SettingsView::rects(const SkSize &s) const noexcept
 {
     Rects r;
     const float cx { s.width() * 0.5f };
-    r.audio = SkRect::MakeXYWH(cx - 114.f, 6.f, 72.f, ToolbarHeight - 12.f);
-    r.recording = SkRect::MakeXYWH(cx - 36.f, 6.f, 72.f, ToolbarHeight - 12.f);
-    r.midi = SkRect::MakeXYWH(cx + 42.f, 6.f, 72.f, ToolbarHeight - 12.f);
+    r.audio = SkRect::MakeXYWH(cx - 162.f, 6.f, 72.f, ToolbarHeight - 12.f);
+    r.recording = SkRect::MakeXYWH(cx - 84.f, 6.f, 72.f, ToolbarHeight - 12.f);
+    r.midi = SkRect::MakeXYWH(cx - 6.f, 6.f, 72.f, ToolbarHeight - 12.f);
+    r.automation = SkRect::MakeXYWH(cx + 72.f, 6.f, 84.f, ToolbarHeight - 12.f);
     r.devices = SkRect::MakeXYWH(cx - 90.f, ToolbarHeight + 16.f, 90.f, 22.f);
     r.general = SkRect::MakeXYWH(cx, ToolbarHeight + 16.f, 90.f, 22.f);
 
@@ -125,6 +127,29 @@ SettingsView::Rects SettingsView::rects(const SkSize &s) const noexcept
     r.bitDepth = SkRect::MakeXYWH(ControlLeft, y + 30.f + RowStep, 170.f, 24.f);
     r.countIn = SkRect::MakeXYWH(ControlLeft, y + 30.f + RowStep * 3.f + 30.f, 78.f, 24.f);
     r.countInBars = SkRect::MakeXYWH(ControlLeft + 82.f, y + 30.f + RowStep * 3.f + 30.f, 100.f, 24.f);
+
+    // Automation: a row each, the stepper's arrows either side of its value (like Logic's)
+    const float a { y + 14.f };
+    r.moveAuto = SkRect::MakeXYWH(AutoLeft, a, 200.f, 24.f);
+    r.trails = SkRect::MakeXYWH(AutoLeft, a + 28.f, 220.f, 22.f);
+    r.snapAuto = SkRect::MakeXYWH(AutoLeft, a + 28.f + AutoStep, 76.f, 22.f);
+    r.snapGrid = SkRect::MakeXYWH(AutoLeft + 82.f, a + 27.f + AutoStep, 118.f, 24.f);
+    r.offset = SkRect::MakeXYWH(AutoLeft, a + 28.f + AutoStep * 2.f, 86.f, 24.f);
+    r.ramp = SkRect::MakeXYWH(AutoLeft, a + 28.f + AutoStep * 3.f, 86.f, 24.f);
+
+    for (auto [field, down, up] : { std::tuple { &r.offset, &r.offsetDown, &r.offsetUp }, std::tuple { &r.ramp, &r.rampDown, &r.rampUp } })
+    {
+        *down = SkRect::MakeXYWH(field->left(), field->top(), 20.f, field->height());
+        *up = SkRect::MakeXYWH(field->right() - 20.f, field->top(), 20.f, field->height());
+    }
+
+    r.writeTo = SkRect::MakeXYWH(AutoLeft, a + 28.f + AutoStep * 4.f, 200.f, 24.f);
+    const float w { a + 28.f + AutoStep * 5.f + 2.f };
+    r.wVolume = SkRect::MakeXYWH(AutoLeft, w, 88.f, 22.f);
+    r.wPan = SkRect::MakeXYWH(AutoLeft, w + 24.f, 88.f, 22.f);
+    r.wMute = SkRect::MakeXYWH(AutoLeft, w + 48.f, 88.f, 22.f);
+    r.wSend = SkRect::MakeXYWH(AutoLeft + 96.f, w, 90.f, 22.f);
+    r.wPlugin = SkRect::MakeXYWH(AutoLeft + 96.f, w + 24.f, 90.f, 22.f);
     return r;
 }
 
@@ -196,6 +221,39 @@ static void DrawMidiPlug(SkCanvas &c, float cx, float cy, SkColor color)
     }
 }
 
+// Logic's automation glyph: a line rising through two points
+static void DrawAutomationGlyph(SkCanvas &c, float cx, float cy, SkColor color)
+{
+    SkPaint pen;
+    pen.setAntiAlias(true);
+    pen.setColor(color);
+    pen.setStyle(SkPaint::kStroke_Style);
+    pen.setStrokeWidth(1.8f);
+    pen.setStrokeCap(SkPaint::kRound_Cap);
+    const SkPoint a { cx - 5.f, cy + 4.f }, b { cx + 5.f, cy - 4.f };
+    c.drawLine(cx - 12.f, a.y(), a.x() - 3.f, a.y(), pen);
+    c.drawLine(a.x() + 2.2f, a.y() - 2.f, b.x() - 2.2f, b.y() + 2.f, pen);
+    c.drawLine(b.x() + 3.f, b.y(), cx + 12.f, b.y(), pen);
+    c.drawCircle(a.x(), a.y(), 3.f, pen);
+    c.drawCircle(b.x(), b.y(), 3.f, pen);
+}
+
+static const char *AutoModeTitle(AutoMode mode)
+{
+    return mode == AutoMode::Read ? "Read" : mode == AutoMode::Latch ? "Latch" : "Touch";
+}
+
+static std::string SnapGridTitle(int note, bool triplet)
+{
+    if (note <= 0)
+        return "Automatic";
+
+    if (note == 1)
+        return "Bar";
+
+    return "1/" + std::to_string(note) + (triplet ? " T" : "");
+}
+
 static void DrawSpeaker(SkCanvas &c, float cx, float cy, SkColor color)
 {
     SkPaint fill;
@@ -227,9 +285,9 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
     FillRect(c, SkRect::MakeWH(s.width(), ToolbarHeight), 0xFF2E2E2E);
     FillRect(c, SkRect::MakeXYWH(0.f, ToolbarHeight, s.width(), 1.f), Divider);
 
-    for (const Pane pane : { Pane::Audio, Pane::Recording, Pane::Midi })
+    for (const Pane pane : { Pane::Audio, Pane::Recording, Pane::Midi, Pane::Automation })
     {
-        const SkRect button { pane == Pane::Audio ? r.audio : pane == Pane::Recording ? r.recording : r.midi };
+        const SkRect button { pane == Pane::Audio ? r.audio : pane == Pane::Recording ? r.recording : pane == Pane::Midi ? r.midi : r.automation };
         const bool shown { m_pane == pane };
 
         if (shown)
@@ -241,6 +299,8 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
             DrawSpeaker(c, button.centerX(), button.top() + 18.f, glyph);
         else if (pane == Pane::Midi)
             DrawMidiPlug(c, button.centerX(), button.top() + 18.f, glyph);
+        else if (pane == Pane::Automation)
+            DrawAutomationGlyph(c, button.centerX(), button.top() + 18.f, glyph);
         else
         {
             SkPaint ring;
@@ -249,7 +309,8 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
             c.drawCircle(button.centerX(), button.top() + 18.f, 9.f, ring);
         }
 
-        DrawText(c, pane == Pane::Audio ? "Audio" : pane == Pane::Recording ? "Recording" : "MIDI", button.centerX(), button.bottom() - 6.f, small, shown ? Text : TextSecondary, Align::Center);
+        DrawText(c, pane == Pane::Audio ? "Audio" : pane == Pane::Recording ? "Recording" : pane == Pane::Midi ? "MIDI" : "Automation",
+                 button.centerX(), button.bottom() - 6.f, small, shown ? Text : TextSecondary, Align::Center);
     }
 
     if (m_pane == Pane::Audio)
@@ -333,6 +394,8 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
             DrawText(c, "channel strip (with its plug-ins). Off: use your interface's direct monitoring.", ControlLeft, y + 15.f, small, TextSecondary);
         }
     }
+    else if (m_pane == Pane::Automation)
+        drawAutomation(c, s, r);
     else if (m_pane == Pane::Midi)
     {
         // Inputs: a list, a checkbox per input
@@ -411,6 +474,20 @@ void SettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (in(r.midi))
         return select(Pane::Midi, m_tab);
+
+    if (in(r.automation))
+        return select(Pane::Automation, m_tab);
+
+    if (m_pane == Pane::Automation)
+    {
+        if (pressAutomation(p, r))
+        {
+            m_session.settings.save();
+            redraw();
+        }
+
+        return;
+    }
 
     if (m_pane == Pane::Midi)
     {
@@ -550,6 +627,157 @@ void SettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
         showMenu(items, r.countInBars);
     }
+}
+
+void SettingsView::drawAutomation(SkCanvas &c, const SkSize &s, const Rects &r)
+{
+    const Settings &st { m_session.settings };
+    const SkFont label { Font(12.f) }, small { Font(11.f) };
+    const auto rowLabel { [&](const char *text, const SkRect &row){
+        DrawText(c, text, AutoLabelRight, CenterBaseline(label, row.top(), row.height()), label, Text, Align::Right);
+    } };
+
+    using Move = Settings::MoveAutomation;
+    rowLabel("Move Track Automation with Regions:", r.moveAuto);
+    DrawPopup(c, r.moveAuto, st.moveAutomation == Move::Never ? "Never" : st.moveAutomation == Move::Always ? "Always" : "Ask");
+    DrawCheckbox(c, r.trails, st.automationTrails, "Include trails, if possible", st.moveAutomation != Move::Never);
+
+    rowLabel("Snap Automation:", r.snapAuto);
+    DrawCheckbox(c, r.snapAuto, st.snapAutomation, "Active");
+    DrawPopup(c, r.snapGrid, SnapGridTitle(st.snapAutomationNote, st.snapAutomationTriplet), st.snapAutomation);
+
+    // The steppers: ⌄ value ⌃, in a field
+    const auto stepper { [&](const SkRect &field, const SkRect &down, const SkRect &up, int value, const char *unit, bool enabled) {
+        FillRRect(c, field, 5.f, FieldFill);
+        const SkColor ink { enabled ? Text : GlyphDisabled };
+        DrawText(c, std::to_string(value), field.centerX(), CenterBaseline(label, field.top(), field.height()), label, ink, Align::Center);
+
+        for (const bool isUp : { false, true })
+        {
+            const SkRect arrow { isUp ? up : down };
+            SkPaint pen;
+            pen.setAntiAlias(true);
+            pen.setStyle(SkPaint::kStroke_Style);
+            pen.setStrokeWidth(1.3f);
+            pen.setStrokeCap(SkPaint::kRound_Cap);
+            pen.setColor(enabled ? TextSecondary : GlyphDisabled);
+            const float ax { arrow.centerX() }, ay { arrow.centerY() }, d { isUp ? 2.f : -2.f };
+            c.drawLine(ax - 4.f, ay + d, ax, ay - d, pen);
+            c.drawLine(ax, ay - d, ax + 4.f, ay + d, pen);
+        }
+
+        DrawText(c, unit, field.right() + 8.f, CenterBaseline(label, field.top(), field.height()), label, enabled ? Text : GlyphDisabled);
+    } };
+
+    rowLabel("Snap Offset:", r.offset);
+    stepper(r.offset, r.offsetDown, r.offsetUp, st.snapAutomationOffset, "Ticks", st.snapAutomation);
+    rowLabel("Ramp Time:", r.ramp);
+    stepper(r.ramp, r.rampDown, r.rampUp, st.automationRampMs, "ms", true);
+
+    rowLabel("Write Mode Changes To:", r.writeTo);
+    DrawPopup(c, r.writeTo, AutoModeTitle(st.writeModeChangesTo));
+
+    rowLabel("Write Automation For:", r.wVolume);
+    DrawCheckbox(c, r.wVolume, st.writeVolume, "Volume");
+    DrawCheckbox(c, r.wPan, st.writePan, "Pan");
+    DrawCheckbox(c, r.wMute, st.writeMute, "Mute");
+    DrawCheckbox(c, r.wSend, st.writeSend, "Send");
+    DrawCheckbox(c, r.wPlugin, st.writePlugin, "Plug-in");
+
+    const float y { r.wMute.bottom() + 18.f };
+    DrawText(c, "Ramp Time: how long Touch takes to go back to the automation that was there, and moved", 24.f, y, small, TextSecondary);
+    DrawText(c, "regions' automation to what follows them. Shift-click the arrows: ten at a time.", 24.f, y + 15.f, small, TextSecondary);
+    (void)s;
+}
+
+bool SettingsView::pressAutomation(const SkPoint &p, const Rects &r)
+{
+    const auto in = [&p](const SkRect &rect){ return rect.contains(p.x(), p.y()); };
+    Settings &st { m_session.settings };
+    const int times { Shift() ? 10 : 1 };
+    using Move = Settings::MoveAutomation;
+
+    if (in(r.moveAuto) && showMenu)
+    {
+        std::vector<MenuItem> items;
+
+        for (const auto &[move, title] : { std::pair { Move::Never, "Never" }, std::pair { Move::Always, "Always" }, std::pair { Move::Ask, "Ask" } })
+            items.push_back({ title, [this, move]{ m_session.settings.moveAutomation = move; m_session.settings.save(); redraw(); }, true, st.moveAutomation == move });
+
+        showMenu(items, r.moveAuto);
+        return false;
+    }
+
+    if (in(r.snapGrid) && st.snapAutomation && showMenu)
+    {
+        // Like Logic's Snap Automation submenu: the zoom's grid, a bar, note values, then triplets
+        std::vector<MenuItem> items;
+        const auto add { [&](int note, bool triplet) {
+            items.push_back({ SnapGridTitle(note, triplet), [this, note, triplet]{
+                m_session.settings.snapAutomationNote = note;
+                m_session.settings.snapAutomationTriplet = triplet;
+                m_session.settings.save();
+                redraw();
+            }, true, st.snapAutomationNote == note && (note <= 1 || st.snapAutomationTriplet == triplet) });
+        } };
+
+        add(0, false);
+        add(1, false);
+
+        for (const int note : { 2, 4, 8, 16, 32, 64 })
+            add(note, false);
+
+        items.push_back({});
+
+        for (const int note : { 2, 4, 8, 16, 32, 64 })
+            add(note, true);
+
+        showMenu(items, r.snapGrid);
+        return false;
+    }
+
+    if (in(r.writeTo) && showMenu)
+    {
+        std::vector<MenuItem> items;
+
+        for (const AutoMode mode : { AutoMode::Read, AutoMode::Touch, AutoMode::Latch })
+            items.push_back({ AutoModeTitle(mode), [this, mode]{ m_session.settings.writeModeChangesTo = mode; m_session.settings.save(); redraw(); },
+                              true, st.writeModeChangesTo == mode });
+
+        showMenu(items, r.writeTo);
+        return false;
+    }
+
+    if (in(r.trails) && st.moveAutomation != Move::Never)
+        st.automationTrails = !st.automationTrails;
+    else if (in(r.snapAuto))
+        st.snapAutomation = !st.snapAutomation;
+    else if (in(r.offsetDown) && st.snapAutomation)
+        st.snapAutomationOffset = std::max(-960, st.snapAutomationOffset - times);
+    else if (in(r.offsetUp) && st.snapAutomation)
+        st.snapAutomationOffset = std::min(960, st.snapAutomationOffset + times);
+    else if (in(r.offset) && st.snapAutomation && doubleClick())
+        st.snapAutomationOffset = 0;
+    else if (in(r.rampDown))
+        st.automationRampMs = std::max(0, st.automationRampMs - 10 * times);
+    else if (in(r.rampUp))
+        st.automationRampMs = std::min(2000, st.automationRampMs + 10 * times);
+    else if (in(r.ramp) && doubleClick())
+        st.automationRampMs = 200;
+    else if (in(r.wVolume))
+        st.writeVolume = !st.writeVolume;
+    else if (in(r.wPan))
+        st.writePan = !st.writePan;
+    else if (in(r.wMute))
+        st.writeMute = !st.writeMute;
+    else if (in(r.wSend))
+        st.writeSend = !st.writeSend;
+    else if (in(r.wPlugin))
+        st.writePlugin = !st.writePlugin;
+    else
+        return false;
+
+    return true;
 }
 
 void SettingsView::pointerMoveEvent(const CZPointerMoveEvent &e)

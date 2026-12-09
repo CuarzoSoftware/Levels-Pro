@@ -78,6 +78,7 @@ struct AutoLane
 {
     AutoTarget target;
     std::vector<AutoPoint> points;
+    bool off { false }; ///< Turned off in the track header (its On/Off button): kept and drawn gray, not played
     std::shared_ptr<AutoLive> live { std::make_shared<AutoLive>() };
 };
 

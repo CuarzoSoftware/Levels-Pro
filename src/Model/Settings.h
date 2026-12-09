@@ -3,6 +3,7 @@
 
 #include <Audio/AudioFile.h>
 #include <Audio/Engine.h>
+#include <Audio/Automation.h>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -36,6 +37,34 @@ struct Settings
     bool countIn { false };      ///< Count in before recording
     int countInBars { 1 };       ///< 1 to 6
     bool metronome { false };    ///< The click while playing and recording
+
+    /* Automation (like Logic's Settings › Automation) */
+    enum class MoveAutomation { Never, Always, Ask };
+    MoveAutomation moveAutomation { MoveAutomation::Ask }; ///< Track automation under regions moved goes with them
+    bool automationTrails { true };   ///< …with the points after them, up to the next region
+    bool snapAutomation { false };    ///< Points added and moved snap to the grid (Snap Automation › Active)
+    int snapAutomationNote { 0 };     ///< Its grid: 0 the zoom's (Automatic), 1 a bar, else 1/n notes
+    bool snapAutomationTriplet { false };
+    int snapAutomationOffset { 0 };   ///< Ticks added to the snapped positions (-960 … 960)
+    int automationRampMs { 200 };     ///< Touch: how long it takes to go back to what was there; moved regions too
+    AutoMode writeModeChangesTo { AutoMode::Touch }; ///< What Write turns into once it played
+    bool writeVolume { true }, writePan { true }, writeMute { true }, writeSend { true }, writePlugin { true }; ///< What Touch, Latch and Write record
+    bool autoselectParameter { false }; ///< Read: a control clicked shows its automation on its track's lane
+
+    /// Whether Touch, Latch and Write record what moves @p kind (Write Automation For).
+    bool writesAutomation(AutoTarget::Kind kind) const noexcept
+    {
+        switch (kind)
+        {
+        case AutoTarget::Kind::Volume: return writeVolume;
+        case AutoTarget::Kind::Pan:    return writePan;
+        case AutoTarget::Kind::Mute:   return writeMute;
+        case AutoTarget::Kind::Send:   return writeSend;
+        case AutoTarget::Kind::Plugin: return writePlugin;
+        }
+
+        return true;
+    }
 
     static constexpr int BufferSizes[] { 32, 64, 128, 256, 512, 1024 };
 

@@ -13,7 +13,7 @@ src/
   Audio/Engine        Mixer (the DSP) and Engine (PipeWire output and input, transport, recording, click)
   Audio/Bounce        offline render with the same Mixer
   Model/Project       the document: tracks, regions, plug-in slots, tempo, undo, file
-  Model/Settings      the app's settings (devices, buffer, monitoring, recording), as JSON
+  Model/Settings      the app's settings (devices, buffer, monitoring, recording, automation), as JSON
   Plugins/ClapHost    CLAP plug-ins: finding them, loading them, running them
 third_party/clap      CLAP's headers (MIT)
   UI/                 the interface (Marco + Kay), see design/

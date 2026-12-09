@@ -54,6 +54,25 @@ void Settings::load()
     countIn = rec["countIn"].boolean(countIn);
     countInBars = std::clamp(int(rec["countInBars"].number(countInBars)), 1, 6);
     metronome = rec["metronome"].boolean(metronome);
+
+    const Json &au { root["automation"] };
+    const std::string move { au["moveWithRegions"].string("ask") };
+    moveAutomation = move == "never" ? MoveAutomation::Never : move == "always" ? MoveAutomation::Always : MoveAutomation::Ask;
+    automationTrails = au["includeTrails"].boolean(automationTrails);
+    snapAutomation = au["snap"].boolean(snapAutomation);
+    snapAutomationNote = std::clamp(int(au["snapNote"].number(snapAutomationNote)), 0, 64);
+    snapAutomationTriplet = au["snapTriplet"].boolean(snapAutomationTriplet);
+    snapAutomationOffset = std::clamp(int(au["snapOffset"].number(snapAutomationOffset)), -960, 960);
+    automationRampMs = std::clamp(int(au["rampTime"].number(automationRampMs)), 0, 2000);
+    const std::string to { au["writeChangesTo"].string("touch") };
+    writeModeChangesTo = to == "read" ? AutoMode::Read : to == "latch" ? AutoMode::Latch : AutoMode::Touch;
+    const Json &wf { au["writeFor"] };
+    writeVolume = wf["volume"].boolean(writeVolume);
+    writePan = wf["pan"].boolean(writePan);
+    writeMute = wf["mute"].boolean(writeMute);
+    writeSend = wf["send"].boolean(writeSend);
+    writePlugin = wf["plugin"].boolean(writePlugin);
+    autoselectParameter = au["autoselect"].boolean(autoselectParameter);
 }
 
 bool Settings::save() const
@@ -84,6 +103,24 @@ bool Settings::save() const
     rec.set("countInBars", countInBars);
     rec.set("metronome", metronome);
     root.set("recording", std::move(rec));
+
+    Json au { Json::Object() }, wf { Json::Object() };
+    au.set("moveWithRegions", moveAutomation == MoveAutomation::Never ? "never" : moveAutomation == MoveAutomation::Always ? "always" : "ask");
+    au.set("includeTrails", automationTrails);
+    au.set("snap", snapAutomation);
+    au.set("snapNote", snapAutomationNote);
+    au.set("snapTriplet", snapAutomationTriplet);
+    au.set("snapOffset", snapAutomationOffset);
+    au.set("rampTime", automationRampMs);
+    au.set("writeChangesTo", writeModeChangesTo == AutoMode::Read ? "read" : writeModeChangesTo == AutoMode::Latch ? "latch" : "touch");
+    wf.set("volume", writeVolume);
+    wf.set("pan", writePan);
+    wf.set("mute", writeMute);
+    wf.set("send", writeSend);
+    wf.set("plugin", writePlugin);
+    au.set("writeFor", std::move(wf));
+    au.set("autoselect", autoselectParameter);
+    root.set("automation", std::move(au));
 
     std::error_code ec;
     fs::create_directories(Path().parent_path(), ec);

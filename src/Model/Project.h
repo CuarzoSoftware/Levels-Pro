@@ -113,6 +113,7 @@ struct Track
     AutoTarget autoShown;             ///< What its track lane shows while automation is shown (Volume)
     std::vector<AutoTarget> autoSubLanes; ///< More lanes shown below it (its disclosure triangle open)
     bool autoSubLanesOpen { false };
+    bool autoDisplayOff { false };    ///< Its lane shows no automation (Display Off)
 
     AutoLane *lane(const AutoTarget &target) noexcept;
     const AutoLane *lane(const AutoTarget &target) const noexcept { return const_cast<Track*>(this)->lane(target); }
@@ -447,6 +448,13 @@ public:
     void setAutoSubLane(uint64_t trackId, size_t index, const AutoTarget &target) noexcept;
     void removeAutoSubLane(uint64_t trackId, size_t index) noexcept;
 
+    /// Opens a track's sub-lanes with every parameter that has points but isn't on its lane
+    /// (Option-click on the disclosure triangle, like Logic's Reset Automation Subtracks).
+    void showUsedAutoLanes(uint64_t trackId) noexcept;
+
+    /// Moves a sub-lane from @p from to @p to (its header dragged up or down).
+    void moveAutoSubLane(uint64_t trackId, size_t from, size_t to) noexcept;
+
     /// The lane of a track for @p target, made (empty) if it has none. Null if there's no such track.
     AutoLane *autoLane(uint64_t trackId, const AutoTarget &target) noexcept;
 
@@ -469,6 +477,32 @@ public:
      *        range): what a pass of writing recorded. No undo step of its own (pushUndo() first).
      */
     void writeAutomation(uint64_t trackId, const AutoTarget &target, int64_t from, int64_t to, const std::vector<AutoPoint> &points);
+
+    /// Turns a lane off or on (its On/Off button in the track header): off, it's kept and drawn
+    /// gray, but doesn't play. One undo step.
+    void setAutoLaneOff(uint64_t trackId, const AutoTarget &target, bool off);
+
+    /// A track's lane shows no automation (Display Off, ⇧⌘Y), or shows its parameter again.
+    void setAutoDisplayOff(uint64_t trackId, bool off) noexcept;
+
+    /// The track automation under a region, moved with it (Settings › Automation › Move Track
+    /// Automation with Regions).
+    struct AutoMove
+    {
+        uint64_t fromTrack { 0 }, toTrack { 0 };
+        int64_t start { 0 }, end { 0 }; ///< What goes: the region's span (and its trails)
+        int64_t shift { 0 };            ///< How far
+    };
+
+    /// Whether there are points to move in any of @p moves.
+    bool automationUnder(const std::vector<AutoMove> &moves) const noexcept;
+
+    /**
+     * @brief Moves (or copies) the track automation of @p moves: what was there goes (unless
+     *        copied), and replaces what's where it lands, which comes back after it over @p ramp
+     *        frames. Parameters the other track doesn't have stay. No undo step of its own.
+     */
+    void moveAutomation(const std::vector<AutoMove> &moves, bool copy, int64_t ramp);
 
     /// What @p target is called on a track ("Volume", "Send to Bus 1", "Channel EQ: Gain").
     std::string autoName(const Track &track, const AutoTarget &target) const;

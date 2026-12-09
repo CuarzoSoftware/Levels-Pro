@@ -159,6 +159,13 @@ public:
     /// @p frame moved to the closest grid line, if snapping is on (and Ctrl isn't held).
     int64_t snapFrame(int64_t frame) const noexcept;
 
+    /// @p frame of an automation point added or moved: on Snap Automation's grid plus its offset,
+    /// if it's on (Settings › Automation; Ctrl moves freely), else as it is.
+    int64_t snapAutoFrame(int64_t frame) const noexcept;
+
+    /// Snap Automation's grid (frames): the zoom's, a bar, or a note value.
+    double autoGridStep() const noexcept;
+
     /* ------------------------------------------ Meters ----------------------------------------- */
 
     Level &level(const std::shared_ptr<ChannelParams> &params) noexcept { return m_levels[params.get()]; }
@@ -270,8 +277,21 @@ public:
 
     const std::vector<AutoPass> &autoPasses() const noexcept { return m_passes; }
 
-    /// How long a control let go in Touch takes to go back to the automation that was there.
-    static constexpr double RampSeconds { 0.2 };
+    /// How long a control let go in Touch takes to go back to the automation that was there
+    /// (Settings › Automation › Ramp Time).
+    int64_t autoRampFrames() const noexcept { return int64_t(double(settings.automationRampMs) * 0.001 * project.sampleRate()); }
+
+    /**
+     * @brief Regions were moved (or copied, @p copy) by hand: their track automation goes with them,
+     *        as Settings › Automation says (always, never, or asks first through @p confirm).
+     * @param moves Where each region's automation was (with its trails, if they're included) and
+     *        how far it went. The undo step is the move's.
+     */
+    void regionsMoved(const std::vector<Project::AutoMove> &moves, bool copy);
+
+    /// Asks a question: @p yes runs if the user says so (the window shows it).
+    std::function<void(const std::string &title, const std::string &message, const std::string &no,
+                       const std::string &yesLabel, std::function<void()> yes)> confirm;
 
     /* ------------------------------------------ Editors ---------------------------------------- */
 
@@ -311,6 +331,7 @@ private:
     void writeAutomation() noexcept;      // Each tick while playing
     void drainPluginEdits() noexcept;
     void releaseStoppedHolds() noexcept;
+    void autoselect(const Track &track, const AutoTarget &target) noexcept;
     std::vector<AutoPass> m_passes;
     std::vector<uint64_t> m_writing; // Tracks that played in Write (they turn into Touch when stopped)
     int64_t m_lastWritePos { -1 };

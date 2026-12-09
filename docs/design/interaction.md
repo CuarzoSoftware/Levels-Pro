@@ -66,6 +66,7 @@ divisions) while Snap is on.
 | ⌫ or Delete | Delete the selected automation points, or else the selected regions |
 | A | Show or hide automation |
 | ⌘Y | Show the selected track's next parameter with automation |
+| ⇧⌘Y | Automation display off (the selected track's lane), or on again |
 | ⌥⌘⌫ / ⇧⌥⌘⌫ | Delete the selected track's visible automation / all its automation |
 | ⌘T | Split at the playhead (the selected regions, or those of the selected track) |
 | ⌘R | Repeat the selected regions |

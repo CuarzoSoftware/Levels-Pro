@@ -12,9 +12,19 @@ namespace LV
 {
 
 /**
- * @brief The Settings window's content, like Logic's: a toolbar of panes (Audio, Recording, MIDI)
- *        and, in Audio, the Devices and General tabs. MIDI lists the MIDI inputs, each with a
- *        checkbox (as Logic's MIDI › Inputs).
+ * @brief The Settings window's content, like Logic's: a toolbar of panes (Audio, Recording, MIDI,
+ *        Automation) and, in Audio, the Devices and General tabs. MIDI lists the MIDI inputs, each
+ *        with a checkbox (as Logic's MIDI › Inputs). Automation is Logic's Automation settings:
+ *
+ * [ Move Track Automation with Regions: [Ask            ⌃⌄] ]
+ * [                                     [x] Include trails, if possible ]
+ * [                     Snap Automation: [x] Active  [Automatic ⌃⌄] ]
+ * [                         Snap Offset: [⌄  0 ⌃] Ticks ]
+ * [                           Ramp Time: [⌄ 200 ⌃] ms ]
+ * [               Write Mode Changes To: [Touch          ⌃⌄] ]
+ * [                Write Automation For: [x] Volume [x] Send ]
+ * [                                      [x] Pan    [x] Plug-in ]
+ * [                                      [x] Mute ]
  *
  * [   (speaker) Audio   (o) Recording   (:) MIDI  ]
  * [             [ Devices | General ]             ]
@@ -31,7 +41,7 @@ namespace LV
 class SettingsView final : public Canvas
 {
 public:
-    enum class Pane { Audio, Recording, Midi };
+    enum class Pane { Audio, Recording, Midi, Automation };
     enum class Tab { Devices, General };
 
     SettingsView(Session &session, CZ::AKNode *parent) noexcept;
@@ -62,11 +72,16 @@ private:
         SkRect output, input, buffer, slider, value, stepUp, stepDown, apply;  // Audio › Devices
         SkRect software, focused;                                             // Audio › General
         SkRect fileType, bitDepth, countIn, countInBars;                     // Recording
+        SkRect automation;                                                    // The toolbar's
+        SkRect moveAuto, trails, snapAuto, snapGrid, offset, offsetDown, offsetUp, ramp, rampDown, rampUp, writeTo; // Automation
+        SkRect wVolume, wPan, wMute, wSend, wPlugin;
     };
 
     Rects rects(const SkSize &size) const noexcept;
     SkRect midiRow(const SkSize &size, size_t index) const noexcept;
     float contentTop() const noexcept { return m_pane == Pane::Audio ? 118.f : 84.f; }
+    void drawAutomation(SkCanvas &c, const SkSize &size, const Rects &r);
+    bool pressAutomation(const SkPoint &p, const Rects &r);
     std::string deviceName(const std::string &name, bool output) const;
     std::string latencyText() const;
     void setDelay(int samples) noexcept;

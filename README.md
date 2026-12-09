@@ -28,7 +28,8 @@ For now it does the basics:
   software instrument tracks, which have R and I too.
 - Track automation, Logic style (A shows it): volume, pan, mute, sends and plug-in parameters drawn
   as curves on the tracks' lanes and sub-lanes, or recorded by moving the controls while playing,
-  with the Off, Read, Touch, Latch and Write modes.
+  with the Off, Read, Touch, Latch and Write modes, and Logic's Automation settings (automation that
+  moves with regions, snap, ramp time).
 - Cycle playback, and bouncing to a WAVE file.
 
 ## Build

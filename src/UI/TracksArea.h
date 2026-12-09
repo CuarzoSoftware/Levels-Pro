@@ -73,7 +73,7 @@ protected:
     void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
 
 private:
-    struct Parts { SkRect chevron, mode, param, value, remove, add; };
+    struct Parts { SkRect chevron, mode, param, power, value, remove, add; };
     Parts parts(const SkSize &size) const noexcept;
     SkIRect world(const SkRect &rect) const noexcept;
     std::string valueText() const;
@@ -82,7 +82,12 @@ private:
     uint64_t m_id;
     int m_sub;
     bool m_hover { false };
+    bool m_hoverParam { false }; // Its On/Off button shows
     std::string m_shown;
+
+    // A sub-lane's header dragged up or down: it moves among the others
+    bool m_reordering { false };
+    float m_reorderY { 0.f };
 
     // Dragging the value
     bool m_trimming { false }, m_trimmed { false };
@@ -91,9 +96,10 @@ private:
 };
 
 /// The menu of what an automation lane can show: volume, pan, mute, the sends, and an item per
-/// plug-in that opens the menu of its parameters. Those with automation are marked.
+/// plug-in that opens the menu of its parameters. Those with automation are marked. A track's own
+/// lane (@p trackLane) also has Display Off and Cycle Through at the top (like Logic's).
 void ShowAutoParamMenu(Session &session, uint64_t trackId, const AutoTarget &current, std::function<void(const AutoTarget &)> pick,
-                       const CZ::CZInputEvent *event);
+                       const CZ::CZInputEvent *event, bool trackLane = false);
 
 /// The color of an automation curve (gray: it doesn't play).
 SkColor AutoColor(const AutoTarget &target, bool plays) noexcept;
@@ -319,7 +325,7 @@ private:
  * @brief The Tracks area: its bar (snap, zoom), the track headers on the left and, on the right,
  *        the ruler over the workspace, with the playhead across both.
  *
- * [ Snap                                          - zoom + ]
+ * [ (auto) Snap                                   - zoom + ]
  * [ +            | 1     2     3     4     5     6        ]
  * [ 1 Audio 1    | [region~~~~~~]   [region~~~]           ]
  * [ 2 Audio 2    |        [region~~~~~~~~~~~~]            ]
@@ -380,6 +386,7 @@ private:
 
     // Bar
     CZ::AKSolidColor m_bar { Theme::PaneBar, this };
+    Button m_autoButton { Button::Icon::Automation, &m_bar };
     Button m_snap { "Snap", &m_bar };
     CZ::AKContainer m_barSpacer { YGFlexDirectionRow, false, &m_bar };
     CZ::AKText m_zoomLabel { "Zoom", &m_bar };

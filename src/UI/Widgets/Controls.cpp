@@ -205,6 +205,19 @@ static void DrawIcon(SkCanvas &c, Button::Icon icon, float cx, float cy, SkColor
         for (int i = -1; i <= 1; i++)
             c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(cx - 7.f + float(i + 1) * 2.f, cy + float(i) * 5.f - 1.5f, 10.f, 3.f), 1.f, 1.f), fill);
         break;
+    case Button::Icon::Automation:
+    {
+        // Logic's Show/Hide Automation: a line rising through two points
+        SkPaint thin { stroke };
+        thin.setStrokeWidth(1.5f);
+        const SkPoint a { cx - 4.f, cy + 3.5f }, b { cx + 4.f, cy - 3.5f };
+        c.drawLine(cx - 10.f, a.y(), a.x() - 2.6f, a.y(), thin);
+        c.drawLine(a.x() + 2.f, a.y() - 1.75f, b.x() - 2.f, b.y() + 1.75f, thin);
+        c.drawLine(b.x() + 2.6f, b.y(), cx + 10.f, b.y(), thin);
+        c.drawCircle(a.x(), a.y(), 2.6f, thin);
+        c.drawCircle(b.x(), b.y(), 2.6f, thin);
+        break;
+    }
     case Button::Icon::Magnet:
     {
         SkPathBuilder p;

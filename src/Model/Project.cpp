@@ -1255,12 +1255,15 @@ static void AutomationToJson(const Track &t, Json &jt)
 {
     const bool any { std::any_of(t.automation.begin(), t.automation.end(), [](const AutoLane &l){ return !l.points.empty(); }) };
 
-    if (!any && t.autoMode == AutoMode::Read && t.autoShown == AutoTarget {} && t.autoSubLanes.empty())
+    if (!any && t.autoMode == AutoMode::Read && t.autoShown == AutoTarget {} && t.autoSubLanes.empty() && !t.autoDisplayOff)
         return;
 
     Json j { Json::Object() };
     j.set("mode", AutoModeNames[int(t.autoMode)]);
     j.set("shown", AutoTargetToJson(t, t.autoShown));
+
+    if (t.autoDisplayOff)
+        j.set("displayOff", true);
 
     if (!t.autoSubLanes.empty())
     {
@@ -1282,6 +1285,10 @@ static void AutomationToJson(const Track &t, Json &jt)
 
         Json jl { Json::Object() };
         jl.set("target", AutoTargetToJson(t, l.target));
+
+        if (l.off)
+            jl.set("off", true);
+
         Json points { Json::Array() };
 
         for (const AutoPoint &pt : l.points)
@@ -1325,6 +1332,7 @@ static void AutomationFromJson(Track &t, const Json &jt)
             t.autoSubLanes.push_back(target);
 
     t.autoSubLanesOpen = j["subLanesOpen"].boolean() && !t.autoSubLanes.empty();
+    t.autoDisplayOff = j["displayOff"].boolean();
 
     for (const Json &jl : j["lanes"].items())
     {
@@ -1333,6 +1341,7 @@ static void AutomationFromJson(Track &t, const Json &jt)
 
         AutoLane l;
         l.target = target;
+        l.off = jl["off"].boolean();
 
         for (const Json &jp : jl["points"].items())
         {
@@ -2673,7 +2682,7 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
         if (t.autoMode != AutoMode::Off)
             for (const AutoLane &l : t.automation)
             {
-                if (l.points.empty())
+                if (l.points.empty() || l.off)
                     continue;
 
                 MixAuto a;

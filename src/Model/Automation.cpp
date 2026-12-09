@@ -79,8 +79,10 @@ void Project::showAutomation(uint64_t trackId, const AutoTarget &target) noexcep
 {
     Track *t { track(trackId) };
 
-    if (!t || t->autoShown == target)
+    if (!t || (t->autoShown == target && !t->autoDisplayOff))
         return;
+
+    t->autoDisplayOff = false;
 
     // A sub-lane showing it now shows what the track's lane did (they swap, like Logic's)
     for (auto &sub : t->autoSubLanes)
@@ -173,6 +175,40 @@ void Project::removeAutoSubLane(uint64_t trackId, size_t index) noexcept
     changed(Automation | Layout);
 }
 
+void Project::showUsedAutoLanes(uint64_t trackId) noexcept
+{
+    Track *t { track(trackId) };
+
+    if (!t)
+        return;
+
+    std::vector<AutoTarget> used;
+
+    for (const AutoTarget &target : autoTargets(*t))
+        if (t->automates(target) && !(target == t->autoShown && !t->autoDisplayOff))
+            used.push_back(target);
+
+    if (used.empty())
+        return;
+
+    t->autoSubLanes = std::move(used);
+    t->autoSubLanesOpen = true;
+    changed(Automation | Layout);
+}
+
+void Project::moveAutoSubLane(uint64_t trackId, size_t from, size_t to) noexcept
+{
+    Track *t { track(trackId) };
+
+    if (!t || from >= t->autoSubLanes.size() || to >= t->autoSubLanes.size() || from == to)
+        return;
+
+    const AutoTarget moved { t->autoSubLanes[from] };
+    t->autoSubLanes.erase(t->autoSubLanes.begin() + long(from));
+    t->autoSubLanes.insert(t->autoSubLanes.begin() + long(to), moved);
+    changed(Automation | Layout);
+}
+
 void Project::commitAutomation(bool sort)
 {
     for (auto *list : { &m_state.tracks, &m_state.auxes })
@@ -221,6 +257,163 @@ void Project::clearAutomation(uint64_t trackId, const AutoTarget &target, bool a
     for (auto &l : t->automation)
         if (all || l.target == target)
             l.points.clear();
+
+    changed(Automation);
+}
+
+void Project::setAutoLaneOff(uint64_t trackId, const AutoTarget &target, bool off)
+{
+    Track *t { track(trackId) };
+    const AutoLane *l { t ? t->lane(target) : nullptr };
+
+    if (!l || l->off == off)
+        return;
+
+    pushUndo();
+    track(trackId)->lane(target)->off = off;
+    changed(Automation);
+}
+
+void Project::setAutoDisplayOff(uint64_t trackId, bool off) noexcept
+{
+    Track *t { track(trackId) };
+
+    if (!t || t->autoDisplayOff == off)
+        return;
+
+    t->autoDisplayOff = off;
+    changed(Automation | Layout);
+}
+
+bool Project::automationUnder(const std::vector<AutoMove> &moves) const noexcept
+{
+    for (const AutoMove &m : moves)
+        if (const Track *t { track(m.fromTrack) })
+            for (const AutoLane &l : t->automation)
+                for (const AutoPoint &pt : l.points)
+                    if (pt.frame >= m.start && pt.frame < m.end)
+                        return true;
+
+    return false;
+}
+
+void Project::moveAutomation(const std::vector<AutoMove> &moves, bool copy, int64_t ramp)
+{
+    // What each lane has under each region, as it was (taken out first: regions moved onto each
+    // other's places get what was there before)
+    struct Piece
+    {
+        const AutoMove *move;
+        AutoTarget target;
+        std::vector<AutoPoint> points; // Where they land
+    };
+
+    std::vector<Piece> pieces;
+
+    for (const AutoMove &m : moves)
+    {
+        const Track *from { track(m.fromTrack) }, *to { track(m.toTrack) };
+
+        if (!from || !to || m.end <= m.start || (m.shift == 0 && from == to))
+            continue;
+
+        const std::vector<AutoTarget> targets { autoTargets(*to) };
+
+        for (const AutoLane &l : from->automation)
+        {
+            // Only points within it move (a region over a flat stretch leaves the lane alone), to a
+            // track that has the parameter (volume, pan and mute: any; sends and plug-ins: its own)
+            if (std::none_of(l.points.begin(), l.points.end(), [&m](const AutoPoint &pt){ return pt.frame >= m.start && pt.frame < m.end; }))
+                continue;
+
+            if (std::find(targets.begin(), targets.end(), l.target) == targets.end())
+                continue;
+
+            const bool stepped { autoStepped(*from, l.target) };
+            Piece piece { &m, l.target, {} };
+            const float first { AutoValueAt(l.points, m.start, stepped) }, last { AutoValueAt(l.points, m.end - 1, stepped) };
+
+            if (std::none_of(l.points.begin(), l.points.end(), [&m](const AutoPoint &pt){ return pt.frame == m.start; }))
+                piece.points.push_back({ m.start, first });
+
+            for (const AutoPoint &pt : l.points)
+                if (pt.frame >= m.start && pt.frame < m.end)
+                    piece.points.push_back({ pt.frame, pt.value, pt.curve });
+
+            if (piece.points.back().frame < m.end - 1)
+                piece.points.push_back({ m.end - 1, last });
+
+            for (AutoPoint &pt : piece.points)
+                pt.frame = std::max<int64_t>(0, pt.frame + m.shift);
+
+            pieces.emplace_back(std::move(piece));
+        }
+    }
+
+    if (pieces.empty())
+        return;
+
+    // Out of where they were: the value the lane had where the region started stays there, across
+    // the place left (so what comes before doesn't run on: a mute turned off there stays off)
+    if (!copy)
+        for (const Piece &piece : pieces)
+            if (AutoLane *l { autoLane(piece.move->fromTrack, piece.target) })
+            {
+                const AutoMove &m { *piece.move };
+                const Track *t { track(m.fromTrack) };
+                const float at { AutoValueAt(l->points, m.start, t && autoStepped(*t, piece.target)) };
+                const bool before { std::any_of(l->points.begin(), l->points.end(), [&m](const AutoPoint &pt){ return pt.frame < m.start; }) };
+                std::erase_if(l->points, [&m](const AutoPoint &pt){ return pt.frame >= m.start && pt.frame < m.end; });
+
+                // Held across the place left (then what follows it, as it was)
+                if (before)
+                {
+                    l->points.push_back({ m.start, at });
+
+                    if (std::any_of(l->points.begin(), l->points.end(), [&m](const AutoPoint &pt){ return pt.frame >= m.end; }))
+                        l->points.push_back({ m.end - 1, at });
+
+                    std::stable_sort(l->points.begin(), l->points.end(), [](const AutoPoint &a, const AutoPoint &b){ return a.frame < b.frame; });
+                }
+            }
+
+    // Into where they land: what was there before them holds up to them, and comes back after them
+    for (Piece &piece : pieces)
+    {
+        Track *t { track(piece.move->toTrack) };
+        AutoLane *l { autoLane(piece.move->toTrack, piece.target) };
+
+        if (!t || !l || piece.points.empty())
+            continue;
+
+        const bool stepped { autoStepped(*t, piece.target) };
+        const int64_t start { piece.points.front().frame }, end { piece.points.back().frame };
+        const int64_t back { end + std::max<int64_t>(1, ramp) };
+        const bool wasEmpty { l->points.empty() };
+        const float control { autoControlValue(*t, piece.target) };
+        const auto old { [&](int64_t frame){ return wasEmpty ? control : AutoValueAt(l->points, frame, stepped); } };
+        const bool before { wasEmpty || l->points.front().frame < start };
+        const bool after { wasEmpty || l->points.back().frame >= back };
+        const float was { old(start) }, then { old(back) };
+
+        std::erase_if(l->points, [start, back](const AutoPoint &pt){ return pt.frame >= start && pt.frame < back; });
+
+        if (wasEmpty && start > 0)
+            l->points.push_back({ 0, control });
+
+        if (before && start > 0)
+            l->points.push_back({ start, was });
+
+        l->points.insert(l->points.end(), piece.points.begin(), piece.points.end());
+
+        if (after)
+            l->points.push_back({ back, then });
+
+        std::stable_sort(l->points.begin(), l->points.end(), [](const AutoPoint &a, const AutoPoint &b){ return a.frame < b.frame; });
+
+        if (t->autoMode == AutoMode::Off)
+            t->autoMode = AutoMode::Read;
+    }
 
     changed(Automation);
 }

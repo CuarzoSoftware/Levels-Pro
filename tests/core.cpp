@@ -945,9 +945,50 @@ int main()
         CHECK(state.tracks[0].lane({ AutoTarget::Kind::Mute })->points.size() == 2 &&
               state.tracks[0].lane({ AutoTarget::Kind::Mute })->points[1].frame == 48000);
 
+        // A lane turned off: kept, not played (and saved so)
+        p.setAutoLaneOff(tid, { AutoTarget::Kind::Mute }, true);
+        CHECK(std::abs(level(50000) - full) < 0.01f);
+        p.setAutoDisplayOff(tid, true);
+        CHECK(p.save(dir / "automation-off.levels", error));
+        ProjectState off;
+        CHECK(Project::ReadFile(dir / "automation-off.levels", off, error, warnings));
+        CHECK(off.tracks[0].lane({ AutoTarget::Kind::Mute })->off && off.tracks[0].autoDisplayOff);
+        p.undo(); // Turning it off is an undo step
+        CHECK(!p.track(tid)->lane({ AutoTarget::Kind::Mute })->off);
+        CHECK(level(50000) < 1e-4f);
+
         // Half the tempo: the points twice as far
         p.setTempo(60.0);
         CHECK(p.track(tid)->lane({ AutoTarget::Kind::Mute })->points[1].frame == 96000);
+    }
+
+    /* Track automation moved (and copied) with regions */
+    {
+        Project p;
+        const uint64_t a { p.addTrack().id }, b { p.addTrack().id };
+        using K = AutoTarget::Kind;
+
+        // Volume: 0.5 up to 1000, a bump to 0.9 inside [1000, 2000), then 0.2 after
+        p.autoLane(a, { K::Volume })->points = { { 0, 0.5f }, { 1000, 0.5f }, { 1500, 0.9f }, { 1999, 0.9f }, { 2000, 0.2f }, { 5000, 0.2f } };
+        p.commitAutomation();
+        CHECK(p.automationUnder({ { a, b, 1000, 2000, 2000 } }));
+        CHECK(!p.automationUnder({ { a, b, 2100, 4000, 0 } }));
+
+        // To the other track, 2000 later: the bump is there, the old place holds what it started with
+        p.moveAutomation({ { a, b, 1000, 2000, 2000 } }, false, 100);
+        const auto &to { p.track(b)->lane({ K::Volume })->points };
+        CHECK(std::abs(AutoValueAt(to, 3500, false) - 0.9f) < 1e-4f);
+        CHECK(std::abs(AutoValueAt(to, 2500, false) - p.autoControlValue(*p.track(b), { K::Volume })) < 1e-4f); // Before it: as it was
+        CHECK(std::abs(AutoValueAt(to, 4200, false) - p.autoControlValue(*p.track(b), { K::Volume })) < 1e-4f); // After the ramp: back
+        const auto &from { p.track(a)->lane({ K::Volume })->points };
+        CHECK(std::abs(AutoValueAt(from, 1500, false) - 0.5f) < 1e-4f);
+        CHECK(std::abs(AutoValueAt(from, 2500, false) - 0.2f) < 1e-4f);
+
+        // Copied: both have it
+        p.autoLane(a, { K::Pan })->points = { { 0, 0.5f }, { 300, 0.f }, { 600, 1.f } };
+        p.moveAutomation({ { a, a, 200, 700, 10000 } }, true, 0);
+        const auto &pan { p.track(a)->lane({ K::Pan })->points };
+        CHECK(std::abs(AutoValueAt(pan, 300, false)) < 1e-4f && std::abs(AutoValueAt(pan, 10300, false)) < 1e-4f);
     }
 
     /* MIDI regions keep their bars and beats through tempo changes (audio regions their time) */

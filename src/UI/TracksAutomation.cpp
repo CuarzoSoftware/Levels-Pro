@@ -43,12 +43,12 @@ static bool HasAutomation(const Track &t) noexcept
 }
 
 // A popup of the automation row: a dark rounded box, its text and a small arrow on its right
-static void DrawPopup(SkCanvas &c, const SkRect &r, SkColor fill, const std::string &text, SkColor color, bool arrow = true)
+static void DrawPopup(SkCanvas &c, const SkRect &r, SkColor fill, const std::string &text, SkColor color, bool arrow = true, float indent = 0.f)
 {
     FillRRect(c, r, 3.f, fill);
     const SkFont font { Font(10.5f, Weight::Medium) };
-    const float textRight { r.right() - (arrow ? 12.f : 5.f) };
-    DrawText(c, Elide(text, font, textRight - r.left() - 5.f), r.left() + 5.f, CenterBaseline(font, r.top(), r.height()), font, color);
+    const float textRight { r.right() - (arrow ? 12.f : 5.f) }, textLeft { r.left() + 5.f + indent };
+    DrawText(c, Elide(text, font, textRight - textLeft), textLeft, CenterBaseline(font, r.top(), r.height()), font, color);
 
     if (!arrow)
         return;
@@ -68,7 +68,7 @@ static void DrawPopup(SkCanvas &c, const SkRect &r, SkColor fill, const std::str
 /* -------------------------------------------- Menus -------------------------------------------- */
 
 void ShowAutoParamMenu(Session &session, uint64_t trackId, const AutoTarget &current, std::function<void(const AutoTarget &)> pick,
-                       const CZInputEvent *event)
+                       const CZInputEvent *event, bool trackLane)
 {
     const Project &p { session.project };
     const Track *t { p.track(trackId) };
@@ -87,9 +87,19 @@ void ShowAutoParamMenu(Session &session, uint64_t trackId, const AutoTarget &cur
     } };
 
     std::vector<MenuItem> items;
+    const bool off { trackLane && t->autoDisplayOff };
+
+    // The track's lane: no automation shown, or the next parameter that has some (⇧⌘Y, ⌘Y)
+    if (trackLane)
+    {
+        Session *s { &session };
+        items.push_back({ "Display Off", [s, trackId]{ s->project.setAutoDisplayOff(trackId, true); }, true, off });
+        items.push_back({ "Cycle Through", [s]{ s->ask("auto-next"); }, HasAutomation(*t) });
+        items.push_back({});
+    }
 
     for (const AutoTarget target : { AutoTarget { K::Volume }, AutoTarget { K::Pan }, AutoTarget { K::Mute } })
-        items.push_back({ title(target), [pick, target]{ pick(target); }, true, current == target });
+        items.push_back({ title(target), [pick, target]{ pick(target); }, true, !off && current == target });
 
     if (!t->sends.empty())
         items.push_back({});
@@ -97,7 +107,7 @@ void ShowAutoParamMenu(Session &session, uint64_t trackId, const AutoTarget &cur
     for (const Send &s : t->sends)
     {
         const AutoTarget target { K::Send, s.id };
-        items.push_back({ p.autoName(*t, target) + (t->automates(target) ? "  •" : ""), [pick, target]{ pick(target); }, true, current == target });
+        items.push_back({ p.autoName(*t, target) + (t->automates(target) ? "  •" : ""), [pick, target]{ pick(target); }, true, !off && current == target });
     }
 
     // A plug-in: an item that opens the menu of its parameters
@@ -115,7 +125,7 @@ void ShowAutoParamMenu(Session &session, uint64_t trackId, const AutoTarget &cur
 
     for (const auto &[name, slotId] : plugins)
     {
-        bool used { false }, here { current.kind == K::Plugin && current.id == slotId };
+        bool used { false }, here { !off && current.kind == K::Plugin && current.id == slotId };
 
         for (const auto &l : t->automation)
             used |= l.target.kind == K::Plugin && l.target.id == slotId && !l.points.empty();
@@ -173,15 +183,20 @@ AutoRow::AutoRow(Session &session, uint64_t trackId, int sub, AKNode *parent) no
         const SkPoint p { pointerPos() };
 
         if (r.chevron.contains(p.x(), p.y()))
-            return { "Automation Lanes", "Shows or hides more lanes of automation below the track, each with a parameter of its own." };
+            return { "Automation Lanes", "Shows or hides more lanes of automation below the track, each with a parameter of its own. "
+                                         "Option-click: a lane for every parameter with automation." };
 
         if (r.mode.contains(p.x(), p.y()))
             return { "Automation Mode", "How the track's automation plays and records. Off: it's ignored. Read: it moves the controls. "
                                         "Touch: moving a control while playing records it, and letting go goes back to what was there. "
                                         "Latch: like Touch, but the last value stays until you stop. Write: records over everything as it plays." };
 
+        if (m_hoverParam && r.power.contains(p.x(), p.y()))
+            return { "Automation On/Off", "Turns this parameter's automation off (its curve turns gray and it doesn't play) or on again. Its points stay." };
+
         if (r.param.contains(p.x(), p.y()))
-            return { "Automation Parameter", "What the lane shows: volume, pan, mute, a send or a plug-in's parameter. Those with automation are marked with a dot." };
+            return { "Automation Parameter", "What the lane shows: volume, pan, mute, a send or a plug-in's parameter. Those with automation are marked with a dot. "
+                                             "Display Off (⇧⌘Y) shows none; Cycle Through (⌘Y) shows the next one with automation." };
 
         if (r.value.contains(p.x(), p.y()))
             return { "Automation Value", "The parameter's value now. Drag it up or down to move the whole curve (or the control, if there's no automation)." };
@@ -191,6 +206,9 @@ AutoRow::AutoRow(Session &session, uint64_t trackId, int sub, AKNode *parent) no
 
         if (m_sub >= 0 && r.add.contains(p.x(), p.y()))
             return { "Add Lane", "Shows one more lane, with a parameter that has automation if there's one not shown." };
+
+        if (m_sub >= 0)
+            return { "Automation Lane", "A lane of the track's automation. Drag its header up or down to move it among the others." };
 
         return { "Automation Lane", "A lane of the track's automation. Click a line to add a point, drag points to move them." };
     });
@@ -220,16 +238,19 @@ AutoRow::Parts AutoRow::parts(const SkSize &s) const noexcept
         r.mode = SkRect::MakeXYWH(16.f, 0.f, 50.f, h);
         r.value = SkRect::MakeLTRB(w - 60.f, 0.f, w, h);
         r.param = SkRect::MakeLTRB(70.f, 0.f, r.value.left() - 4.f, h);
+        r.power = SkRect::MakeXYWH(r.param.left(), 0.f, 18.f, h);
         return r;
     }
 
     // A sub-lane's header: in line with the row of its track's header
     const float w { s.width() - 8.f };
     const float top { std::round((s.height() - Height) * 0.5f) };
-    r.remove = SkRect::MakeXYWH(30.f, top + 1.f, 16.f, 16.f);
-    r.add = SkRect::MakeXYWH(50.f, top + 1.f, 16.f, 16.f);
+    // Remove at its top left, add at its bottom left (like Logic's ⊗ and ⊕)
+    r.remove = SkRect::MakeXYWH(10.f, 6.f, 16.f, 16.f);
+    r.add = SkRect::MakeXYWH(10.f, s.height() - 22.f, 16.f, 16.f);
     r.value = SkRect::MakeLTRB(w - 60.f, top, w, top + Height);
     r.param = SkRect::MakeLTRB(78.f + 70.f, top, r.value.left() - 4.f, top + Height); // Under the track's popup
+    r.power = SkRect::MakeXYWH(r.param.left(), top, 18.f, Height);
     return r;
 }
 
@@ -244,7 +265,7 @@ std::string AutoRow::valueText() const
     const Track *t { m_session.project.track(m_id) };
     const AutoTarget *target { this->target() };
 
-    if (!t || !target)
+    if (!t || !target || (m_sub < 0 && t->autoDisplayOff))
         return {};
 
     const float v { m_session.autoValueNow(*t, *target) };
@@ -269,22 +290,28 @@ void AutoRow::draw(SkCanvas &c, const SkSize &s)
         FillRect(c, SkRect::MakeWH(s.width(), s.height()), AutoSubLane);
         FillRect(c, SkRect::MakeXYWH(0.f, s.height() - 1.f, s.width(), 1.f), HeaderSeparator);
 
-        // Remove and add, while the pointer is over it
+        // Remove (a filled ⊗) and add (⊕), while the pointer is over it
         if (m_hover)
-            for (const bool add : { false, true })
-            {
-                const SkRect b { add ? r.add : r.remove };
-                SkPaint ring;
-                ring.setAntiAlias(true);
-                ring.setStyle(SkPaint::kStroke_Style);
-                ring.setStrokeWidth(1.2f);
-                ring.setColor(TextSecondary);
-                c.drawCircle(b.centerX(), b.centerY(), 6.5f, ring);
-                FillRect(c, SkRect::MakeXYWH(b.centerX() - 3.5f, b.centerY() - 0.6f, 7.f, 1.2f), TextSecondary);
+        {
+            SkPaint paint;
+            paint.setAntiAlias(true);
+            paint.setColor(0xFFE0E0E0);
+            const SkPoint x { r.remove.centerX(), r.remove.centerY() };
+            c.drawCircle(x.x(), x.y(), 6.5f, paint);
+            paint.setColor(AutoSubLane);
+            paint.setStyle(SkPaint::kStroke_Style);
+            paint.setStrokeWidth(1.5f);
+            paint.setStrokeCap(SkPaint::kRound_Cap);
+            c.drawLine(x.x() - 2.5f, x.y() - 2.5f, x.x() + 2.5f, x.y() + 2.5f, paint);
+            c.drawLine(x.x() - 2.5f, x.y() + 2.5f, x.x() + 2.5f, x.y() - 2.5f, paint);
 
-                if (add)
-                    FillRect(c, SkRect::MakeXYWH(b.centerX() - 0.6f, b.centerY() - 3.5f, 1.2f, 7.f), TextSecondary);
-            }
+            const SkPoint a { r.add.centerX(), r.add.centerY() };
+            paint.setColor(0xFFE0E0E0);
+            paint.setStrokeWidth(1.2f);
+            c.drawCircle(a.x(), a.y(), 6.5f, paint);
+            c.drawLine(a.x() - 3.f, a.y(), a.x() + 3.f, a.y(), paint);
+            c.drawLine(a.x(), a.y() - 3.f, a.x(), a.y() + 3.f, paint);
+        }
     }
 
     if (!t || !target)
@@ -337,7 +364,30 @@ void AutoRow::draw(SkCanvas &c, const SkSize &s)
         DrawPopup(c, r.mode, fill, AutoModeName(t->autoMode), text);
     }
 
-    DrawPopup(c, r.param, AutoPopup, p.autoName(*t, *target), AutoColor(*target, plays));
+    // Display Off: no parameter. Off: gray, its On/Off button showing (it shows on hover too, like Logic's)
+    const AutoLane *lane { t->lane(*target) };
+    const bool laneOff { lane && lane->off };
+
+    if (m_sub < 0 && t->autoDisplayOff)
+        DrawPopup(c, r.param, AutoPopup, "Display Off", TextSecondary);
+    else if (m_hoverParam || laneOff)
+    {
+        DrawPopup(c, r.param, AutoPopup, p.autoName(*t, *target), AutoColor(*target, plays && !laneOff), true, r.power.width());
+        DrawPlate(c, r.power, laneOff ? 0xFF4A4A4A : Accent, 3.f, false, true);
+
+        // The power glyph
+        SkPaint pen;
+        pen.setAntiAlias(true);
+        pen.setStyle(SkPaint::kStroke_Style);
+        pen.setStrokeWidth(1.3f);
+        pen.setStrokeCap(SkPaint::kRound_Cap);
+        pen.setColor(laneOff ? TextSecondary : Text);
+        const float cx { r.power.centerX() }, cy { r.power.centerY() + 0.5f };
+        c.drawArc(SkRect::MakeXYWH(cx - 4.5f, cy - 4.5f, 9.f, 9.f), -60.f, 300.f, false, pen);
+        c.drawLine(cx, cy - 6.f, cx, cy - 1.5f, pen);
+    }
+    else
+        DrawPopup(c, r.param, AutoPopup, p.autoName(*t, *target), AutoColor(*target, plays));
 
     m_shown = valueText();
     FillRRect(c, r.value, 3.f, AutoPopup);
@@ -356,6 +406,7 @@ void AutoRow::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
     Canvas::pointerLeaveEvent(e);
     m_hover = false;
+    m_hoverParam = false;
     redraw();
 }
 
@@ -366,6 +417,29 @@ void AutoRow::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (!e.pressed)
     {
+        if (e.button == BTN_LEFT && m_reordering)
+        {
+            // Moved by as many lanes as it was dragged
+            m_reordering = false;
+            grabPointer(false);
+            const Track *t { project.track(m_id) };
+            const float step { t ? project.laneHeight(*t) : 1.f };
+            const int by { int(std::lround((AKApp::Get()->pointer().pos().y() - m_reorderY) / std::max(1.f, step))) };
+
+            if (t && by != 0)
+            {
+                const int to { std::clamp(m_sub + by, 0, int(t->autoSubLanes.size()) - 1) };
+                Session *s { &m_session };
+                const uint64_t id { m_id };
+                const int from { m_sub };
+
+                if (m_session.later)
+                    m_session.later([s, id, from, to]{ s->project.moveAutoSubLane(id, size_t(from), size_t(to)); });
+            }
+
+            return;
+        }
+
         if (e.button == BTN_LEFT && m_trimming)
         {
             m_trimming = false;
@@ -404,8 +478,28 @@ void AutoRow::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (m_sub < 0 && r.chevron.contains(pt.x(), pt.y()))
     {
+        // Option: a lane for each parameter with automation (Logic's Reset Automation Subtracks)
+        if (Alt())
+        {
+            later([s, id]{ s->project.showUsedAutoLanes(id); });
+            return;
+        }
+
         const bool open { !t->autoSubLanesOpen };
         later([s, id, open]{ s->project.setAutoSubLanesOpen(id, open); });
+        return;
+    }
+
+    // The On/Off button over the parameter: the lane plays or not
+    if (m_hoverParam && r.power.contains(pt.x(), pt.y()) && !(m_sub < 0 && t->autoDisplayOff))
+    {
+        if (const AutoLane *l { t->lane(*target) }; l && !l->points.empty())
+        {
+            const AutoTarget what { *target };
+            const bool off { !l->off };
+            later([s, id, what, off]{ s->project.setAutoLaneOff(id, what, off); });
+        }
+
         return;
     }
 
@@ -443,11 +537,11 @@ void AutoRow::pointerButtonEvent(const CZPointerButtonEvent &e)
                 s->project.showAutomation(id, pick);
             else
                 s->project.setAutoSubLane(id, size_t(sub), pick);
-        }, &e);
+        }, &e, m_sub < 0);
         return;
     }
 
-    if (r.value.contains(pt.x(), pt.y()))
+    if (r.value.contains(pt.x(), pt.y()) && !(m_sub < 0 && t->autoDisplayOff))
     {
         // Moves the whole curve (Logic's trim), or the control if there's none
         m_trimming = true;
@@ -465,12 +559,35 @@ void AutoRow::pointerButtonEvent(const CZPointerButtonEvent &e)
         }
 
         grabPointer(true);
+        return;
+    }
+
+    // Elsewhere on a sub-lane's header: dragged, it moves among the others
+    if (m_sub >= 0)
+    {
+        m_reordering = true;
+        m_reorderY = AKApp::Get()->pointer().pos().y();
+        grabPointer(true);
     }
 }
 
 void AutoRow::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
     Canvas::pointerMoveEvent(e);
+
+    // The On/Off button shows while the pointer is over the parameter (of a lane with points)
+    {
+        const SkPoint p { pointerPos() };
+        const Track *t { m_session.project.track(m_id) };
+        const AutoTarget *target { this->target() };
+        const bool over { t && target && t->automates(*target) && parts(size()).param.contains(p.x(), p.y()) && !m_trimming };
+
+        if (over != m_hoverParam)
+        {
+            m_hoverParam = over;
+            redraw();
+        }
+    }
 
     if (!m_trimming)
         return;
@@ -590,7 +707,9 @@ std::vector<AutoPoint> Workspace::displayPoints(const Track &track, const AutoTa
 void Workspace::drawAutomation(SkCanvas &c, const Track &track, const AutoTarget &target, const Lane &lane, float width, bool ghosts)
 {
     const Project &p { m_session.project };
-    const bool plays { track.autoMode != AutoMode::Off && !(track.mute && target.kind != K::Mute) };
+    const AutoLane *own { track.lane(target) };
+    const bool trackPlays { track.autoMode != AutoMode::Off && !(track.mute && target.kind != K::Mute) };
+    const bool plays { trackPlays && !(own && own->off) };
     const SkColor color { AutoColor(target, plays) };
     const bool stepped { p.autoStepped(track, target) };
     float top, bottom;
@@ -619,7 +738,7 @@ void Workspace::drawAutomation(SkCanvas &c, const Track &track, const AutoTarget
             paint.setAntiAlias(true);
             paint.setStyle(SkPaint::kStroke_Style);
             paint.setStrokeWidth(1.f);
-            paint.setColor(SkColorSetA(AutoColor(l.target, plays), 0x40));
+            paint.setColor(SkColorSetA(AutoColor(l.target, trackPlays && !l.off), 0x40));
             c.drawPath(ghost.detach(), paint);
         }
 
@@ -894,7 +1013,8 @@ bool Workspace::autoLaneAt(const SkPoint &p, AutoHit &hit) const noexcept
     const Track &t { project.tracks()[size_t(hit.lane.track)] };
     const AutoTarget *target { laneTarget(t, hit.lane.sub) };
 
-    if (!target)
+    // Display Off: the track's lane is its regions'
+    if (!target || (hit.lane.sub < 0 && t.autoDisplayOff))
         return false;
 
     hit.target = *target;
@@ -961,7 +1081,7 @@ bool Workspace::autoPress(const CZPointerButtonEvent &e, const SkPoint &p)
 
     autoHitTest(p, hit);
     const bool twice { doubleClick() };
-    const int64_t frame { std::max<int64_t>(0, m_session.xToFrame(p.x())) };
+    const int64_t frame { m_session.snapAutoFrame(std::max<int64_t>(0, m_session.xToFrame(p.x()))) };
     const float value { quantize(track, hit.target, yValue(p.y(), hit.lane)) };
     const AutoTarget target { hit.target };
 
@@ -1135,6 +1255,11 @@ void Workspace::autoMove(const SkPoint &p)
         const float fine { Ctrl() ? 0.15f : 1.f };
         int64_t shift { int64_t(std::llround(double(dx) / m_session.pxPerSecond * project.sampleRate())) };
 
+        // The grabbed point snaps (Snap Automation), the others keep their distance to it
+        for (const AutoOrigin &o : m_autoOrigins)
+            if (int(o.index) == m_autoGrab && shift != 0)
+                shift = m_session.snapAutoFrame(o.frame + shift) - o.frame;
+
         // Not past the points that don't move (the order stays)
         for (const AutoOrigin &o : m_autoOrigins)
         {
@@ -1264,7 +1389,7 @@ void Workspace::autoRelease()
         if (!l || l->points.empty())
             break;
 
-        const int64_t frame { std::max<int64_t>(0, m_session.xToFrame(m_autoPress.x())) };
+        const int64_t frame { m_session.snapAutoFrame(std::max<int64_t>(0, m_session.xToFrame(m_autoPress.x()))) };
         const float value { AutoValueAt(l->points, frame, project.autoStepped(*t, m_autoTarget), nullptr) };
         project.pushUndo();
         project.clearAutoSelection();

@@ -19,7 +19,7 @@ namespace LV
 class Button final : public Canvas
 {
 public:
-    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Editors, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar, Record, Metronome, CountIn };
+    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Editors, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar, Record, Metronome, CountIn, Automation };
 
     Button(const std::string &label, CZ::AKNode *parent = nullptr) noexcept;
     Button(Icon icon, CZ::AKNode *parent = nullptr) noexcept;

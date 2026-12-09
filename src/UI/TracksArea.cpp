@@ -685,13 +685,16 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
     c.save();
     c.clipRRect(rr, true);
 
-    // Automation shown: the region's body darker, its name strip as it is (like Logic's)
-    if (m_session.project.autoView())
+    // Automation shown: the region's body darker, its name strip as it is (like Logic's). Not
+    // with its track's Display Off
+    const bool autoShown { m_session.project.autoView() && !track.autoDisplayOff };
+
+    if (autoShown)
         fill.setColor(Mix(fill.getColor(), 0xFF000000, 0.42f));
 
     c.drawPaint(fill);
 
-    if (m_session.project.autoView())
+    if (autoShown)
         FillRect(c, SkRect::MakeLTRB(rect.left(), rect.top(), rect.right(), rect.top() + RegionNameStrip),
                  repetition ? Mix(base, Theme::Workspace, 0.5f) : muted ? Mix(0xFF4A4A4A, base, 0.6f) : base);
 
@@ -1051,7 +1054,7 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
             const float h { p.laneHeight(tracks[i]) };
             const float y { float(p.trackTop(int(i)) - m_session.scrollY) };
 
-            if (y <= s.height() && y + h >= 0.f)
+            if (y <= s.height() && y + h >= 0.f && !tracks[i].autoDisplayOff)
                 drawAutomation(c, tracks[i], tracks[i].autoShown, { int(i), -1, y, h }, s.width(), true);
         }
 
@@ -1346,8 +1349,55 @@ void Workspace::endDrag() noexcept
         for (const Origin &o : m_origins)
             ids.push_back(o.id);
 
+        // The track automation under the regions moved goes with them (Settings › Automation)
+        std::vector<Project::AutoMove> moves;
+
+        if (drag == Drag::Move)
+            for (const Origin &o : m_origins)
+            {
+                Track *now {};
+                const Region *r { project.findRegion(o.id, &now) };
+
+                if (!r || size_t(o.track) >= project.tracks().size())
+                    continue;
+
+                const Track &was { project.tracks()[size_t(o.track)] };
+
+                if (r->position == o.position && now->id == was.id)
+                    continue;
+
+                Project::AutoMove m { was.id, now->id, o.position, o.position + o.length, r->position - o.position };
+
+                // With its trails: the points after it, up to the next region (where they were)
+                if (m_session.settings.automationTrails)
+                {
+                    int64_t next { INT64_MAX };
+
+                    for (const Region &other : was.regions)
+                        if (other.id != o.id && std::none_of(m_origins.begin(), m_origins.end(), [&other](const Origin &x){ return x.id == other.id; }) &&
+                            other.position >= m.end)
+                            next = std::min(next, other.position);
+
+                    for (const Origin &x : m_origins)
+                        if (x.id != o.id && x.track == o.track && x.position >= m.end)
+                            next = std::min(next, x.position);
+
+                    if (next == INT64_MAX)
+                        for (const AutoLane &l : was.automation)
+                            if (!l.points.empty())
+                                next = std::max(next == INT64_MAX ? m.end : next, l.points.back().frame + 1);
+
+                    m.end = std::max(m.end, next == INT64_MAX ? m.end : next);
+                }
+
+                moves.push_back(m);
+            }
+
         project.commitRegionEdit(ids);
         m_origins.clear();
+
+        if (!moves.empty())
+            m_session.regionsMoved(moves, m_copy);
     }
 }
 
@@ -1502,6 +1552,13 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     m_barSpacer.setInputRegion(&NoInput);
     StyleText(m_zoomLabel, 11.5f, TextSecondary);
 
+    // Show/Hide Automation (A), like the button in Logic's Tracks area menu bar
+    m_autoButton.layout().setWidth(34.f);
+    m_autoButton.layout().setHeight(20.f);
+    m_autoButton.setColors(PaneBarButton, Accent);
+    m_autoButton.setOn(m_session.project.autoView());
+    m_autoButton.onClick.subscribe(this, [this]{ m_session.project.setAutoView(!m_session.project.autoView()); });
+
     m_snap.layout().setWidth(92.f);
     m_snap.layout().setHeight(20.f);
     m_snap.setColors(PaneBarButton, Accent);
@@ -1557,6 +1614,8 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     m_session.project.onChanged.subscribe(this, [this](uint32_t changes){
         if (changes & (Project::Structure | Project::Automation | Project::Layout))
             rebuildHeaders();
+
+        m_autoButton.setOn(m_session.project.autoView());
 
         if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Layout | Project::Routing | Project::Automation | Project::Plugins))
             syncHeaders();
@@ -1621,6 +1680,7 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
             m_session.setZoom(m_session.pxPerSecond * factor, pointerX());
     });
 
+    QuickHelp::Set(&m_autoButton, "Show/Hide Automation", "Shows the tracks' automation: curves on their lanes, a mode and a parameter in each header. (A)");
     QuickHelp::Set(&m_snap, "Snap", "When on, regions and the playhead snap to the grid: bars, beats or divisions, depending on the zoom. Hold Control while dragging to move freely. (⌘G)");
     QuickHelp::Set(&m_zoomOut, "Zoom Out", "Shows more of the timeline. Also ⌘←, Control-scroll or pinching.");
     QuickHelp::Set(&m_zoomIn, "Zoom In", "Shows the timeline in more detail. Also ⌘→, Control-scroll or pinching.");

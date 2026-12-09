@@ -800,7 +800,7 @@ namespace LV
 bool Session::autoPlays(const Track &track, const AutoTarget &target) const noexcept
 {
     const AutoLane *l { track.lane(target) };
-    return track.autoMode != AutoMode::Off && l && !l->points.empty() && !l->live->touched.load(std::memory_order_relaxed);
+    return track.autoMode != AutoMode::Off && l && !l->off && !l->points.empty() && !l->live->touched.load(std::memory_order_relaxed);
 }
 
 float Session::autoValueNow(const Track &track, const AutoTarget &target) const
@@ -878,7 +878,10 @@ void Session::touchControl(uint64_t trackId, const AutoTarget &target, bool down
     if (!t)
         return;
 
-    if (!playing() || !AutoModeWrites(t->autoMode))
+    if (down)
+        autoselect(*t, target);
+
+    if (!playing() || !AutoModeWrites(t->autoMode) || !settings.writesAutomation(target.kind))
         return;
 
     AutoPass *p { pass(trackId, target) };
@@ -924,6 +927,10 @@ void Session::controlChanged(uint64_t trackId, const AutoTarget &target, float v
     if (!t)
         return;
 
+    // Not held (a click, the wheel, a switch): it's chosen as it's changed
+    if (!pass(trackId, target))
+        autoselect(*t, target);
+
     if (!playing())
     {
         // Stopped: modes are ignored. A control with automation stays as it's set until playing
@@ -935,7 +942,7 @@ void Session::controlChanged(uint64_t trackId, const AutoTarget &target, float v
         return;
     }
 
-    if (!AutoModeWrites(t->autoMode))
+    if (!AutoModeWrites(t->autoMode) || !settings.writesAutomation(target.kind))
         return;
 
     AutoPass *p { pass(trackId, target) };
@@ -1044,7 +1051,7 @@ void Session::finishPass(size_t index, int64_t end, bool ramp) noexcept
     // more of it ahead (else the lane holds the last value)
     if (ramp && !p.before.empty())
     {
-        to = end + int64_t(RampSeconds * project.sampleRate());
+        to = end + autoRampFrames();
         points.push_back({ to, AutoValueAt(p.before, to, project.autoStepped(*t, p.target)) });
     }
     else if (!p.before.empty() && p.before.back().frame > end)
@@ -1088,13 +1095,13 @@ void Session::finishPasses(bool stopped) noexcept
     if (!stopped)
         return;
 
-    // Write turns into Touch once it played (Logic's "Write mode changes to")
+    // Write turns into Touch once it played (Settings › Automation › Write Mode Changes To)
     bool any { false };
 
     for (const uint64_t id : m_writing)
         if (Track *t { project.track(id) }; t && t->autoMode == AutoMode::Write)
         {
-            t->autoMode = AutoMode::Touch;
+            t->autoMode = settings.writeModeChangesTo;
             any = true;
         }
 
@@ -1129,7 +1136,7 @@ void Session::startWritePasses(bool all) noexcept
             std::vector<AutoTarget> targets;
 
             for (const auto &l : t.automation)
-                if (!l.points.empty())
+                if (!l.points.empty() && !l.off && settings.writesAutomation(l.target.kind))
                     targets.push_back(l.target);
 
             for (const AutoTarget &target : targets)
@@ -1143,6 +1150,61 @@ void Session::startWritePasses(bool all) noexcept
                 startPass(t.id, target, v);
             }
         }
+}
+
+void Session::autoselect(const Track &track, const AutoTarget &target) noexcept
+{
+    // Mix › Autoselect Automation Parameter in Read Mode: the track's lane shows what was clicked
+    if (!settings.autoselectParameter || track.autoMode != AutoMode::Read || !project.autoView())
+        return;
+
+    if (!(track.autoShown == target) || track.autoDisplayOff)
+        later ? later([this, id = track.id, target]{ project.showAutomation(id, target); }) : project.showAutomation(track.id, target);
+}
+
+void Session::regionsMoved(const std::vector<Project::AutoMove> &moves, bool copy)
+{
+    using Move = Settings::MoveAutomation;
+
+    if (settings.moveAutomation == Move::Never || !project.automationUnder(moves))
+        return;
+
+    if (settings.moveAutomation == Move::Always || !confirm)
+    {
+        project.moveAutomation(moves, copy, autoRampFrames());
+        return;
+    }
+
+    confirm(copy ? "Do you want to copy the track automation with the regions?" : "Do you want to move the track automation with the regions?",
+            "You can choose what happens from now on in Settings › Automation (Move Track Automation with Regions).",
+            copy ? "Don’t Copy" : "Don’t Move", copy ? "Copy" : "Move", [this, moves, copy]{
+        project.moveAutomation(moves, copy, autoRampFrames());
+    });
+}
+
+double Session::autoGridStep() const noexcept
+{
+    const int note { settings.snapAutomationNote };
+
+    if (note <= 0)
+        return gridStep();
+
+    if (note == 1)
+        return project.framesPerBar();
+
+    // A 1/n note: n of them in a whole note (four quarters); triplets, three in the space of two
+    const double quarter { project.framesPerTick() * double(Ppq) };
+    return quarter * 4.0 / double(note) * (settings.snapAutomationTriplet ? 2.0 / 3.0 : 1.0);
+}
+
+int64_t Session::snapAutoFrame(int64_t frame) const noexcept
+{
+    if (!settings.snapAutomation || Canvas::Ctrl())
+        return frame;
+
+    const double step { std::max(1.0, autoGridStep()) };
+    const int64_t snapped { int64_t(std::llround(std::round(double(frame) / step) * step)) };
+    return std::max<int64_t>(0, snapped + project.ticksToFrames(settings.snapAutomationOffset));
 }
 
 void Session::releaseStoppedHolds() noexcept

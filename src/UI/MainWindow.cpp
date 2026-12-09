@@ -300,6 +300,16 @@ MainWindow::MainWindow() noexcept :
     /* A new project with one audio track */
 
     session.alert = [this](const std::string &title, const std::string &message){ alert(title, message); };
+    session.confirm = [this](const std::string &title, const std::string &message, const std::string &no, const std::string &yesLabel,
+                             std::function<void()> yes){
+        // Out of the event that asked (a drag let go): the dialog opens on the next turn
+        later([this, title, message, no, yesLabel, yes]{
+            m_dialog = std::make_unique<MDialog>(title, message);
+            m_dialog->addButton(no, MDialog::Role::Cancel);
+            m_dialog->addButton(yesLabel, MDialog::Role::Default, [this, yes]{ later(yes); return true; });
+            m_dialog->open(*this);
+        });
+    };
     session.startEngine();
     newProject();
     setKeyboardFocus(true);
@@ -451,6 +461,7 @@ void MainWindow::addCommands()
     add("audio-settings", "Audio Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Audio); });
     add("recording-settings", "Recording Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Recording); });
     add("midi-settings", "MIDI Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Midi); });
+    add("automation-settings", "Automation Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Automation); });
 
     add("cycle", "Cycle", "C", KEY_C, None, [this]{
         auto &p { session.project };
@@ -513,6 +524,45 @@ void MainWindow::addCommands()
         const Track *t { p.selectedTrack() };
         return t && std::any_of(t->automation.begin(), t->automation.end(), [](const AutoLane &l){ return !l.points.empty(); });
     });
+    add("auto-display-off", "Automation Display Off", "⇧⌘Y", KEY_Y, Cmd | ShiftKey, [&p]{
+        // The selected track's lane shows no automation (or its parameter again)
+        const Track *t { p.selectedTrack() };
+
+        if (!t)
+            return;
+
+        if (!p.autoView())
+        {
+            p.setAutoView(true);
+            p.setAutoDisplayOff(t->id, false);
+            return;
+        }
+
+        p.setAutoDisplayOff(t->id, !t->autoDisplayOff);
+    }, hasTrack);
+    setChecked("auto-display-off", [&p]{ const Track *t { p.selectedTrack() }; return p.autoView() && t && t->autoDisplayOff; });
+    add("auto-lanes-toggle", "Toggle Automation Lanes", "", 0, None, [&p]{
+        if (const Track *t { p.selectedTrack() })
+        {
+            p.setAutoView(true);
+            p.setAutoSubLanesOpen(t->id, !t->autoSubLanesOpen);
+        }
+    }, hasTrack);
+    add("auto-lanes-used", "Show Automation Lanes with Data", "", 0, None, [&p]{
+        if (const Track *t { p.selectedTrack() })
+        {
+            p.setAutoView(true);
+            p.showUsedAutoLanes(t->id);
+        }
+    }, [&p]{
+        const Track *t { p.selectedTrack() };
+        return t && std::any_of(t->automation.begin(), t->automation.end(), [](const AutoLane &l){ return !l.points.empty(); });
+    });
+    add("auto-autoselect", "Autoselect Automation Parameter in Read Mode", "", 0, None, [this]{
+        session.settings.autoselectParameter = !session.settings.autoselectParameter;
+        session.settings.save();
+    });
+    setChecked("auto-autoselect", [this]{ return session.settings.autoselectParameter; });
     add("auto-delete-visible", "Delete Visible Automation on Selected Track", "⌥⌘⌫", KEY_BACKSPACE, Cmd | AltKey, [&p]{
         const Track *t { p.selectedTrack() };
 
@@ -864,7 +914,8 @@ void MainWindow::buildMenuBar()
         { "Record", { "record", "-", "metronome", "count-in", ">Count-in Length:count-in-1,count-in-2,count-in-3,count-in-4", "-",
                       "record-enable", "input-monitoring", "-", "recording-settings", "audio-settings", "midi-settings" } },
         { "Mix", { "toggle-automation", "auto-next", "-", ">Automation Mode:auto-mode-off,auto-mode-read,auto-mode-touch,auto-mode-latch,auto-mode-write",
-                   ">Set All Tracks to:auto-all-off,auto-all-read,auto-all-touch,auto-all-latch", "-", "auto-delete-visible", "auto-delete-all" } },
+                   ">Set All Tracks to:auto-all-off,auto-all-read,auto-all-touch,auto-all-latch", "-", "auto-display-off", "auto-lanes-toggle", "auto-lanes-used",
+                   "auto-autoselect", "-", "auto-delete-visible", "auto-delete-all", "-", "automation-settings" } },
         { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "-", "toggle-mixer", "toggle-editor", "toggle-automation", "show-plugins", "musical-typing", "-", "zoom-in", "zoom-out", "-", "snap" } } };
 
     // A command as an item: a toggle if it has a check, an action otherwise
