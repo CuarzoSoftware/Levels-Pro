@@ -517,6 +517,11 @@ PluginWindow::PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) 
 
     // A few times a second: the plug-in may move its own parameters, or change the list of them
     m_session.onTick.subscribe(this, [this]{
+        // The keyboard is the window's whenever nothing in it has it (a plug-in without an
+        // interface of its own, or after its interface let it go): the app's keys still work
+        if (mapped() && !scene().keyboardFocus())
+            setKeyboardFocus(true);
+
         if (!m_plugin || !mapped() || ++m_ticks % 5)
             return;
 
@@ -544,8 +549,12 @@ PluginWindow::PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) 
 
     // As tall as its parameters, up to a point: past it they scroll
     layout().setHeight(std::clamp(TitleBarHeight + 36.f + m_list.contentHeight(), 220.f, 660.f));
+    setKeyboardFocusable(true);
     showEditor(createEditor());
     sync();
+
+    if (!scene().keyboardFocus()) // The plug-in's interface may have taken it
+        setKeyboardFocus(true);
 }
 
 PluginWindow::~PluginWindow() noexcept
