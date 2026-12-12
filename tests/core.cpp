@@ -1736,6 +1736,173 @@ int main()
         CHECK(Project::DescribeChange(x, y) == "Edit");
     }
 
+    // Take folders (Logic's): recording over a region, cycle passes, Quick Swipe Comping, flatten
+    {
+        Project p;
+        const uint64_t tid { p.addTrack("Vox").id };
+        const int rate { p.sampleRate() };
+        // Sources with their files (the project file points to them)
+        const auto source { [&dir, rate](double freq, double seconds, const std::string &name){
+            auto src { Source::FromSamples({ Sine(freq, rate, seconds) }, rate, name) };
+            const float *ch[] { src->channel(0) };
+            std::string error;
+            WriteWav(dir / (name + ".wav"), ch, 1, src->frames, rate, WavFormat::Float32, error);
+            src->path = dir / (name + ".wav");
+            return src;
+        } };
+
+        auto first { source(220, 2.0, "first") };
+        auto second { source(330, 2.0, "second") };
+        p.addRegion(tid, first, rate); // 1 s … 3 s
+
+        // Recorded over it: a take folder, the region its Take 1, the recording Take 2, playing
+        Project::Recording rec;
+        rec.trackId = tid;
+        rec.source = second;
+        rec.position = 2 * rate; // 2 s … 4 s
+        p.addRecordings({ rec });
+        const Track *t { p.track(tid) };
+        CHECK(t->regions.size() == 1 && t->regions[0].takeFolder() && !t->regions[0].source);
+        Region f { t->regions[0] };
+        const uint64_t fid { f.id };
+        CHECK(f.position == rate && f.offset == 0 && f.length == 3 * rate && f.takes.size() == 2);
+        CHECK(f.takes[0].name == "Take 1" && f.takes[1].name == "Take 2" && f.takes[0].start == 0 && f.takes[1].start == rate);
+        CHECK(p.undoName() == "Record");
+        const uint64_t take1 { f.takes[0].id }, take2 { f.takes[1].id };
+
+        // Take 2 plays where it was recorded, Take 1 before it, as it played: Comp A
+        CHECK(f.activeTake == take2 && f.activeComp == 0 && f.comps.size() == 1 && f.comps[0].name == "Comp A" && f.shownName() == "Vox: Comp A");
+        CHECK((f.comps[0].sections == std::vector<CompSection> { { take1, 0, rate }, { take2, rate, 3 * rate } }));
+        std::vector<Region> pieces { p.compRegions(f, p.compCrossfade()) };
+        CHECK(pieces.size() == 2 && pieces[1].source == second && pieces[1].position == 2 * rate && pieces[1].length == 2 * rate);
+
+        // Swiping Take 1 over 1.5 s … 2.5 s: Take 1 up to there, then Take 2
+        p.pushUndo("Quick Swipe Comping");
+        p.swipeComp(fid, take1, rate * 3 / 2, rate * 5 / 2);
+        f = *p.findRegion(fid);
+        CHECK(f.activeComp == 0 && f.comps.size() == 1);
+        CHECK((f.comps[0].sections == std::vector<CompSection> { { take1, 0, rate * 3 / 2 }, { take2, rate * 3 / 2, 3 * rate } }));
+
+        // Two pieces, crossfaded where they meet; the engine gets them both
+        pieces = p.compRegions(f, p.compCrossfade());
+        CHECK(pieces.size() == 2 && pieces[0].source == first && pieces[0].position == rate && pieces[0].offset == 0);
+        CHECK(pieces[0].fadeOut == p.compCrossfade() && pieces[0].fadeOutType == FadeType::EqualPower && pieces[1].offset == rate / 2);
+        {
+            auto snap { p.makeSnapshot() };
+            DetachParams(*snap);
+            CHECK(snap->tracks.size() == 1 && snap->tracks[0].regions.size() == 2);
+
+            // No dip where they meet: the crossfade keeps the level up
+            Mixer mixer;
+            std::vector<float> l(2048), r(2048);
+            mixer.process(*snap, rate * 5 / 2 - 1024, 2048, l.data(), r.data());
+            CHECK(Rms(l.data(), 2048) > 0.15f);
+        }
+
+        // Past the take's end it stops at it; a Shift-click range leaves silence
+        p.swipeComp(fid, take1, rate * 2, rate * 10);
+        f = *p.findRegion(fid);
+        CHECK((f.comps[0].sections == std::vector<CompSection> { { take1, 0, 2 * rate }, { take2, 2 * rate, 3 * rate } }));
+        p.removeFromComp(fid, rate * 2, rate * 3);
+        f = *p.findRegion(fid);
+        CHECK((f.comps[0].sections == std::vector<CompSection> { { take1, 0, rate }, { take2, 2 * rate, 3 * rate } }));
+
+        // The sections of a swipe: what was there is cut, pieces of one take joined
+        const auto swiped { Project::SwipeSections({ { 1, 0, 100 } }, 2, 40, 60) };
+        CHECK((swiped == std::vector<CompSection> { { 1, 0, 40 }, { 2, 40, 60 }, { 1, 60, 100 } }));
+        CHECK((Project::SwipeSections(swiped, 1, 40, 60) == std::vector<CompSection> { { 1, 0, 100 } }));
+
+        // Comps: a new one, renamed, the other deleted; a take selected plays alone
+        p.newComp(fid);
+        f = *p.findRegion(fid);
+        CHECK(f.comps.size() == 2 && f.comps[1].name == "Comp B" && f.activeComp == 1 && f.comps[1].sections == f.comps[0].sections);
+        p.renameComp(fid, 1, "Best");
+        p.deleteOtherComps(fid);
+        f = *p.findRegion(fid);
+        CHECK(f.comps.size() == 1 && f.comps[0].name == "Best" && f.activeComp == 0);
+        p.selectTake(fid, take1);
+        CHECK(p.findRegion(fid)->shownName() == "Vox: Take 1" && p.undoName() == "Select Take");
+        p.selectComp(fid, 0);
+
+        // In the file: its takes and comps
+        std::string error;
+        CHECK(p.save(dir / "takes.levels", error));
+        {
+            ProjectState state;
+            std::vector<std::string> warnings;
+            CHECK(Project::ReadFile(dir / "takes.levels", state, error, warnings));
+            CHECK(state.tracks.size() == 1 && state.tracks[0].regions.size() == 1);
+            const Region &g { state.tracks[0].regions[0] };
+            CHECK(g.takeFolder() && g.takes.size() == 2 && g.takes[1].name == "Take 2" && g.takes[1].start == rate && g.takes[1].source &&
+                  g.takes[1].source->frames == 2 * rate);
+            CHECK(g.comps.size() == 1 && g.comps[0].name == "Best" && g.activeComp == 0 && g.comps[0].sections.size() == 2 &&
+                  g.comps[0].sections[1].take == g.takes[1].id && g.comps[0].sections[1].start == 2 * rate);
+            CHECK(g.position == rate && g.length == 3 * rate);
+        }
+
+        // Flatten: the regions it plays, crossfaded, and no folder
+        const std::vector<uint64_t> flat { p.flattenTakeFolder(fid) };
+        CHECK(flat.size() == 2 && p.track(tid)->regions.size() == 2 && !p.track(tid)->regions[0].takeFolder());
+        CHECK(p.track(tid)->regions[0].source == first && p.track(tid)->regions[1].source == second && p.undoName() == "Flatten Take Folder");
+        p.undo();
+        CHECK(p.track(tid)->regions.size() == 1 && p.track(tid)->regions[0].takeFolder());
+
+        // Export the active comp to a new track below: the folder stays
+        const uint64_t nt { p.exportActiveTake(fid, false) };
+        CHECK(nt && p.tracks().size() == 2 && p.tracks()[1].id == nt && p.tracks()[1].regions.size() == 2 && p.track(tid)->regions[0].takeFolder());
+        p.undo();
+
+        // Recorded over the folder again: a third take
+        Project::Recording again { rec };
+        again.position = rate / 2; // 0.5 s … 2.5 s
+        p.addRecordings({ again });
+        f = p.track(tid)->regions[0];
+        CHECK(p.track(tid)->regions.size() == 1 && f.id == fid && f.takes.size() == 3 && f.takes[2].name == "Take 3");
+        CHECK(f.position == rate / 2 && f.length == rate * 7 / 2 && f.takes[0].start == rate / 2 && f.activeTake == f.takes[2].id);
+
+        // Take 3 plays where it was recorded; the comp that played (Best) goes on after it
+        CHECK(f.activeComp == 0 && f.comps.size() == 1 && f.comps[0].name == "Best");
+        CHECK((f.comps[0].sections == std::vector<CompSection> { { f.takes[2].id, 0, 2 * rate }, { take2, rate * 5 / 2, rate * 7 / 2 } }));
+
+        // A take deleted: out of the comps too
+        p.deleteTake(fid, take1);
+        f = *p.findRegion(fid);
+        CHECK(f.takes.size() == 2 && f.comps[0].sections.size() == 2 && f.comps[0].sections[1].take == take2);
+
+        // Cycle recording: each pass a take of a new folder, the last one playing
+        auto cycle { source(440, 3.0, "cycle") };
+        Project::Recording passes;
+        passes.trackId = tid;
+        passes.source = cycle;
+        passes.position = 8 * rate;
+        passes.passes = { { 8 * rate, 0, rate }, { 8 * rate, rate, rate }, { 8 * rate, 2 * rate, rate } };
+        p.addRecordings({ passes });
+        const Region *c { nullptr };
+
+        for (const Region &r : p.track(tid)->regions)
+            if (r.position == 8 * rate)
+                c = &r;
+
+        CHECK(c && c->takeFolder() && c->takes.size() == 3 && c->length == rate && c->takes[2].offset == 2 * rate && c->takes[2].name == "Take 3" &&
+              c->activeTake == c->takes[2].id && c->activeComp < 0);
+
+        // Replace (no take folders): a recording over a region cuts it away
+        Project::Recording replace;
+        replace.trackId = tid;
+        replace.source = second;
+        replace.position = 20 * rate;
+        p.addRecordings({ replace });
+        replace.position = 21 * rate;
+        replace.takeFolder = false;
+        p.addRecordings({ replace });
+        size_t plain { 0 };
+
+        for (const Region &r : p.track(tid)->regions)
+            plain += r.position >= 20 * rate && !r.takeFolder();
+
+        CHECK(plain == 2);
+    }
+
     fs::remove_all(dir);
     printf(failures ? "%d checks failed\n" : "All checks passed\n", failures);
     return failures ? 1 : 0;

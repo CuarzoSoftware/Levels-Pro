@@ -1005,7 +1005,7 @@ bool Workspace::autoLaneAt(const SkPoint &p, AutoHit &hit) const noexcept
 {
     const Project &project { m_session.project };
 
-    if (!project.autoView() || !laneAt(p.y(), hit.lane))
+    if (!project.autoView() || !laneAt(p.y(), hit.lane) || hit.lane.take >= 0)
         return false;
 
     // A track's lane: its regions' name strip stays theirs

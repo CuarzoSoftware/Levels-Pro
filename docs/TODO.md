@@ -58,13 +58,17 @@ Apple-only features are at the end, as out of scope.
 
 ## Recording ([guide](https://support.apple.com/guide/logicpro/overview-lgcp7f3af10b/mac))
 
-- [ ] **P1** Cycle recording into take folders (the cycle doesn't jump back while recording now)
+- [x] **P1** Cycle recording into take folders
 - [ ] **P1** Punch in and out: Autopunch with punch locators, and punching in on the fly
 - [ ] **P1** Recording on several tracks at once
-- [ ] **P2** Take folders: Quick Swipe Comping, comps (create, rename, save), flatten, flatten and
-      merge, export takes to new tracks, unpack to tracks or alternatives
+- [x] **P2** Take folders: Quick Swipe Comping, comps (create, rename, save), flatten, flatten and
+      merge, export takes to new tracks, unpack to tracks
+- [ ] **P3** Take folders, the rest: Quick Swipe Comping off (takes edited as regions, dragged
+      between lanes), MIDI take folders, Unpack to Track Alternatives, Select Previous/Next Take or
+      Comp key commands, Option-click preview of a take
+- [ ] **P2** Overlapping audio recordings: Create New Tracks (and Create New Tracks and Mute)
 - [ ] **P2** MIDI recording modes: merge (overdub) into the region, new takes, Replace mode
-- [ ] **P2** Replace mode for audio recording
+- [x] **P2** Replace mode for audio recording (Settings › Recording › Overlapping Audio Recordings)
 - [ ] **P2** Record Toggle, Record Repeat, Discard Recording and Return to Last Play Position
 - [ ] **P2** Step input: Step Input Keyboard and step entry from a MIDI keyboard
 - [ ] **P2** Note Repeat while playing a software instrument (rate, velocity, gate)

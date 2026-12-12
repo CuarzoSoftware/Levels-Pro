@@ -75,6 +75,7 @@ core_sources = files(
     'src/Model/Regions.cpp',
     'src/Model/Groups.cpp',
     'src/Model/Stacks.cpp',
+    'src/Model/Takes.cpp',
     'src/Model/Settings.cpp',
     'src/Plugins/ClapHost.cpp',
 )

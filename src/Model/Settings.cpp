@@ -58,6 +58,7 @@ void Settings::load()
     fileType = rec["fileType"].string() == "aiff" ? FileType::Aiff : FileType::Wave;
     const std::string depth { rec["bitDepth"].string("24") };
     bitDepth = depth == "16" ? WavFormat::PCM16 : depth == "32f" ? WavFormat::Float32 : WavFormat::PCM24;
+    takeFolders = rec["overlapping"].string("takeFolders") != "replace";
     countIn = rec["countIn"].boolean(countIn);
     countInBars = std::clamp(int(rec["countInBars"].number(countInBars)), 1, 6);
     metronome = rec["metronome"].boolean(metronome);
@@ -113,6 +114,7 @@ bool Settings::save() const
     Json rec { Json::Object() };
     rec.set("fileType", fileType == FileType::Aiff ? "aiff" : "wave");
     rec.set("bitDepth", bitDepth == WavFormat::PCM16 ? "16" : bitDepth == WavFormat::Float32 ? "32f" : "24");
+    rec.set("overlapping", takeFolders ? "takeFolders" : "replace");
     rec.set("countIn", countIn);
     rec.set("countInBars", countInBars);
     rec.set("metronome", metronome);

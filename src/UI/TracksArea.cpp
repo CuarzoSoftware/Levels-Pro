@@ -49,6 +49,16 @@ void ResizeGrip::pointerButtonEvent(const CZPointerButtonEvent &e)
     if (e.button != BTN_LEFT)
         return;
 
+    if (e.pressed && doubleClick() && onDoubleClick)
+    {
+        m_dragging = false;
+        onDoubleClick();
+        return;
+    }
+
+    if (!e.pressed && !m_dragging)
+        return;
+
     m_dragging = e.pressed;
     grabPointer(e.pressed);
 
@@ -247,7 +257,8 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     QuickHelp::Set(&m_monitor, "Input Monitoring", "Lets you hear the track's input through its channel strip (with its plug-ins), whether or not it's armed. On an instrument track: MIDI keyboards play it even when it isn't selected.");
     QuickHelp::Set(&m_volume, "Volume", "The track's volume, with its level inside. Drag to change it; double-click or Option-click to go back to 0 dB.");
     QuickHelp::Set(&m_pan, "Pan", "Where the track sits between the left and right speakers. Drag up or down; double-click to center it.");
-    QuickHelp::Set(&m_grip, "Track Height", "Drag to change the height of the track. With Shift, every track's.");
+    QuickHelp::Set(&m_grip, "Track Height", "Drag to change the height of the track. With Shift, every track's. Double-click to go back to the default height "
+                                          "(every selected track's, when this one is selected).");
 
     // Its bottom edge resizes the track (every track with Shift)
     m_grip.layout().setPositionType(YGPositionTypeAbsolute);
@@ -260,6 +271,15 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
             m_gripStartHeight = t->height;
     };
     m_grip.onDrag = [this](float dy){ m_session.project.setTrackHeight(m_id, m_gripStartHeight + dy, Canvas::Shift()); };
+    m_grip.onDoubleClick = [this]{
+        Project &p { m_session.project };
+
+        if (!p.trackSelected(m_id))
+            return p.setTrackHeight(m_id, DefaultTrackHeight);
+
+        for (uint64_t id : p.selectedTrackIds())
+            p.setTrackHeight(id, DefaultTrackHeight);
+    };
 
     m_mute.onClick.subscribe(this, [this]{
         if (const Track *t { m_session.project.track(m_id) })
@@ -813,9 +833,31 @@ bool Workspace::laneAt(float y, Lane &lane) const noexcept
     const Track &t { p.tracks()[size_t(lane.track)] };
     const float top { float(p.trackTop(lane.track) - m_session.scrollY) };
     lane.height = p.laneHeight(t);
+
+    // Its take lanes, right below its lane
+    const int takes { p.takeLanes(t) };
+    const float takeHeight { p.takeLaneHeight(t) }, takesBottom { top + lane.height + float(takes) * takeHeight };
+
+    if (takes > 0 && y >= top + lane.height && y < takesBottom)
+    {
+        lane.take = std::clamp(int(std::floor((y - top - lane.height) / takeHeight)), 0, takes - 1);
+        lane.top = top + lane.height + float(lane.take) * takeHeight;
+        lane.height = takeHeight;
+        return true;
+    }
+
+    // Its automation sub-lanes, below them
     const int subs { p.autoView() && t.autoSubLanesOpen ? int(t.autoSubLanes.size()) : 0 };
-    lane.sub = std::clamp(int(std::floor((y - top) / lane.height)) - 1, -1, subs - 1);
-    lane.top = top + float(lane.sub + 1) * lane.height;
+
+    if (y < top + lane.height)
+        lane.sub = -1;
+    else
+        lane.sub = std::clamp(int(std::floor((y - takesBottom) / lane.height)), 0, std::max(0, subs - 1));
+
+    if (subs == 0)
+        lane.sub = -1;
+
+    lane.top = lane.sub < 0 ? top : takesBottom + float(lane.sub) * lane.height;
     return true;
 }
 
@@ -875,6 +917,8 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
 
     if (r.midi && content && waveBottom - waveTop > 4.f && last > first)
         drawNotes(c, r, x0d, x1d, waveTop, waveBottom, muted || repetition ? Mix(pale, fill.getColor(), 0.55f) : pale);
+    else if (r.takeFolder() && content && amp > 2.f && last > first)
+        drawComp(c, r, waveTop, waveBottom, muted ? Mix(pale, fill.getColor(), 0.55f) : pale, width);
     else if (r.source && content && amp > 2.f && last > first)
     {
         const double framesPerPx { double(m_session.project.sampleRate()) / m_session.pxPerSecond };
@@ -927,14 +971,64 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
     if (content && !repetition)
         drawFades(c, r, rect, x0d, x1d);
 
-    // Name (a muted region's after a dot, as in Logic)
+    // Name (a muted region's after a dot, as in Logic). A take folder's after its disclosure
+    // triangle, with what plays, and its Take Folder menu's button at its end
     if (!repetition && rect.width() > 24.f)
     {
         const SkFont font { Font(10.5f, Weight::Medium) };
-        const float tx { std::max(rect.left(), 0.f) + 5.f };
-        const std::string name { r.muted ? "• " + r.name : r.name };
-        DrawText(c, Elide(name, font, rect.right() - tx - 4.f), tx, CenterBaseline(font, rect.top(), RegionNameStrip),
-                 font, r.selected ? 0xFF10202E : 0xFFFFFCF2);
+        const SkColor ink { r.selected ? 0xFF10202E : 0xFFFFFCF2 };
+        float tx { std::max(rect.left(), 0.f) + 5.f }, right { rect.right() - 4.f };
+
+        if (r.takeFolder())
+        {
+            const FolderStrip strip { folderStrip(rect) };
+            const SkRect &tri { strip.triangle };
+            SkPathBuilder arrow;
+            const float cx { tri.centerX() }, cy { tri.centerY() };
+
+            if (r.takesOpen)
+            {
+                arrow.moveTo(cx - 4.f, cy - 2.f);
+                arrow.lineTo(cx + 4.f, cy - 2.f);
+                arrow.lineTo(cx, cy + 3.f);
+            }
+            else
+            {
+                arrow.moveTo(cx - 2.f, cy - 4.f);
+                arrow.lineTo(cx + 3.f, cy);
+                arrow.lineTo(cx - 2.f, cy + 4.f);
+            }
+
+            arrow.close();
+            SkPaint p;
+            p.setAntiAlias(true);
+            p.setColor(ink);
+            c.drawPath(arrow.detach(), p);
+            tx = tri.right() + 2.f;
+
+            if (!strip.menu.isEmpty())
+            {
+                // The menu's button: a little box with an arrow down
+                const SkRect &m { strip.menu };
+                SkPaint box;
+                box.setAntiAlias(true);
+                box.setColor(SkColorSetA(ink, 0x38));
+                c.drawRRect(SkRRect::MakeRectXY(m.makeInset(1.f, 3.f), 3.f, 3.f), box);
+                SkPathBuilder down;
+                down.moveTo(m.centerX() - 3.5f, m.centerY() - 1.5f);
+                down.lineTo(m.centerX() + 3.5f, m.centerY() - 1.5f);
+                down.lineTo(m.centerX(), m.centerY() + 2.5f);
+                down.close();
+                c.drawPath(down.detach(), p);
+                right = m.left() - 3.f;
+            }
+        }
+
+        const std::string shown { r.shownName() };
+        const std::string name { r.muted ? "• " + shown : shown };
+
+        if (right - tx > 8.f)
+            DrawText(c, Elide(name, font, right - tx), tx, CenterBaseline(font, rect.top(), RegionNameStrip), font, ink);
     }
 
     c.restore();
@@ -1066,8 +1160,23 @@ void Workspace::drawDropPreview(SkCanvas &c, float width)
 
 void Workspace::drawTake(SkCanvas &c, const Session::Take &take, float laneY, float laneHeight, float width)
 {
-    const int64_t end { std::max(take.start + take.frames(), m_session.playhead()) };
-    const double x0d { m_session.frameToX(take.start) }, x1d { m_session.frameToX(end) };
+    // Cycle recording: the pass recorded last stays until the one going on covers it (like Logic's)
+    if (int64_t pStart, pSkip, pLength; m_session.previousPass(take, pStart, pSkip, pLength))
+        drawTakePass(c, take, laneY, laneHeight, width, pStart, pSkip, pLength, pStart + pLength, false);
+
+    // In cycle mode, the pass going on: from the cycle's start, the frames recorded before it skipped
+    int64_t skip { 0 };
+    const int64_t start { m_session.passStart(take, skip) };
+    // MIDI gone round the cycle: the whole cycle (its passes are merged)
+    const int64_t end { std::max({ start + take.frames() - skip, m_session.playhead(),
+                                   take.midi && m_session.cycleWrapped() ? m_session.project.state().cycleEnd : INT64_MIN }) };
+    drawTakePass(c, take, laneY, laneHeight, width, start, skip, take.frames() - skip, end, true);
+}
+
+void Workspace::drawTakePass(SkCanvas &c, const Session::Take &take, float laneY, float laneHeight, float width,
+                             int64_t start, int64_t skip, int64_t frames, int64_t end, bool live)
+{
+    const double x0d { m_session.frameToX(start) }, x1d { m_session.frameToX(end) };
 
     if (x1d < 0.0 || x0d > width)
         return;
@@ -1087,7 +1196,7 @@ void Workspace::drawTake(SkCanvas &c, const Session::Take &take, float laneY, fl
     const float waveTop { rect.top() + RegionNameStrip }, waveBottom { rect.bottom() - 2.f };
     const float mid { (waveTop + waveBottom) * 0.5f }, amp { (waveBottom - waveTop) * 0.5f };
     const double framesPerPx { double(m_session.project.sampleRate()) / m_session.pxPerSecond };
-    const int first { int(std::floor(std::max(x0d, 0.0))) }, last { int(std::ceil(std::min(m_session.frameToX(take.start + take.frames()), double(width)))) };
+    const int first { int(std::floor(std::max(x0d, 0.0))) }, last { int(std::ceil(std::min(m_session.frameToX(start + frames), double(width)))) };
 
     if (take.midi && !take.notes.empty() && waveBottom - waveTop > 4.f)
     {
@@ -1111,7 +1220,9 @@ void Workspace::drawTake(SkCanvas &c, const Session::Take &take, float laneY, fl
 
         for (const auto &n : take.notes)
         {
-            const float nx0 { float(m_session.frameToX(n.start)) }, nx1 { float(m_session.frameToX(n.end < 0 ? now : n.end)) };
+            // Gone round the cycle: the notes of every pass, where they play (those held across its end, to it)
+            const int64_t noteEnd { n.end < 0 ? (now < n.start ? end : now) : n.end < n.start ? end : n.end };
+            const float nx0 { float(m_session.frameToX(n.start)) }, nx1 { float(m_session.frameToX(noteEnd)) };
 
             if (nx1 < 0.f || nx0 > width)
                 continue;
@@ -1127,9 +1238,10 @@ void Workspace::drawTake(SkCanvas &c, const Session::Take &take, float laneY, fl
 
         for (int px = first; px < last; px++)
         {
-            const double f0 { (double(px) - x0d) * framesPerPx };
+            const double f0 { (double(px) - x0d) * framesPerPx + double(skip) };
             const size_t b0 { size_t(std::max(0.0, f0) / Session::TakeBlock) };
-            const size_t b1 { std::min(take.peaks.size(), std::max(b0 + 1, size_t((f0 + framesPerPx) / Session::TakeBlock))) };
+            const size_t b1 { std::min({ take.peaks.size(), size_t(skip + frames) / Session::TakeBlock + 1,
+                                         std::max(b0 + 1, size_t((f0 + framesPerPx) / Session::TakeBlock)) }) };
 
             if (b0 >= b1)
                 continue;
@@ -1169,7 +1281,7 @@ void Workspace::drawTake(SkCanvas &c, const Session::Take &take, float laneY, fl
     {
         const SkFont font { Font(10.5f, Weight::Medium) };
         const float tx { std::max(rect.left(), 0.f) + 5.f };
-        DrawText(c, Elide("Recording", font, rect.right() - tx - 4.f), tx, CenterBaseline(font, rect.top(), RegionNameStrip), font, 0xFFFFFCF2);
+        DrawText(c, Elide(live ? "Recording" : "Last Pass", font, rect.right() - tx - 4.f), tx, CenterBaseline(font, rect.top(), RegionNameStrip), font, 0xFFFFFCF2);
     }
 
     c.restore();
@@ -1294,11 +1406,17 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
         if (p.stackMain(tracks[i]) && y + h >= 0.f)
             drawStackOverview(c, tracks[i], y, h, s.width());
 
+        // Its take lanes (open take folders)
+        const float takesHeight { float(p.takeLanes(tracks[i])) * p.takeLaneHeight(tracks[i]) };
+
+        if (takesHeight > 0.f && y + h <= s.height() && y + h + takesHeight >= 0.f)
+            drawTakeLanes(c, tracks[i], y + h, s.width());
+
         // Its automation sub-lanes: darker, with their curves
         if (p.autoView() && tracks[i].autoSubLanesOpen)
             for (size_t k = 0; k < tracks[i].autoSubLanes.size(); k++)
             {
-                const Lane lane { int(i), int(k), y + float(k + 1) * h, h };
+                const Lane lane { int(i), int(k), -1, y + h + takesHeight + float(k) * h, h };
 
                 if (lane.top > s.height() || lane.top + h < 0.f)
                     continue;
@@ -1361,7 +1479,7 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
             const float y { float(p.trackTop(int(i)) - m_session.scrollY) };
 
             if (y <= s.height() && y + h >= 0.f && !tracks[i].autoDisplayOff)
-                drawAutomation(c, tracks[i], tracks[i].autoShown, { int(i), -1, y, h }, s.width(), true);
+                drawAutomation(c, tracks[i], tracks[i].autoShown, { int(i), -1, -1, y, h }, s.width(), true);
         }
 
     // The cycle's ends, down the workspace
@@ -1386,8 +1504,8 @@ Workspace::Hit Workspace::hitTest(const SkPoint &p) noexcept
 
     const Track &track { tracks[size_t(hit.track)] };
 
-    // Sub-lanes have no regions
-    if (Lane lane; laneAt(p.y(), lane) && lane.sub >= 0)
+    // Sub-lanes and take lanes have no regions
+    if (Lane lane; laneAt(p.y(), lane) && (lane.sub >= 0 || lane.take >= 0))
         return hit;
 
     // The name strip of the lane's regions: their right edge there loops them
@@ -1403,9 +1521,9 @@ Workspace::Hit Workspace::hitTest(const SkPoint &p) noexcept
         hit.regionId = r.id;
 
         // The edges resize, unless the region is too narrow to tell them from its body. On the
-        // name strip, the right one loops.
+        // name strip, the right one loops (not a take folder's: they don't loop)
         const double edge { std::min(6.0, (x1 - x0) / 4.0) };
-        hit.part = p.x() - x0 < edge ? Part::Left : x1 - p.x() <= edge ? (upper ? Part::Loop : Part::Right) : Part::Body;
+        hit.part = p.x() - x0 < edge ? Part::Left : x1 - p.x() <= edge ? (upper && !r.takeFolder() ? Part::Loop : Part::Right) : Part::Body;
         break;
     }
 
@@ -1456,7 +1574,9 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &event)
     {
         if (e.button == BTN_LEFT)
         {
-            if (m_toolDrag != ToolDrag::None)
+            if (m_compDrag != CompDrag::None)
+                takeRelease();
+            else if (m_toolDrag != ToolDrag::None)
                 toolRelease();
             else if (m_autoDrag != AutoDrag::None)
                 autoRelease();
@@ -1469,6 +1589,14 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &event)
 
     m_session.onEndEditing.notify();
     m_tool = e.button != BTN_LEFT ? Tool::Pointer : m_rightAsLeft ? m_session.rightTool : currentTool();
+
+    // Take lanes: Quick Swipe Comping
+    if (takePress(e, p))
+        return;
+
+    // A take folder's disclosure triangle and its menu, whatever the tool
+    if (const Hit folderHit { hitTest(p) }; folderPress(e, p, folderHit, false))
+        return;
 
     // Automation lanes take the presses, but on the regions' name strips (and of the tools that
     // edit regions)
@@ -1537,6 +1665,10 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &event)
     }
 
     const Region *r { project.findRegion(hit.regionId) };
+
+    // A double click on a take folder opens or closes it
+    if (twice && r && r->takeFolder() && hit.part == Part::Body && folderPress(e, p, hit, true))
+        return;
 
     // A double click on a MIDI region opens it in the Piano Roll
     if (twice && r && r->midi && hit.part == Part::Body)
@@ -1663,7 +1795,7 @@ void Workspace::updateDrag() noexcept
         }
         else
         {
-            const int64_t maxEnd { r->midi || !r->source ? INT64_MAX / 4 : grabbed->position + r->source->frames - grabbed->offset };
+            const int64_t maxEnd { r->midi || (!r->source && !r->takeFolder()) ? INT64_MAX / 4 : grabbed->position + r->contentLength() - grabbed->offset };
             r->length = std::clamp(m_session.snapFrame(end + delta), grabbed->position + minLength, maxEnd) - grabbed->position;
         }
     }
@@ -1761,6 +1893,12 @@ void Workspace::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
     Canvas::pointerMoveEvent(e);
     const SkPoint p { pointerPos() };
+
+    if (m_compDrag != CompDrag::None)
+    {
+        takeMove(p);
+        return;
+    }
 
     if (m_toolDrag != ToolDrag::None)
     {
@@ -2252,8 +2390,8 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
 
     QuickHelp::Set(&m_autoButton, "Show/Hide Automation", "Shows the tracks' automation: curves on their lanes, a mode and a parameter in each header. (A)");
     QuickHelp::Set(&m_snap, "Snap", "When on, regions and the playhead snap to the grid: bars, beats or divisions, depending on the zoom. Hold Control while dragging to move freely. (⌃G)");
-    QuickHelp::Set(&m_zoomOut, "Zoom Out", "Shows more of the timeline. Also ⌃←, Control-scroll or pinching.");
-    QuickHelp::Set(&m_zoomIn, "Zoom In", "Shows the timeline in more detail. Also ⌃→, Control-scroll or pinching.");
+    QuickHelp::Set(&m_zoomOut, "Zoom Out", "Shows more of the timeline. Also ⌃←, Option-scroll, Control-scrolling sideways or pinching. (Control-scrolling up or down makes every track taller or shorter.)");
+    QuickHelp::Set(&m_zoomIn, "Zoom In", "Shows the timeline in more detail. Also ⌃→, Option-scroll, Control-scrolling sideways or pinching. (Control-scrolling up or down makes every track taller or shorter.)");
     QuickHelp::Set(&m_add, "New Track", "Adds an audio track below the selected one. (⌃⌥A)");
     QuickHelp::Set(&m_catch, "Catch", "When on, the Tracks area follows the playhead: the page turns when it reaches the right end. Scrolling by hand while playing turns it off; starting playback or moving the playhead turns it on again (Settings › General › Catch). (`)");
     QuickHelp::SetTip(&m_catch, "Catch Playhead Position", "`");
@@ -2285,10 +2423,10 @@ void TracksArea::endRegionRename(bool apply) noexcept
 void TracksArea::rebuildHeaders() noexcept
 {
     const Project &p { m_session.project };
-    std::vector<std::pair<uint64_t, size_t>> shown;
+    std::vector<std::tuple<uint64_t, size_t, bool>> shown;
 
     for (const Track &t : p.tracks())
-        shown.emplace_back(t.id, p.autoView() && t.autoSubLanesOpen ? t.autoSubLanes.size() : 0);
+        shown.emplace_back(t.id, p.autoView() && t.autoSubLanesOpen ? t.autoSubLanes.size() : 0, p.takeLanes(t) > 0);
 
     // Only when tracks were added, removed or reordered, or sub-lanes shown or hidden (a rename
     // comes from inside a header)
@@ -2297,9 +2435,10 @@ void TracksArea::rebuildHeaders() noexcept
 
     m_headersShown = shown;
     m_subHeaders.clear();
+    m_takeHeaders.clear();
     m_headers.clear();
 
-    for (const auto &[id, subs] : shown)
+    for (const auto &[id, subs, takes] : shown)
     {
         m_headers.emplace_back(std::make_unique<TrackHeader>(m_session, id, &m_headersList));
         m_headers.back()->onReorder = [this, id](float y, bool done){
@@ -2308,6 +2447,9 @@ void TracksArea::rebuildHeaders() noexcept
             else
                 showReorder(id, y);
         };
+
+        if (takes)
+            m_takeHeaders.emplace_back(std::make_unique<TakeLanesHeader>(m_session, id, &m_headersList));
 
         for (size_t k = 0; k < subs; k++)
             m_subHeaders.emplace_back(std::make_unique<AutoRow>(m_session, id, int(k), &m_headersList));
@@ -2405,6 +2547,9 @@ void TracksArea::syncHeaders() noexcept
     for (auto &h : m_headers)
         h->sync();
 
+    for (auto &h : m_takeHeaders)
+        h->sync();
+
     for (auto &h : m_subHeaders)
     {
         if (const Track *t { m_session.project.track(h->trackIdOf()) })
@@ -2473,6 +2618,63 @@ void TracksArea::layoutEvent(const CZLayoutEvent &e)
     applyScroll();
     m_playheadX = -1e9;
     updatePlayhead();
+}
+
+void TracksArea::scaleTrackHeights(double delta) noexcept
+{
+    Project &p { m_session.project };
+    const std::vector<Track> &tracks { p.tracks() };
+    HeightScaling &h { m_heightScaling };
+    const uint64_t now { CZTime::Us() };
+
+    if (tracks.empty())
+        return;
+
+    // A new gesture (a pause, or the tracks changed): scales what the tracks are now
+    bool fresh { now - h.lastUs > 400000 || h.base.size() != tracks.size() };
+
+    for (size_t i = 0; !fresh && i < tracks.size(); i++)
+        fresh = !h.base.contains(tracks[i].id);
+
+    if (fresh)
+    {
+        h.base.clear();
+
+        for (const Track &t : tracks)
+            h.base[t.id] = t.height;
+
+        h.factor = 1.0;
+    }
+
+    h.lastUs = now;
+
+    // No further than where all are at their smallest or largest (so going back responds right away)
+    float lo { MaxTrackHeight }, hi { MinTrackHeight };
+
+    for (const auto &[id, height] : h.base)
+    {
+        lo = std::min(lo, height);
+        hi = std::max(hi, height);
+    }
+
+    h.factor = std::clamp(h.factor * std::exp(-delta * 0.01), double(MinTrackHeight / hi), double(MaxTrackHeight / lo));
+
+    // What's under the pointer stays there
+    const double py { double(AKApp::Get()->pointer().pos().y() - SkIntToScalar(m_workspace.worldRect().y())) };
+    const double contentY { py + m_session.scrollY };
+    const int index { p.trackIndexAt(contentY) };
+    const bool anchored { index >= 0 && index < int(tracks.size()) };
+    const double frac { anchored ? (contentY - p.trackTop(index)) / std::max(1.0, double(p.trackSpan(tracks[size_t(index)]))) : 0.0 };
+
+    std::map<uint64_t, float> heights;
+
+    for (const auto &[id, height] : h.base)
+        heights[id] = float(double(height) * h.factor);
+
+    p.setTrackHeights(heights);
+
+    if (anchored)
+        m_session.setScroll(m_session.scrollX, p.trackTop(index) + frac * double(p.trackSpan(p.tracks()[size_t(index)])) - py);
 }
 
 double TracksArea::pointerX() const noexcept
@@ -2647,8 +2849,21 @@ void TracksArea::pointerScrollEvent(const CZPointerScrollEvent &e)
     const double speed { wheel ? 4.0 : finger ? double(AKTheme::ScrollKineticSpeed) : 1.0 };
     const double dx { e.hasX ? double(e.axes.x()) * speed : 0.0 }, dy { e.hasY ? double(e.axes.y()) * speed : 0.0 };
 
-    // Ctrl: zoom around the pointer
+    // Ctrl: scrolling vertically makes every track taller or shorter, horizontally zooms around the pointer
     if (Canvas::Ctrl())
+    {
+        stopGliding();
+
+        if (dy != 0.0 && std::abs(dy) >= std::abs(dx))
+            scaleTrackHeights(dy);
+        else if (dx != 0.0)
+            m_session.setZoom(m_session.pxPerSecond * std::exp(-dx * 0.01), pointerX());
+
+        return;
+    }
+
+    // Alt: a mouse wheel zooms around the pointer
+    if (wheel && Canvas::Alt())
     {
         stopGliding();
 

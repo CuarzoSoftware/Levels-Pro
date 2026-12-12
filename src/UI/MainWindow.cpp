@@ -246,6 +246,7 @@ MainWindow::MainWindow() noexcept :
     session.onViewChanged.subscribe(this, [this]{ storeScreenset(); }); // The zoom
     session.onCatchChanged.subscribe(this, [this]{ updateMenuBar(); });
     session.later = [this](std::function<void()> fn){ later(std::move(fn)); };
+    session.askName = [this](const std::string &title, const std::string &name, std::function<void(const std::string &)> then){ askName(title, name, std::move(then)); };
     session.onTransportChanged.subscribe(this, [this]{ updateMenuBar(); }); // Recording, the metronome, the count-in
 
     session.project.onChanged.subscribe(this, [this](uint32_t changes){
@@ -776,7 +777,7 @@ void MainWindow::addCommands()
 
         const auto it { p.screensets().find(p.screenset()) };
         const std::string name { it != p.screensets().end() ? it->second.name : ScreensetName(p.screenset()) };
-        askScreensetName("Duplicate Screenset as " + std::to_string(free), name + " copy", [this, &p, free](const std::string &chosen){
+        askName("Duplicate Screenset as " + std::to_string(free), name + " copy", [this, &p, free](const std::string &chosen){
             storeScreenset();
             Screenset set { currentLayout() };
             set.name = chosen.empty() ? ScreensetName(free) : chosen;
@@ -788,7 +789,7 @@ void MainWindow::addCommands()
     add("screenset-rename", "Rename…", "", 0, None, [this, &p, currentSet]{
         storeScreenset();
         const Screenset *set { currentSet() };
-        askScreensetName("Rename Screenset " + std::to_string(p.screenset()), set ? set->name : ScreensetName(p.screenset()), [this, &p](const std::string &chosen){
+        askName("Rename Screenset " + std::to_string(p.screenset()), set ? set->name : ScreensetName(p.screenset()), [this, &p](const std::string &chosen){
             storeScreenset();
 
             if (auto it { p.screensets().find(p.screenset()) }; it != p.screensets().end())
@@ -1794,7 +1795,7 @@ void MainWindow::showCurrentScreenset()
     updateMenuBar();
 }
 
-void MainWindow::askScreensetName(const std::string &title, const std::string &name, std::function<void(const std::string&)> then)
+void MainWindow::askName(const std::string &title, const std::string &name, std::function<void(const std::string&)> then)
 {
     later([this, title, name, then]{
         m_dialog = std::make_unique<MDialog>(title, "");

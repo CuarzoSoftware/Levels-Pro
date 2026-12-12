@@ -13,6 +13,7 @@ src/
   Audio/Engine        Mixer (the DSP) and Engine (PipeWire output and input, transport, recording, click)
   Audio/Bounce        offline render with the same Mixer
   Model/Project       the document: tracks, regions, plug-in slots, tempo, undo, file
+  Model/Takes         take folders: comps, Quick Swipe Comping, flatten, merge, export, unpack
   Model/Settings      the app's settings (devices, buffer, monitoring, recording, automation), as JSON
   Plugins/ClapHost    CLAP plug-ins: finding them, loading them, running them
 third_party/clap      CLAP's headers (MIT)
@@ -214,6 +215,14 @@ auxes feeding it; a loop of buses is never fed back: what arrives late is lost),
 outputs 1-2. Sends add the channel's audio to their bus before the fader, after it, or after the pan
 (each with its own gliding gain). Channels routed to device outputs are added straight to those channels. The stream
 has as many channels as the default output device (asked once at start).
+
+A take folder is a region with `takes` instead of a `source`: each take
+`{ "name": "Take 2", "source": 2, "start": 48000, "offset": 0, "length": 96000 }` (`start` from the
+folder's content start: its position minus its offset), its `comps`
+`[ { "name": "Comp A", "sections": [ [take, start, end], … ] } ]` (the take by its index, times like
+the takes'), `activeComp` (-1: the active take plays), `activeTake` (an index) and `takesOpen`.
+`Project::makeSnapshot()` gives the engine a region for each piece of the comp, with 20 ms
+equal-power crossfades where two meet (`Project::compRegions()`), so the Mixer knows nothing of them.
 
 Sources are referenced by path, relative to the project's folder (they're all in its Audio Files
 once it's saved), so the folder can be moved or copied whole. A source that can't be found is

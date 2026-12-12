@@ -54,8 +54,43 @@ inline constexpr int GateDefault { 5 };
 enum class FadeType : uint8_t { Out, Crossfade, EqualPower, SCurve };
 
 /**
+ * @brief A take of a take folder (Logic's): one recording over the same part of a track, a piece
+ *        of a Source. Times in frames, @p start from the start of the folder's content (its
+ *        position minus its offset), so the takes move and are trimmed with their folder.
+ */
+struct Take
+{
+    uint64_t id { 0 };
+    std::string name;                     ///< "Take 1", "Take 2"… in the order they were recorded
+    std::shared_ptr<const Source> source;
+    int64_t start { 0 };                  ///< From the folder's content start
+    int64_t offset { 0 };                 ///< Into the source
+    int64_t length { 0 };
+
+    int64_t end() const noexcept { return start + length; }
+    bool operator==(const Take &) const = default;
+};
+
+/// A piece of a comp: from @p start to @p end (from the folder's content start) it plays @p take.
+struct CompSection
+{
+    uint64_t take { 0 };
+    int64_t start { 0 }, end { 0 };
+    bool operator==(const CompSection &) const = default;
+};
+
+/// A comp (Logic's composite take): the best pieces of the takes, one after another. Sorted, not overlapping.
+struct Comp
+{
+    std::string name;                  ///< "Comp A", "Comp B"…
+    std::vector<CompSection> sections;
+    bool operator==(const Comp &) const = default;
+};
+
+/**
  * @brief A region: a piece of a Source on an audio track, or notes on a software instrument track
- *        (a MIDI region). Times in frames at the project's rate.
+ *        (a MIDI region), or a take folder: the takes recorded over each other on an audio track,
+ *        and what plays of them (a comp, or a whole take). Times in frames at the project's rate.
  *
  * A MIDI region plays its content (its notes, placed in ticks from the content's start) from
  * @p offset on, like an audio region plays its source: trimming its start hides notes instead of
@@ -99,7 +134,64 @@ struct Region
     FadeType fadeOutType { FadeType::Out };
     bool reverse { false };
 
+    /* Take folders (Logic's): audio regions with takes and no source of their own. What they play
+       is the active comp's sections, or the whole active take. Never looped nor reversed */
+    std::vector<Take> takes;  ///< In the order they were recorded (the Tracks area shows the newest on top)
+    std::vector<Comp> comps;
+    int activeComp { -1 };    ///< The comp playing (into comps), -1: the active take
+    uint64_t activeTake { 0 };
+    bool takesOpen { false }; ///< Its take lanes shown below it
+
     int64_t end() const noexcept { return position + length; }
+
+    bool takeFolder() const noexcept { return !takes.empty(); }
+    const Take *take(uint64_t takeId) const noexcept
+    {
+        for (const Take &t : takes)
+            if (t.id == takeId)
+                return &t;
+
+        return nullptr;
+    }
+
+    /// What plays (take folders): the active comp's sections, or the whole active take. From the content's start.
+    std::vector<CompSection> playedSections() const
+    {
+        if (activeComp >= 0 && activeComp < int(comps.size()))
+            return comps[size_t(activeComp)].sections;
+
+        if (const Take *t { take(activeTake) })
+            return { { t->id, t->start, t->end() } };
+
+        return {};
+    }
+
+    /// How far its content goes, from its content's start: its source's frames, or where its last take ends.
+    int64_t contentLength() const noexcept
+    {
+        if (source)
+            return source->frames;
+
+        int64_t end { 0 };
+
+        for (const Take &t : takes)
+            end = std::max(end, t.end());
+
+        return end;
+    }
+
+    /// The name shown: a take folder's with what plays ("Audio 1: Comp A").
+    std::string shownName() const
+    {
+        if (!takeFolder())
+            return name;
+
+        if (activeComp >= 0 && activeComp < int(comps.size()))
+            return name + ": " + comps[size_t(activeComp)].name;
+
+        const Take *t { take(activeTake) };
+        return t ? name + ": " + t->name : name;
+    }
 };
 
 /// A plug-in inserted on a channel.
@@ -532,6 +624,9 @@ public:
     /// The height of a track's lane (every track's with @p all). Not an undo step.
     void setTrackHeight(uint64_t id, float height, bool all = false) noexcept;
 
+    /// Several tracks' heights at once (by id), one layout change. Not an undo step.
+    void setTrackHeights(const std::map<uint64_t, float> &heights) noexcept;
+
     /// Where the lane of the track at @p index starts, in points from the top of the first one.
     double trackTop(int index) const noexcept;
 
@@ -566,9 +661,20 @@ public:
         bool midi { false };
         std::vector<Note> notes; ///< MIDI: ticks from the region's start
         int64_t length { 0 };    ///< MIDI: the region's
+
+        /// Audio recorded in cycle mode: each pass (a piece of the source, where it plays). Empty:
+        /// the whole source at @p position.
+        struct Pass { int64_t position, offset, length; };
+        std::vector<Pass> passes;
+        /// Over audio regions already there (or with several passes): a take folder, each pass a
+        /// take (Logic's Create Take Folders). Else what it covers is cut away.
+        bool takeFolder { true };
     };
 
-    /// Recordings as new regions (selected; what they cover on their tracks is cut away). One undo step.
+    /// Recordings as new regions (selected; what they cover on their tracks is cut away), or as
+    /// takes of take folders (see Recording::takeFolder): the folder covers all of what it was
+    /// recorded over, the last take plays where it was recorded and the rest goes on playing as
+    /// before (in the comp that played, or a new one). One undo step ("Record").
     void addRecordings(const std::vector<Recording> &recordings);
 
     /// Where recordings of projects not saved yet go: they move into the project's Audio Files
@@ -705,17 +811,95 @@ public:
     Region *findRegion(uint64_t regionId, Track **track = nullptr) noexcept;
     uint64_t newId() noexcept { return m_nextId++; }
 
+    /* --------------------------------- Take folders (Takes.cpp) --------------------------------- */
+
+    /**
+     * @brief Quick Swipe Comping: @p take plays from @p from to @p to (timeline frames, kept inside
+     *        the take and the folder), the other takes no longer there. With no comp active, a new
+     *        one is made from what played ("Comp A"). @p sections: the comp to change (the active
+     *        one's if empty), so a drag can start over from how it was. No undo step (pushUndo() first).
+     */
+    void swipeComp(uint64_t regionId, uint64_t take, int64_t from, int64_t to, const std::vector<CompSection> *sections = nullptr);
+
+    /// Shift-click: nothing plays from @p from to @p to (timeline frames). No undo step.
+    void removeFromComp(uint64_t regionId, int64_t from, int64_t to, const std::vector<CompSection> *sections = nullptr);
+
+    /// The active comp's sections, as they are (a drag in the take lanes sets them). No undo step.
+    void setCompSections(uint64_t regionId, std::vector<CompSection> sections);
+
+    /// @p sections with @p take from @p start to @p end (content frames), what was there cut away. Sorted.
+    static std::vector<CompSection> SwipeSections(std::vector<CompSection> sections, uint64_t take, int64_t start, int64_t end);
+    /// The first comp name a folder doesn't use: "Comp A", "Comp B"…
+    static std::string NextCompName(const Region &folder);
+    /// @p sections without what's between @p start and @p end.
+    static std::vector<CompSection> RemoveSections(std::vector<CompSection> sections, int64_t start, int64_t end);
+
+    /// What a take folder plays: each piece of a take, with crossfades of @p crossfade frames where
+    /// two meet. Their fades are the region's at its ends.
+    std::vector<Region> compRegions(const Region &folder, int64_t crossfade) const;
+
+    /// The crossfade between comp sections (Logic's 20 ms).
+    int64_t compCrossfade() const noexcept { return int64_t(m_state.sampleRate) / 50; }
+
+    /// Shows or hides a take folder's take lanes. Not an undo step.
+    void setTakesOpen(uint64_t regionId, bool open) noexcept;
+
+    /// Plays a whole take (no comp). One undo step.
+    void selectTake(uint64_t regionId, uint64_t take);
+    /// Plays a comp. One undo step.
+    void selectComp(uint64_t regionId, int comp);
+    /// Create New Comp: a copy of what plays now, named after the last letter used. One undo step.
+    void newComp(uint64_t regionId);
+    /// Duplicate Comp: a copy of the active comp. One undo step.
+    void duplicateComp(uint64_t regionId);
+    void renameTake(uint64_t regionId, uint64_t take, const std::string &name);
+    void renameComp(uint64_t regionId, int comp, const std::string &name);
+    /// Deletes a take (and its sections from the comps). The last one: the folder goes. One undo step.
+    void deleteTake(uint64_t regionId, uint64_t take);
+    void deleteComp(uint64_t regionId, int comp);
+    /// Deletes the comps but the active one. One undo step.
+    void deleteOtherComps(uint64_t regionId);
+
+    /// Flatten: the folder becomes the regions it plays (with crossfades), its takes are gone. One undo step.
+    std::vector<uint64_t> flattenTakeFolder(uint64_t regionId, bool undo = true);
+    /// Flatten and Merge: what it plays as one region of a new audio file (in @p folder). One undo step.
+    uint64_t mergeTakeFolder(uint64_t regionId, std::string &error);
+    /// Export (or Move) Active Comp/Take to New Track: what it plays on a new track below (moved: the
+    /// comp or take leaves the folder). One undo step. The new track's id.
+    uint64_t exportActiveTake(uint64_t regionId, bool move);
+    /// Unpack to New Tracks: the track keeps what plays (flattened), each take goes to a new track below. One undo step.
+    void unpackTakeFolder(uint64_t regionId);
+
     /* ---------------------------------------- Automation --------------------------------------- */
 
     /// Whether the Tracks area shows automation (A): on the tracks' lanes, and their sub-lanes.
     bool autoView() const noexcept { return m_state.autoView; }
     void setAutoView(bool shown) noexcept;
 
-    /// How tall a track is in the Tracks area: its lane, and its sub-lanes while they're shown.
+    /// How tall a track is in the Tracks area: its lane, its take lanes and its sub-lanes while they're shown.
     float trackSpan(const Track &track) const noexcept
     {
-        return laneHeight(track) * (1.f + (m_state.autoView && track.autoSubLanesOpen ? float(track.autoSubLanes.size()) : 0.f));
+        return laneHeight(track) * (1.f + (m_state.autoView && track.autoSubLanesOpen ? float(track.autoSubLanes.size()) : 0.f)) +
+               float(takeLanes(track)) * takeLaneHeight(track);
     }
+
+    /// The take lanes below a track's lane: as many as the open take folder with the most takes has.
+    int takeLanes(const Track &track) const noexcept
+    {
+        if (laneHeight(track) <= 0.f)
+            return 0;
+
+        size_t lanes { 0 };
+
+        for (const Region &r : track.regions)
+            if (r.takesOpen)
+                lanes = std::max(lanes, r.takes.size());
+
+        return int(lanes);
+    }
+
+    /// The height of each take lane: a bit less than the track's lane.
+    float takeLaneHeight(const Track &track) const noexcept { return std::max(34.f, std::round(track.height * 0.75f)); }
 
     /// The height of a track's lane, and of each of its sub-lanes: its height, at least what fits
     /// the automation row of its header while automation is shown.
@@ -933,6 +1117,9 @@ public:
 private:
     void syncParams() noexcept;
     void sortRegions(Track &track) noexcept;
+    /// An audio recording on its track: a region, or takes of a take folder. Its id.
+    uint64_t addTakes(const Recording &recording);
+    std::string m_compUndoName; // Duplicate Comp's undo step (it's newComp())
     /// Splits the region @p index of @p track at @p frame (inside it): the right piece is a new region after it.
     bool splitRegion(Track &track, size_t index, int64_t frame);
     void cutUnder(Track &track, const std::vector<uint64_t> &ids);

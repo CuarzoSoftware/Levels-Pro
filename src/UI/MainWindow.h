@@ -157,7 +157,7 @@ private:
     void recallScreenset(int number);          ///< A new number: a new screenset, as the layout is
     void applyScreenset(const Screenset &set);
     void showCurrentScreenset();               ///< After a project was opened
-    void askScreensetName(const std::string &title, const std::string &name, std::function<void(const std::string&)> then);
+    void askName(const std::string &title, const std::string &name, std::function<void(const std::string&)> then);
     static std::string ScreensetName(int number) { return "Screenset " + std::to_string(number); }
     bool m_applyingScreenset { false };
     std::shared_ptr<CZ::HNClientAPI::HNMenu> m_screensetMenu; // Its title: the screenset shown

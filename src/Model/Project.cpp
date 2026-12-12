@@ -253,8 +253,24 @@ void Project::setSampleRate(int rate)
                 r.fadeIn = convert(r.fadeIn);
                 r.fadeOut = convert(r.fadeOut);
 
-                if (!r.midi)
+                if (!r.midi && r.source)
                     r.source = resampled(r.source);
+
+                for (Take &take : r.takes)
+                {
+                    const int64_t start { convert(take.start) };
+                    take.length = std::max<int64_t>(1, convert(take.start + take.length) - start);
+                    take.start = start;
+                    take.offset = convert(take.offset);
+                    take.source = resampled(take.source);
+                }
+
+                for (Comp &comp : r.comps)
+                    for (CompSection &sec : comp.sections)
+                    {
+                        sec.start = convert(sec.start);
+                        sec.end = convert(sec.end);
+                    }
             }
 
             for (AutoLane &l : t.automation)
@@ -611,6 +627,30 @@ void Project::setTrackHeight(uint64_t id, float height, bool all) noexcept
             t.height = height;
             any = true;
         }
+
+    if (any)
+        changed(Layout);
+}
+
+void Project::setTrackHeights(const std::map<uint64_t, float> &heights) noexcept
+{
+    bool any { false };
+
+    for (Track &t : m_state.tracks)
+    {
+        const auto it { heights.find(t.id) };
+
+        if (it == heights.end())
+            continue;
+
+        const float height { std::clamp(std::round(it->second), MinTrackHeight, MaxTrackHeight) };
+
+        if (t.height != height)
+        {
+            t.height = height;
+            any = true;
+        }
+    }
 
     if (any)
         changed(Layout);
@@ -1930,12 +1970,12 @@ void Project::addRecordings(const std::vector<Recording> &recordings)
     if (recordings.empty())
         return;
 
-    pushUndo();
+    pushUndo("Record");
     m_undoHeld++;
     std::vector<uint64_t> ids;
 
     for (const Recording &r : recordings)
-        if (const uint64_t id { r.midi ? addMidiRegion(r.trackId, r.position, r.length, r.notes) : addRegion(r.trackId, r.source, r.position) })
+        if (const uint64_t id { r.midi ? addMidiRegion(r.trackId, r.position, r.length, r.notes) : addTakes(r) })
             ids.push_back(id);
 
     m_undoHeld--;
@@ -1946,6 +1986,212 @@ void Project::addRecordings(const std::vector<Recording> &recordings)
             region->selected = true;
 
     changed(Regions | Selection);
+}
+
+// The audio files a region plays: its source, or its takes' (each once)
+static std::vector<const Source*> RegionSources(const Region &r)
+{
+    std::vector<const Source*> out;
+
+    if (r.source)
+        out.push_back(r.source.get());
+
+    for (const Take &take : r.takes)
+        if (take.source && std::find(out.begin(), out.end(), take.source.get()) == out.end())
+            out.push_back(take.source.get());
+
+    return out;
+}
+
+uint64_t Project::addTakes(const Recording &rec)
+{
+    Track *t { track(rec.trackId) };
+
+    if (!t || t->kind != Track::Kind::Audio || !rec.source)
+        return 0;
+
+    std::vector<Recording::Pass> passes { rec.passes };
+
+    if (passes.empty())
+        passes.push_back({ rec.position, 0, rec.source->frames });
+
+    std::erase_if(passes, [&rec](const Recording::Pass &p){ return p.length <= 0 || p.offset < 0 || p.offset + p.length > rec.source->frames; });
+
+    if (passes.empty())
+        return 0;
+
+    int64_t from { INT64_MAX }, to { INT64_MIN };
+
+    for (const Recording::Pass &p : passes)
+    {
+        from = std::min(from, p.position);
+        to = std::max(to, p.position + p.length);
+    }
+
+    // The audio regions it's recorded over
+    std::vector<size_t> under;
+
+    for (size_t i = 0; i < t->regions.size(); i++)
+        if (const Region &r { t->regions[i] }; !r.midi && r.position < to && r.end() > from)
+            under.push_back(i);
+
+    // Nothing under it (and a single pass), or Replace: a region, what it covers cut away
+    if (passes.size() == 1 && (under.empty() || !rec.takeFolder))
+    {
+        const uint64_t id { addRegion(rec.trackId, rec.source, passes[0].position) };
+
+        if (Region *r { findRegion(id) }; r && (passes[0].offset > 0 || passes[0].length < rec.source->frames))
+        {
+            r->offset = passes[0].offset;
+            r->length = passes[0].length;
+        }
+
+        return id;
+    }
+
+    // A take folder (Logic's): the one recorded over, or a new one. The regions under it become
+    // its takes, the passes recorded the newest ones, the last one playing
+    t = track(rec.trackId);
+    clearRegionSelection();
+    Region folder;
+    std::vector<Take> takes; // Absolute: start on the timeline
+    std::vector<CompSection> played; // What played there, absolute: what isn't recorded over keeps playing
+    int baseComp { -1 };     // The comp the folder recorded over played
+    const auto absolute { [&takes](const Region &r){
+        const int64_t origin { r.position - r.offset };
+
+        for (Take take : r.takes)
+        {
+            take.start += origin;
+            takes.push_back(std::move(take));
+        }
+    } };
+
+    for (const size_t i : under)
+    {
+        const Region &r { t->regions[i] };
+
+        if (r.takeFolder())
+        {
+            if (!folder.id)
+            {
+                folder = r;
+                folder.takes.clear();
+                baseComp = r.activeComp;
+
+                // Its comps, from the new content's start (set below)
+                for (Comp &c : folder.comps)
+                    for (CompSection &sec : c.sections)
+                    {
+                        sec.start += r.position - r.offset;
+                        sec.end += r.position - r.offset;
+                    }
+            }
+
+            absolute(r);
+
+            for (const CompSection &sec : r.playedSections())
+            {
+                const int64_t a { std::max(sec.start, r.offset) }, b { std::min(sec.end, r.offset + r.length) };
+
+                if (b > a)
+                    played.push_back({ sec.take, r.position - r.offset + a, r.position - r.offset + b });
+            }
+        }
+        else if (r.source)
+        {
+            takes.push_back({ newId(), {}, r.source, r.position, r.offset, std::min(r.length, r.source->frames - r.offset) });
+            played.push_back({ takes.back().id, r.position, r.position + takes.back().length });
+        }
+
+        from = std::min(from, r.position);
+        to = std::max(to, r.end());
+    }
+
+    if (!folder.id)
+    {
+        folder.id = newId();
+        folder.name = t->name;
+        folder.comps.clear();
+        folder.activeComp = -1;
+    }
+
+    for (const Recording::Pass &p : passes)
+        takes.push_back({ newId(), {}, rec.source, p.position, p.offset, p.length });
+
+    // Names: the takes that have one keep it, the others count on from the highest "Take n"
+    int highest { 0 };
+
+    for (const Take &take : takes)
+        if (take.name.rfind("Take ", 0) == 0)
+            highest = std::max(highest, std::atoi(take.name.c_str() + 5));
+
+    for (Take &take : takes)
+        if (take.name.empty())
+            take.name = "Take " + std::to_string(++highest);
+
+    // From its content's start: the earliest take, or where it starts on the timeline
+    folder.position = std::max<int64_t>(0, from);
+    folder.offset = 0;
+    folder.length = to - folder.position;
+
+    for (Take &take : takes)
+        take.start -= folder.position;
+
+    for (Comp &c : folder.comps)
+        for (CompSection &sec : c.sections)
+        {
+            sec.start -= folder.position;
+            sec.end -= folder.position;
+        }
+
+    folder.takes = std::move(takes);
+    folder.activeTake = folder.takes.back().id;
+
+    // The last take recorded plays where it was recorded; elsewhere what played goes on playing.
+    // All of it the new take: it plays whole. Else it's in the comp that played (or a new one)
+    const Take &last { folder.takes.back() };
+
+    for (CompSection &sec : played)
+    {
+        sec.start -= folder.position;
+        sec.end -= folder.position;
+    }
+
+    const std::vector<CompSection> sections { SwipeSections(played, last.id, last.start, last.end()) };
+
+    if (sections == std::vector<CompSection> { { last.id, last.start, last.end() } })
+        folder.activeComp = -1;
+    else if (baseComp >= 0 && baseComp < int(folder.comps.size()))
+    {
+        folder.comps[size_t(baseComp)].sections = sections;
+        folder.activeComp = baseComp;
+    }
+    else
+    {
+        folder.comps.push_back({ NextCompName(folder), sections });
+        folder.activeComp = int(folder.comps.size()) - 1;
+    }
+    folder.source.reset();
+    folder.loop = false;
+    folder.loopSpan = 0;
+    folder.reverse = false;
+    folder.selected = true;
+
+    // In place of the regions it's recorded over
+    std::vector<Region> kept;
+
+    for (size_t i = 0; i < t->regions.size(); i++)
+        if (std::find(under.begin(), under.end(), i) == under.end())
+            kept.push_back(std::move(t->regions[i]));
+
+    t->regions = std::move(kept);
+    const uint64_t id { folder.id };
+    t->regions.push_back(std::move(folder));
+    cutUnder(*t, { id });
+    sortRegions(*t);
+    changed(Regions | Selection);
+    return id;
 }
 
 fs::path Project::FileInFolder(const fs::path &chosen)
@@ -2804,6 +3050,18 @@ std::string Project::DescribeChange(const ProjectState &a, const ProjectState &b
     if (counts[Notes])
         return notes;
 
+    // Take folders: comps edited, or the takes and comps changed
+    for (const auto &[id, where] : ra)
+    {
+        const Region &x { *where.second }, &y { *rb.at(id).second };
+
+        if (x.comps.size() == y.comps.size() && x.comps != y.comps && x.takes == y.takes)
+            return "Quick Swipe Comping";
+
+        if (x.takes != y.takes || x.comps != y.comps || x.activeComp != y.activeComp || x.activeTake != y.activeTake)
+            return "Take Folder";
+    }
+
     for (int k = Move; k < Count; k++)
         if (counts[k])
             return k == Fade || k == Params || k == Gain || k == Color || k == Lock ? Names[k] : Plural(Names[k], counts[k]);
@@ -2966,11 +3224,12 @@ bool Project::save(const fs::path &path, std::string &error)
 
         for (const auto &t : m_state.tracks)
             for (const auto &r : t.regions)
+            for (const Source *source : RegionSources(r))
             {
-                if (!r.source || r.source->path.empty())
+                if (source->path.empty())
                     continue;
 
-                const fs::path from { r.source->path };
+                const fs::path from { source->path };
 
                 if (fs::weakly_canonical(from, ec).string().rfind(inside, 0) == 0)
                     continue; // Already in the folder (in an earlier region, or saved before)
@@ -3006,7 +3265,7 @@ bool Project::save(const fs::path &path, std::string &error)
                 }
 
                 // Only the main thread reads a source's path (the audio thread, its samples)
-                const_cast<Source&>(*r.source).path = dest;
+                const_cast<Source&>(*source).path = dest;
             }
     }
 
@@ -3101,18 +3360,19 @@ bool Project::save(const fs::path &path, std::string &error)
 
     for (const auto &t : m_state.tracks)
         for (const auto &r : t.regions)
-            if (r.source && !sourceIds.contains(r.source.get()))
-            {
-                const int id { int(sourceIds.size()) + 1 };
-                sourceIds[r.source.get()] = id;
-                std::error_code ec;
-                fs::path rel { fs::relative(r.source->path, dir, ec) };
-                const bool inside { !ec && !rel.empty() && *rel.begin() != ".." };
-                Json s { Json::Object() };
-                s.set("id", id);
-                s.set("file", inside ? rel.generic_string() : r.source->path.string());
-                sources.push(std::move(s));
-            }
+            for (const Source *source : RegionSources(r))
+                if (!sourceIds.contains(source))
+                {
+                    const int id { int(sourceIds.size()) + 1 };
+                    sourceIds[source] = id;
+                    std::error_code ec;
+                    fs::path rel { fs::relative(source->path, dir, ec) };
+                    const bool inside { !ec && !rel.empty() && *rel.begin() != ".." };
+                    Json s { Json::Object() };
+                    s.set("id", id);
+                    s.set("file", inside ? rel.generic_string() : source->path.string());
+                    sources.push(std::move(s));
+                }
 
     root.set("sources", std::move(sources));
     Json tracks { Json::Array() };
@@ -3184,6 +3444,58 @@ bool Project::save(const fs::path &path, std::string &error)
             {
                 jr.set("midi", true);
                 jr.set("notes", NotesToJson(r.notes));
+            }
+            else if (r.takeFolder())
+            {
+                // Its takes, and its comps' sections by take (their index)
+                const auto indexOf { [&r](uint64_t take){
+                    for (size_t k = 0; k < r.takes.size(); k++)
+                        if (r.takes[k].id == take)
+                            return (long long)k;
+                    return -1LL;
+                } };
+
+                Json takes { Json::Array() };
+
+                for (const Take &take : r.takes)
+                {
+                    Json jt { Json::Object() };
+                    jt.set("name", take.name);
+                    jt.set("source", sourceIds[take.source.get()]);
+                    jt.set("start", (long long)take.start);
+                    jt.set("offset", (long long)take.offset);
+                    jt.set("length", (long long)take.length);
+                    takes.push(std::move(jt));
+                }
+
+                Json comps { Json::Array() };
+
+                for (const Comp &c : r.comps)
+                {
+                    Json jc { Json::Object() };
+                    jc.set("name", c.name);
+                    Json sections { Json::Array() };
+
+                    for (const CompSection &sec : c.sections)
+                    {
+                        Json js { Json::Array() };
+                        js.push(indexOf(sec.take));
+                        js.push((long long)sec.start);
+                        js.push((long long)sec.end);
+                        sections.push(std::move(js));
+                    }
+
+                    jc.set("sections", std::move(sections));
+                    comps.push(std::move(jc));
+                }
+
+                jr.set("takes", std::move(takes));
+                jr.set("comps", std::move(comps));
+                jr.set("activeComp", r.activeComp);
+                jr.set("activeTake", indexOf(r.activeTake));
+
+                if (r.takesOpen)
+                    jr.set("takesOpen", true);
             }
             else
                 jr.set("source", sourceIds[r.source.get()]);
@@ -3476,6 +3788,77 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
             if (t.instrumentTrack())
                 continue;
 
+            // A take folder: its takes (those whose file is there), its comps
+            if (jr["takes"].isArray())
+            {
+                Region r;
+                r.id = id++;
+                r.name = jr["name"].string("Take Folder");
+
+                for (const Json &jt : jr["takes"].items())
+                {
+                    Take take;
+                    take.id = id++;
+                    take.name = jt["name"].string("Take");
+
+                    if (const auto found { sources.find(int(jt["source"].number())) }; found != sources.end())
+                    {
+                        take.source = found->second;
+                        take.start = std::max<int64_t>(0, int64_t(jt["start"].number()));
+                        take.offset = std::clamp<int64_t>(int64_t(jt["offset"].number()), 0, take.source->frames - 1);
+                        take.length = std::clamp<int64_t>(int64_t(jt["length"].number()), 1, take.source->frames - take.offset);
+                    }
+
+                    r.takes.push_back(std::move(take)); // Kept without its file: the comps refer to it by index
+                }
+
+                const auto takeAt { [&r](const Json &j) -> uint64_t {
+                    const long long k { (long long)j.number(-1) };
+                    return k >= 0 && k < (long long)r.takes.size() ? r.takes[size_t(k)].id : 0;
+                } };
+
+                for (const Json &jc : jr["comps"].items())
+                {
+                    Comp c;
+                    c.name = jc["name"].string("Comp");
+
+                    for (const Json &js : jc["sections"].items())
+                    {
+                        const auto items { js.items() };
+
+                        if (items.size() == 3)
+                            if (const uint64_t take { takeAt(items[0]) }; take && items[2].number() > items[1].number())
+                                c.sections.push_back({ take, int64_t(items[1].number()), int64_t(items[2].number()) });
+                    }
+
+                    r.comps.push_back(std::move(c));
+                }
+
+                std::erase_if(r.takes, [](const Take &take){ return !take.source; });
+
+                if (r.takes.empty())
+                    continue;
+
+                for (Comp &c : r.comps)
+                    std::erase_if(c.sections, [&r](const CompSection &sec){ return !r.take(sec.take); });
+
+                r.activeComp = std::clamp(int(jr["activeComp"].number(-1)), -1, int(r.comps.size()) - 1);
+                r.activeTake = takeAt(jr["activeTake"]);
+
+                if (!r.take(r.activeTake))
+                    r.activeTake = r.takes.back().id;
+
+                r.takesOpen = jr["takesOpen"].boolean();
+                r.position = std::max<int64_t>(0, int64_t(jr["position"].number()));
+                r.offset = std::clamp<int64_t>(int64_t(jr["offset"].number()), 0, std::max<int64_t>(0, r.contentLength() - 1));
+                r.length = std::clamp<int64_t>(int64_t(jr["length"].number()), 1, std::max<int64_t>(1, r.contentLength() - r.offset));
+                r.gainDb = std::clamp(float(jr["gainDb"].number()), MinGainDb, 24.f);
+                RegionParamsFromJson(jr, r);
+                r.reverse = false;
+                t.regions.emplace_back(std::move(r));
+                continue;
+            }
+
             const auto it { sources.find(int(jr["source"].number())) };
 
             if (it == sources.end())
@@ -3508,7 +3891,7 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
         else if (const std::string channels { jt["channels"].string() }; !channels.empty())
             t.stereo = channels == "stereo";
         else
-            t.stereo = std::any_of(t.regions.begin(), t.regions.end(), [](const Region &r){ return r.source->channels == 2; });
+            t.stereo = std::any_of(t.regions.begin(), t.regions.end(), [](const Region &r){ return r.source && r.source->channels == 2; });
 
         t.input = RouteFromJson(jt["input"], { Route::Device, 0 });
         t.output = RouteFromJson(jt["output"], { Route::Master, 0 });
@@ -3874,16 +4257,34 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
         if (t.recordsAudio())
             mt.input = t.input.index;
 
-        mt.regions.reserve(t.regions.size());
+        // Take folders play their comps: a region for each piece of a take, crossfaded where they meet
+        std::vector<Region> expanded;
+        const bool folders { std::any_of(t.regions.begin(), t.regions.end(), [](const Region &r){ return r.takeFolder(); }) };
+
+        if (folders)
+            for (const Region &r : t.regions)
+            {
+                if (!r.takeFolder())
+                {
+                    expanded.push_back(r);
+                    continue;
+                }
+
+                for (Region &piece : compRegions(r, compCrossfade()))
+                    expanded.push_back(std::move(piece));
+            }
+
+        const std::vector<Region> &regions { folders ? expanded : t.regions };
+        mt.regions.reserve(regions.size());
 
         constexpr int64_t ClickFade { 64 }; // The shortest fade: no clicks at a region's ends
         const auto shapeOf { [](FadeType type) {
             return type == FadeType::EqualPower ? MixRegion::Shape::EqualPower : type == FadeType::SCurve ? MixRegion::Shape::SCurve : MixRegion::Shape::Linear;
         } };
 
-        for (size_t i = 0; i < t.regions.size(); i++)
+        for (size_t i = 0; i < regions.size(); i++)
         {
-            const Region &r { t.regions[i] };
+            const Region &r { regions[i] };
 
             if (r.length <= 0 || !r.source || r.muted || (m_soloRegion && r.id != m_soloRegion))
                 continue;
@@ -3916,7 +4317,7 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
             // it, fading in over the same span the other one fades out
             if (i > 0)
             {
-                const Region &prev { t.regions[i - 1] };
+                const Region &prev { regions[i - 1] };
 
                 if (!prev.muted && !prev.loop && prev.fadeOut > 0 && prev.fadeOutType != FadeType::Out && prev.source &&
                     std::abs(r.position - prev.end()) <= ClickFade && !r.reverse)
@@ -3935,9 +4336,9 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
             }
 
             // A crossfade with the next region: it goes on past its end, if its source has more
-            if (!r.loop && r.fadeOut > 0 && r.fadeOutType != FadeType::Out && i + 1 < t.regions.size())
+            if (!r.loop && r.fadeOut > 0 && r.fadeOutType != FadeType::Out && i + 1 < regions.size())
             {
-                const Region &next { t.regions[i + 1] };
+                const Region &next { regions[i + 1] };
 
                 if (!next.muted && next.source && std::abs(next.position - r.end()) <= ClickFade && !r.reverse)
                 {

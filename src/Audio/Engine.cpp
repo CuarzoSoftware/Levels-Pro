@@ -1491,7 +1491,7 @@ void Engine::process(float *out, int frames) noexcept
 
     if (m_prerollLeft > 0)
     {
-        const bool cycle { m_cycle.load(std::memory_order_relaxed) && !recording };
+        const bool cycle { m_cycle.load(std::memory_order_relaxed) };
         const int64_t cStart { m_cycleStart.load(std::memory_order_relaxed) }, cEnd { m_cycleEnd.load(std::memory_order_relaxed) };
         const bool cycling { cycle && cEnd > cStart };
 
@@ -1528,7 +1528,7 @@ void Engine::process(float *out, int frames) noexcept
             if (m_prerollLeft > 0 && left <= m_prerollLeft)
             {
                 // Its last frames are the pre-roll's (unheard): the frames as far before the playhead
-                const bool cycle { m_cycle.load(std::memory_order_relaxed) && !recording };
+                const bool cycle { m_cycle.load(std::memory_order_relaxed) };
                 const int64_t cStart { m_cycleStart.load(std::memory_order_relaxed) }, cEnd { m_cycleEnd.load(std::memory_order_relaxed) };
                 m_mixer.setCycle(cycle && cEnd > cStart && pos < cEnd, cStart, cEnd);
                 m_mixer.setFloor(pos);
@@ -1557,8 +1557,9 @@ void Engine::process(float *out, int frames) noexcept
         }
 
         // The cycle's end falls inside this block: play up to it, then go on from its start.
-        // Not while recording: a recording goes straight on
-        const bool cycle { m_cycle.load(std::memory_order_relaxed) && !recording };
+        // While recording too (Logic's cycle recording): what's recorded goes on in one piece, the
+        // Session cuts it into the passes
+        const bool cycle { m_cycle.load(std::memory_order_relaxed) };
         const int64_t cStart { m_cycleStart.load(std::memory_order_relaxed) }, cEnd { m_cycleEnd.load(std::memory_order_relaxed) };
 
         if (cycle && playing && cEnd > cStart)

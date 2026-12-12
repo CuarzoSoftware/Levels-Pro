@@ -3,7 +3,9 @@
 
 #include <UI/Session.h>
 #include <UI/ToolKind.h>
+#include <map>
 #include <optional>
+#include <tuple>
 #include <UI/Widgets/Controls.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
@@ -19,7 +21,8 @@
 namespace LV
 {
 
-/// The bottom edge of a track header: dragged, it resizes the track.
+/// The bottom edge of a track header: dragged, it resizes the track; double-clicked, it goes back
+/// to the default height.
 class ResizeGrip final : public Canvas
 {
 public:
@@ -27,6 +30,7 @@ public:
     explicit ResizeGrip(CZ::AKNode *parent) noexcept;
     std::function<void()> onBegin;
     std::function<void(float dy)> onDrag; ///< How far the pointer is from where the drag began
+    std::function<void()> onDoubleClick;  ///< Instead of a drag
 
 protected:
     void draw(SkCanvas &, const SkSize &) override {}
@@ -36,6 +40,21 @@ protected:
 private:
     bool m_dragging { false };
     float m_startY { 0.f };
+};
+
+/// Beside a track's take lanes (an open take folder): the header's color, nothing in it (like Logic's).
+class TakeLanesHeader final : public Canvas
+{
+public:
+    TakeLanesHeader(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
+    void sync() noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+
+private:
+    Session &m_session;
+    uint64_t m_id;
 };
 
 /**
@@ -264,10 +283,11 @@ public:
 
     void setDropPreview(std::vector<DropRegion> regions) noexcept;
 
-    /// A lane at a height of the workspace: a track's (sub -1) or one of its automation sub-lanes.
+    /// A lane at a height of the workspace: a track's (sub -1), one of its take lanes (take, from
+    /// the top: an open take folder's newest take first) or one of its automation sub-lanes.
     struct Lane
     {
-        int track { -1 }, sub { -1 };
+        int track { -1 }, sub { -1 }, take { -1 };
         float top { 0.f }, height { 0.f };
     };
 
@@ -312,6 +332,10 @@ private:
 
     /// What's being recorded on a track: a red region growing with the playhead, with its waveform.
     void drawTake(SkCanvas &c, const Session::Take &take, float laneY, float laneHeight, float width);
+    /// A piece of it: @p frames recorded from @p skip on, from @p start to @p end on the timeline
+    /// (@p live: the pass going on; else the one before it, still shown).
+    void drawTakePass(SkCanvas &c, const Session::Take &take, float laneY, float laneHeight, float width,
+                      int64_t start, int64_t skip, int64_t frames, int64_t end, bool live);
     void drawDropPreview(SkCanvas &c, float width);
     std::vector<DropRegion> m_dropPreview;
     void beginDrag() noexcept;
@@ -360,6 +384,49 @@ private:
     int64_t m_soloReturn { 0 };        ///< Where the playhead was before the Solo tool played
     std::optional<TagInfo> m_helpTag;
     SkPoint m_helpAt {};
+
+    /* Take folders (TracksTakes.cpp) */
+
+    /// A take folder's name strip: its disclosure triangle (open, close) and its Take Folder menu's button.
+    struct FolderStrip { SkRect triangle, menu; };
+    FolderStrip folderStrip(const SkRect &regionRect) const noexcept;
+    /// A source's waveform from frame @p from to @p to, its frame 0 at @p x0 (clipped to the view).
+    void drawWave(SkCanvas &c, const Source &source, double x0, int64_t from, int64_t to, float mid, float amp, SkColor color, float width);
+    /// A take folder's body: what it plays, each section's take, lines where they meet.
+    void drawComp(SkCanvas &c, const Region &folder, float top, float bottom, SkColor color, float width);
+    /// A track's take lanes: each open folder's takes, the parts in its comp in color.
+    void drawTakeLanes(SkCanvas &c, const Track &track, float laneBottom, float width);
+
+    /// The take under @p p, in a take lane.
+    struct TakeAt
+    {
+        uint64_t region { 0 }, take { 0 };
+        int track { -1 };
+        SkRect rect {};  ///< What it shows of it
+    };
+
+    bool takeAt(const SkPoint &p, TakeAt &at) const noexcept;
+    /// A press on a folder's name strip (its triangle, its menu) or a double click on it.
+    bool folderPress(const CZ::CZPointerButtonEvent &e, const SkPoint &p, const Hit &hit, bool twice);
+    /// A press on a take lane: Quick Swipe Comping (the Pointer and the Pencil).
+    bool takePress(const CZ::CZPointerButtonEvent &e, const SkPoint &p);
+    void takeMove(const SkPoint &p);
+    void takeRelease();
+    void showTakeFolderMenu(uint64_t regionId, const SkRect &below, const CZ::CZInputEvent *event);
+    /// The pointer over a take lane (Pointer and Pencil): the text pointer to swipe, the resize
+    /// one on a comp section's edges, the arrow on its name strip. False if it isn't over one.
+    bool updateCompCursor(const SkPoint &p);
+
+    enum class CompDrag { None, Pending, Swipe, Edge };
+    CompDrag m_compDrag { CompDrag::None };
+    TakeAt m_compAt;
+    int64_t m_compFrom { 0 };              ///< Where the swipe started (timeline)
+    std::vector<CompSection> m_compOrigin; ///< What played when it started
+    bool m_compPushed { false };           ///< The undo step was pushed (on the first change)
+    size_t m_compSection { 0 };            ///< Dragging a section's edge: which (in m_compOrigin)
+    bool m_compEnd { false }, m_compAlone { false }; ///< Its end (or start); with Shift, the next one doesn't follow
+    SkPoint m_compPress {};
+    void compChange() noexcept;            ///< The first change: the undo step
 
     /* Automation (TracksAutomation.cpp) */
 
@@ -516,6 +583,15 @@ private:
     double scroll(int axis) const noexcept { return axis == 0 ? m_session.scrollX : m_session.scrollY; }
     double pointerX() const noexcept;
     bool pointerInside() const noexcept;
+    void scaleTrackHeights(double delta) noexcept;
+
+    // Ctrl + vertical scrolling: every track's height scaled from what it was when it began
+    struct HeightScaling
+    {
+        std::map<uint64_t, float> base;
+        double factor { 1.0 };
+        uint64_t lastUs { 0 };
+    } m_heightScaling;
 
     Axis m_axes[2];
     CZ::CZLinearAnimation m_glider;
@@ -549,7 +625,8 @@ private:
     CZ::AKContainer m_headersList { YGFlexDirectionColumn, false, &m_headersClip };
     std::vector<std::unique_ptr<TrackHeader>> m_headers;
     std::vector<std::unique_ptr<AutoRow>> m_subHeaders; ///< The headers of the tracks' automation sub-lanes
-    std::vector<std::pair<uint64_t, size_t>> m_headersShown; ///< Each track and its sub-lanes shown, as the headers were made
+    std::vector<std::tuple<uint64_t, size_t, bool>> m_headersShown; ///< Each track, its sub-lanes shown and whether it has take lanes, as the headers were made
+    std::vector<std::unique_ptr<TakeLanesHeader>> m_takeHeaders;
 
     CZ::AKSolidColor m_divider { Theme::Divider, &m_body };
 

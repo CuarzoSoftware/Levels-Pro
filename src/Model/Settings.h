@@ -40,6 +40,9 @@ struct Settings
     enum class FileType { Aiff, Wave };
     FileType fileType { FileType::Wave };
     WavFormat bitDepth { WavFormat::PCM24 };
+    /// Overlapping audio recordings (and cycle recording): take folders (Logic's Create Take
+    /// Folders), or the new recording replaces what it covers.
+    bool takeFolders { true };
 
     /* Record menu, control bar */
     bool countIn { false };      ///< Count in before recording

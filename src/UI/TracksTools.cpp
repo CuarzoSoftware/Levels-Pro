@@ -97,6 +97,11 @@ void Workspace::drawHelpTag(SkCanvas &c, const SkSize &s, const TagInfo &tag, co
 void Workspace::updateCursor(const SkPoint &p)
 {
     const Tool tool { currentTool() };
+
+    // Take lanes: Quick Swipe Comping's pointers
+    if ((tool == Tool::Pointer || tool == Tool::Pencil) && updateCompCursor(p))
+        return;
+
     AutoHit h;
     const bool onAuto { m_session.project.autoView() && autoLaneAt(p, h) };
 

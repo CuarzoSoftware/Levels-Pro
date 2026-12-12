@@ -28,7 +28,7 @@ static constexpr int MaxDelay { 2000 }; // Samples, either way
 SettingsView::SettingsView(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
 {
     layout().setFlex(1.f);
-    QuickHelp::Set(this, "Settings", "General: what the right mouse button does in the Tracks area, and when Catch turns on. Audio: the devices Levels Pro plays and records through, and how inputs are monitored. Recording: the files recordings are saved as, and the count-in. MIDI: the keyboards and controllers that play the selected track. Automation: what happens to track automation when regions move, how points snap, and what Touch, Latch and Write record.");
+    QuickHelp::Set(this, "Settings", "General: what the right mouse button does in the Tracks area, and when Catch turns on. Audio: the devices Levels Pro plays and records through, and how inputs are monitored. Recording: the files recordings are saved as, the count-in, and what recording over audio does (take folders). MIDI: the keyboards and controllers that play the selected track. Automation: what happens to track automation when regions move, how points snap, and what Touch, Latch and Write record.");
 }
 
 void SettingsView::show(Pane pane) noexcept
@@ -129,6 +129,7 @@ SettingsView::Rects SettingsView::rects(const SkSize &s) const noexcept
     r.bitDepth = SkRect::MakeXYWH(ControlLeft, y + 30.f + RowStep, 170.f, 24.f);
     r.countIn = SkRect::MakeXYWH(ControlLeft, y + 30.f + RowStep * 3.f + 30.f, 78.f, 24.f);
     r.countInBars = SkRect::MakeXYWH(ControlLeft + 82.f, y + 30.f + RowStep * 3.f + 30.f, 100.f, 24.f);
+    r.overlapping = SkRect::MakeXYWH(ControlLeft, r.countIn.bottom() + 42.f, 190.f, 24.f);
 
     // General
     r.rightButton = SkRect::MakeXYWH(ControlLeft, y + 30.f, 230.f, 24.f);
@@ -473,6 +474,10 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
         DrawCheckbox(c, r.countIn, st.countIn, "Count-in");
         const std::string bars { std::to_string(st.countInBars) + (st.countInBars == 1 ? " Bar" : " Bars") };
         DrawPopup(c, r.countInBars, bars, st.countIn);
+
+        DrawText(c, "Overlapping Audio Recordings", 24.f, r.overlapping.top() - 12.f, bold, Text);
+        rowLabel("Cycle On or Off:", r.overlapping);
+        DrawPopup(c, r.overlapping, st.takeFolders ? "Create Take Folders" : "Replace");
     }
 }
 
@@ -657,6 +662,19 @@ void SettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
             }, true, st.bitDepth == depth });
 
         showMenu(items, r.bitDepth);
+    }
+    else if (in(r.overlapping) && showMenu)
+    {
+        std::vector<MenuItem> items;
+
+        for (const bool folders : { true, false })
+            items.push_back({ folders ? "Create Take Folders" : "Replace", [this, folders]{
+                m_session.settings.takeFolders = folders;
+                m_session.settings.save();
+                redraw();
+            }, true, st.takeFolders == folders });
+
+        showMenu(items, r.overlapping);
     }
     else if (in(r.countIn))
     {

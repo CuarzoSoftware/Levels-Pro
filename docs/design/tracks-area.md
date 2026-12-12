@@ -30,7 +30,9 @@ it never takes the pointer or the keyboard. The zoom buttons are on the right.
 - **Pan knob** (24 pt): a ring with a green arc from the center to its position. Dragged up and
   down; a double click centers it.
 - **Height**: dragging a header's bottom edge resizes that track, from 48 to 400 pt (with Shift,
-  every track). Regions and their waveforms fill the lane. Heights are saved with the project.
+  every track); double-clicking it brings the track back to the default 64 pt (every selected
+  track, when it is one of them). Regions and their waveforms fill the lane. Heights are saved with
+  the project.
 - The selected header is lighter (`#737373`). Shift-click selects the range from the selected track to
   the one clicked; ⌃-click adds a track to the selection or takes it out (Track Stacks are made of the selected tracks). Over the headers, a toolbar with
   **+** (new track).
@@ -101,6 +103,14 @@ the first. Stacks don't nest.
 - Regions never overlap on a track: one dropped over another cuts away what it covers, as Logic
   does with its default drag mode (*No Overlap*).
 
+## Take folders
+
+An audio region holding takes recorded over each other (see
+[Take folders](recording.md#take-folders)): a disclosure triangle and the Take Folder menu's
+button in its name strip; open, its take lanes below the track's lane (each three quarters of the
+track's height, at least 34 pt), where the Pointer and the Pencil comp: drag across a take to play
+that part of it, click a part to switch it to that take, drag a part's edge to move it.
+
 ## Tools (T)
 
 Like Logic's: T opens the Tool menu at the pointer (its letters pick a tool; T twice goes back to
@@ -149,8 +159,11 @@ Catch, both on by default). The Piano Roll has its own Catch.
 
 ## Zoom and scroll
 
-- Horizontal zoom from 1 to 4000 pt per second: the buttons, ⌃← and ⌃→, Ctrl + scroll, or a two
-  finger pinch on the touchpad (both around the pointer).
+- Horizontal zoom from 1 to 4000 pt per second: the buttons, ⌃← and ⌃→, Ctrl + scrolling
+  sideways, Alt + a mouse wheel, or a two finger pinch on the touchpad (all around the pointer).
+- Ctrl + scrolling up or down makes every track taller or shorter (from 48 to 400 pt), each in
+  proportion to its height, the track under the pointer staying where it is. Not an undo step,
+  like dragging a track's resize handle.
 - Scroll: both axes with a touchpad; a wheel scrolls vertically, or horizontally with Shift.
 - Scrolling is **kinetic**: after the fingers lift, the view keeps going and slows down (the same
   curve as Kay's `AKScroll`); wheel steps glide to where they lead. It stops at the ends of the

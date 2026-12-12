@@ -131,6 +131,19 @@ public:
 
     const std::vector<Take> &takes() const noexcept { return m_takes; }
 
+    /**
+     * @brief Where a take being recorded is shown: in cycle mode (Logic's cycle recording), only
+     *        the pass going on, from the cycle's start. @p skip: the frames recorded before it.
+     */
+    int64_t passStart(const Take &take, int64_t &skip) const noexcept;
+
+    /// Cycle recording, gone round: the pass recorded before the one going on (where it starts,
+    /// the frames before it, its length). False if there's none, or it's MIDI.
+    bool previousPass(const Take &take, int64_t &start, int64_t &skip, int64_t &length) const noexcept;
+
+    /// Recording in cycle mode, and it went round the cycle already.
+    bool cycleWrapped() const noexcept { return m_recording && m_recWrapped; }
+
     /// Whether a track's input is heard: its I is on (R alone doesn't), with software monitoring on
     /// for audio tracks. Instrument tracks: MIDI keyboards play them even if they aren't selected.
     bool monitors(const Track &track) const noexcept;
@@ -267,6 +280,9 @@ public:
     /// Runs @p fn on the next tick (what can't run inside the event of a node it would destroy).
     std::function<void(std::function<void()> fn)> later;
 
+    /// Asks for a name in a dialog (@p title, starting from @p name); @p then gets it if accepted.
+    std::function<void(const std::string &title, const std::string &name, std::function<void(const std::string &)> then)> askName;
+
     /// Where a "workspace-menu" was asked for: the track (0: none) and the frame under the pointer.
     struct { uint64_t trackId { 0 }; int64_t frame { 0 }; } workspaceTarget;
 
@@ -364,6 +380,15 @@ private:
     void finishMidiTakes(std::vector<Take> &takes, std::vector<Project::Recording> &recordings, int64_t latency) noexcept;
     std::vector<Take> m_takes;
     bool m_recording { false };
+
+    // Cycle recording: the cycle when it started (each pass becomes a take), and whether it went round
+    struct { bool on { false }; int64_t start { 0 }, end { 0 }; } m_recCycle;
+    bool m_recWrapped { false };
+    int64_t m_recLastPos { 0 };
+
+    /// The passes of an audio recording of @p frames that started at @p start (timeline): one,
+    /// or in cycle mode one per time round the cycle (the last one dropped if shorter than a beat).
+    std::vector<Project::Recording::Pass> passes(int64_t start, int64_t frames) const;
 
     // Automation
     void controlChanged(uint64_t trackId, const AutoTarget &target, float value) noexcept;

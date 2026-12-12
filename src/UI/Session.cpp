@@ -305,6 +305,21 @@ bool Session::record() noexcept
         m_takes.emplace_back(std::move(take));
     }
 
+    // The cycle: recording goes round it, each pass a take. From stopped it starts at the cycle's
+    // start, like playing
+    const auto &st { project.state() };
+    m_recCycle = { st.cycle && st.cycleEnd > st.cycleStart, st.cycleStart, st.cycleEnd };
+    m_recWrapped = false;
+
+    if (m_recCycle.on && !playing() && playhead() != st.cycleStart)
+        engine.locate(st.cycleStart);
+
+    m_recLastPos = playhead();
+
+    for (Take &take : m_takes)
+        if (take.midi)
+            take.from = playhead();
+
     m_recording = true;
     publish(); // The buffers go with the next snapshot (and the input device opens)
 
@@ -517,13 +532,74 @@ void Session::finishRecording() noexcept
             continue;
 
         source->path = file;
-        recordings.push_back({ take.trackId, std::move(source), position });
+        Project::Recording rec;
+        rec.trackId = take.trackId;
+        rec.position = position;
+        rec.passes = passes(position, frames);
+        rec.takeFolder = settings.takeFolders;
+        rec.source = std::move(source);
+        recordings.push_back(std::move(rec));
     }
 
     project.addRecordings(recordings);
 
     if (!errors.empty() && alert)
         alert("The recording couldn't be saved", errors);
+}
+
+std::vector<Project::Recording::Pass> Session::passes(int64_t start, int64_t frames) const
+{
+    const int64_t cycle { m_recCycle.end - m_recCycle.start };
+
+    if (!m_recCycle.on || cycle <= 0 || start >= m_recCycle.end || start + frames <= m_recCycle.end)
+        return { { start, 0, frames } };
+
+    // The first pass up to the cycle's end, then once round it each time
+    std::vector<Project::Recording::Pass> out { { start, 0, m_recCycle.end - start } };
+
+    for (int64_t done = m_recCycle.end - start; done < frames; done += cycle)
+        out.push_back({ m_recCycle.start, done, std::min(cycle, frames - done) });
+
+    // Stopped right after going round: that bit isn't a take
+    if (out.size() > 1 && out.back().length < int64_t(project.framesPerBeat()))
+        out.pop_back();
+
+    return out;
+}
+
+int64_t Session::passStart(const Take &take, int64_t &skip) const noexcept
+{
+    skip = 0;
+    const int64_t cycle { m_recCycle.end - m_recCycle.start };
+
+    if (!m_recording || !m_recCycle.on || cycle <= 0 || take.start < 0 || take.start >= m_recCycle.end)
+        return take.start;
+
+    const int64_t first { m_recCycle.end - take.start };
+
+    if (take.midi)
+        return m_recWrapped ? m_recCycle.start : take.start;
+
+    if (take.frames() < first)
+        return take.start;
+
+    skip = first + (take.frames() - first) / cycle * cycle;
+    return m_recCycle.start;
+}
+
+bool Session::previousPass(const Take &take, int64_t &start, int64_t &skip, int64_t &length) const noexcept
+{
+    int64_t current { 0 };
+
+    if (take.midi || passStart(take, current) < 0 || current <= 0)
+        return false;
+
+    // The first pass went from where recording started to the cycle's end, the others round it
+    const int64_t first { m_recCycle.end - take.start };
+    start = current == first ? take.start : m_recCycle.start;
+    length = m_recCycle.end - start;
+    skip = current - length;
+    return skip >= 0;
 }
 
 void Session::finishMidiTakes(std::vector<Take> &takes, std::vector<Project::Recording> &recordings, int64_t latency) noexcept
@@ -544,12 +620,26 @@ void Session::finishMidiTakes(std::vector<Take> &takes, std::vector<Project::Rec
         if (take.notes.empty())
             continue; // Nothing played: no region, as in Logic
 
-        // A region from the bar recording started in to the end of the bar it stopped in
+        // A region from the bar recording started in to the end of the bar it stopped in. Gone
+        // round the cycle: the passes merged in one region, up to the cycle's end
         Project::Recording r;
         r.trackId = take.trackId;
         r.midi = true;
         r.position = int64_t(std::floor(double(take.start) / bar) * bar);
-        const int64_t end { std::max(int64_t(std::ceil(double(std::max(stop, take.start + 1)) / bar) * bar), r.position + int64_t(bar)) };
+        int64_t last { stop };
+
+        if (m_recWrapped)
+        {
+            r.position = int64_t(std::floor(double(std::min(take.start, m_recCycle.start)) / bar) * bar);
+            last = m_recCycle.end;
+
+            // Held across the cycle's end: up to it
+            for (auto &n : take.notes)
+                if (n.end <= n.start)
+                    n.end = m_recCycle.end;
+        }
+
+        const int64_t end { std::max(int64_t(std::ceil(double(std::max(last, take.start + 1)) / bar) * bar), r.position + int64_t(bar)) };
         r.length = end - r.position;
 
         // Played along with what was heard: the output's latency earlier than the engine had them
@@ -603,10 +693,10 @@ void Session::play() noexcept
     if (playing())
         return;
 
-    // With the cycle on, playback starts from its start (like Logic)
+    // With the cycle on, playback always starts from its start (Logic's left locator)
     const auto &s { project.state() };
 
-    if (s.cycle && s.cycleEnd > s.cycleStart && (playhead() < s.cycleStart || playhead() >= s.cycleEnd))
+    if (s.cycle && s.cycleEnd > s.cycleStart && playhead() != s.cycleStart)
         engine.locate(s.cycleStart);
 
     engine.play();
@@ -772,6 +862,12 @@ void Session::tick() noexcept
     {
         Drain(m_takes);
         drainMidi();
+
+        // Back at the cycle's start: a new pass
+        if (const int64_t pos { playhead() }; m_recCycle.on && pos < m_recLastPos && !countingIn())
+            m_recWrapped = true;
+
+        m_recLastPos = playhead();
     }
 
     // Playback stops at Project End (not while recording, nor with the cycle on: like Logic)

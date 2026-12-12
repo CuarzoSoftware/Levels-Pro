@@ -101,6 +101,8 @@ Arming a track (R) never makes its input heard: only I does.
 - **File Type**: AIFF or WAVE. **Bit Depth**: 16-bit, 24-bit (default), 32-bit Float.
 - **Audio Recording Path**: the project's *Audio Files* folder (not changeable).
 - **When Beginning: Count-in** and its length, 1 to 6 bars (in Logic, a project setting).
+- **Overlapping Audio Recordings — Cycle On or Off**: *Create Take Folders* (default) or
+  *Replace* (Logic's Record › Overlapping Audio Recordings). See [Take folders](#take-folders).
 
 ## Record Enable (R) and Input Monitoring (I)
 
@@ -127,15 +129,17 @@ Input Monitoring toggle them on the selected track.
 ## Recording
 
 - **Record**: R, the red circle in the control bar (after Play), or Record › Record. From stopped
-  it plays from the playhead after the count-in (if on); while playing it starts right away.
+  it plays from the playhead after the count-in (if on), or from the cycle's start with the cycle
+  on (Play does too); while playing it starts right away.
   Record records the armed tracks or, with none armed, the selected audio or instrument track.
   With neither, an alert says how to choose one. While recording, the Record button is lit (it
   blinks during the count-in), the playhead is red and each track gets a red *Recording* region
   that grows with its waveform, or with the notes played as dashes on instrument tracks.
 - **Stop** (Space, Stop, or moving the playhead) ends it: each take becomes a file in the
   project's *Audio Files* folder named like Logic's, `<Track>#01.wav`, `<Track>#02.wav`…, and a
-  region at the recording's start (selected; what it covers on the track is cut away). All of
-  them together are one undo step.
+  region at the recording's start (selected). Recorded over audio regions, it makes a take
+  folder (see below); with *Replace*, or over nothing, what it covers is cut away. All of them
+  together are one undo step, *Record*.
 - **MIDI**: an instrument track records what MIDI keyboards play (from any input checked in
   Settings › MIDI), whether or not it's the track they play. Stopping makes a MIDI region named
   like the track from the start of the bar recording began in to the end of the bar it stopped
@@ -147,8 +151,60 @@ Input Monitoring toggle them on the selected track.
   lines up with what was heard while playing along.
 - **Projects not saved yet** record into `~/.local/share/levels-pro/Recordings/<date>/`; saving
   moves those files into the project's *Audio Files* folder.
-- The cycle doesn't jump back while recording (Logic's cycle recording into takes isn't there).
-  Notes played during the count-in aren't recorded.
+- **Cycle recording**: with the cycle on, recording goes round it like playing does (from
+  stopped it starts at the cycle's start). Audio is recorded into one file; stopping cuts it
+  into the passes, each a take of a take folder over the cycle (Take 1, Take 2…, the last one
+  playing). A last pass shorter than a beat is dropped. While recording, the red region shows the
+  pass going on and, until it covers it, the one before (*Last Pass*). MIDI passes are merged into one region over the cycle (Logic's *Merge*), notes
+  held across its end ending there.
+- Notes played during the count-in aren't recorded.
+
+## Take folders
+
+Logic's take folders ([recording takes](https://help.apple.com/logicpro/mac/10.2.1/en.lproj/lgcpb19806af.html),
+[comping](https://help.apple.com/logicpro/mac/10.2.1/en.lproj/lgcpb193382e.html)): an audio region
+holding the takes recorded over the same part of a track, and what plays of them.
+
+- **Made by recording**: over audio regions (they become its first takes) or in cycle mode (each
+  pass a take). One folder covers them all, the union of what was there and what was recorded.
+  The newest take plays where it was recorded; outside it, what played before goes on playing:
+  the comp that was playing is kept (with the new take swiped into it) or, if what played was a
+  single take, a new comp (*Comp A*…) is made.
+- **Closed**, it looks like a region whose name strip starts with a disclosure triangle and shows
+  what plays (*Vocals: Take 3*, *Vocals: Comp A*), and ends with the Take Folder menu's button. The
+  body shows the comp's waveform, a line where one take's section meets the next.
+- **Open** (the triangle, a double click; Option-click opens or closes every selected folder),
+  its take lanes appear below the track's lane, the newest take on top, each with its name. What
+  the comp plays of a take is in the region's color, the rest gray. The track's header grows to
+  match, blank beside the take lanes. A track with several open folders has as many lanes as the
+  one with most takes.
+- **Quick Swipe Comping** (the Pointer or the Pencil, on a take lane):
+  - Dragging across a take makes that range play from it, the other takes no longer there. With
+    no comp playing, the first change makes one, *Comp A* (then *Comp B*…), from what played.
+  - Clicking a take where it isn't playing switches that whole section of the comp (or the gap)
+    to it.
+  - Clicking a take's name strip puts the whole take in the comp; Shift-click takes it out.
+  - Shift-click inside a section: it's left out (silence there).
+  - Dragging an edge of a section moves it; the section next to it follows (no gap). With Shift
+    it doesn't: shortening leaves silence.
+  - The pointer is the I-beam over a take (Apple's docs don't name it), the resize pointer
+    within 4 px of a section's edge, and the arrow over the name strip.
+  - Everything snaps to the grid (not with Ctrl). Each gesture is one undo step,
+    *Quick Swipe Comping*.
+- **Playback**: each section plays its take, with a 20 ms equal-power crossfade where two meet
+  (Logic's default). The folder's gain, mute, fades, color and delay apply to all of it. Take
+  folders don't loop or reverse, and Join refuses them (flatten first). Scissors split them with
+  every take in them, and they move and resize like regions.
+- **Take Folder menu** (its button, or a right-click on a take lane): the takes (newest first) and
+  comps to choose what plays; Create New Comp, Duplicate Comp, Rename Take/Comp…, Delete
+  Take/Comp, Delete All Other Comps; Flatten (the regions it plays, crossfaded); Flatten and Merge
+  (one region of a new file in *Audio Files*); Export/Move Active Take/Comp to New Track (a track
+  below with what it plays; moved, it leaves the folder); Unpack to New Tracks (the track keeps
+  what played, flattened, and each take goes to a new track below, newest first); Open/Close.
+- **Saved** with the project: its takes, comps, what plays and whether it's open.
+- Not yet: Quick Swipe Comping off (editing takes as regions), take regions dragged between
+  lanes, MIDI take folders, Unpack to Track Alternatives, and the key commands to choose the
+  next or previous take.
 
 ## Metronome and count-in
 

@@ -335,7 +335,16 @@ void Project::editRegions(const std::vector<uint64_t> &ids, const std::function<
     for (Track &t : m_state.tracks)
         for (Region &r : t.regions)
             if (set.contains(r.id))
+            {
                 edit(t, r);
+
+                // Take folders are never looped nor reversed (Logic's aren't)
+                if (r.takeFolder())
+                {
+                    r.loop = r.reverse = false;
+                    r.loopSpan = 0;
+                }
+            }
 
     for (Track &t : m_state.tracks)
         sortRegions(t);
@@ -396,8 +405,14 @@ int Project::joinRegions(const std::vector<uint64_t> &ids, std::string &error)
             if (set.contains(t.regions[i].id))
                 which.push_back(i);
 
-        if (which.size() < 2)
+        // Take folders are flattened first (Logic's Join asks to)
+        if (which.size() < 2 || std::any_of(which.begin(), which.end(), [&t](size_t i){ return t.regions[i].takeFolder(); }))
+        {
+            if (which.size() >= 2)
+                error = "Take folders can't be joined: flatten them first.";
+
             continue;
+        }
 
         const Region &first { t.regions[which.front()] };
         int64_t end { 0 };

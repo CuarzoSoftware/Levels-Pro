@@ -72,7 +72,7 @@ private:
         SkRect audio, recording, midi, devices, general;
         SkRect output, input, buffer, slider, value, stepUp, stepDown, apply;  // Audio › Devices
         SkRect software, focused;                                             // Audio › General
-        SkRect fileType, bitDepth, countIn, countInBars;                     // Recording
+        SkRect fileType, bitDepth, countIn, countInBars, overlapping;                     // Recording
         SkRect automation, generalPane;                                       // The toolbar's
         SkRect rightButton, catchPlay, catchMove;                             // General
         SkRect moveAuto, trails, snapAuto, snapGrid, offset, offsetDown, offsetUp, ramp, rampDown, rampUp, writeTo; // Automation
