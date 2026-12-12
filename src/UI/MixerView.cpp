@@ -1562,7 +1562,7 @@ MixerView::MixerView(Session &session, AKNode *parent) noexcept :
         // More insert or send rows: taller, if needed to show the strips whole
         if (changes & (Project::Structure | Project::Plugins | Project::Routing))
         {
-            if (const float min { minHeight() }; layout().height().value < min)
+            if (const float min { minHeight() }; !m_standalone && layout().height().value < min)
                 layout().setHeight(min);
 
             m_labels.redraw(); // Rows moved
@@ -1593,6 +1593,17 @@ MixerView::MixerView(Session &session, AKNode *parent) noexcept :
 float MixerView::minHeight() noexcept
 {
     return std::max(MixerMinHeight, std::ceil(ChannelStrip::ContentHeight(m_session.project)) + PaneBarHeight + 2.f);
+}
+
+void MixerView::setStandalone() noexcept
+{
+    m_standalone = true;
+    m_line.setVisible(false);
+    m_bar.setVisible(false);
+    m_barLine.setVisible(false);
+    layout().setHeightAuto();
+    layout().setFlex(1.f);
+    layout().setMinHeight(0.f);
 }
 
 void MixerView::rebuild() noexcept

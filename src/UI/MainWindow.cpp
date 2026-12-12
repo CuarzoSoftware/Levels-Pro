@@ -721,6 +721,7 @@ void MainWindow::addCommands()
 
     /* View */
     add("toggle-mixer", "Show Mixer", "X", KEY_X, None, [this]{ setMixerShown(!m_mixer.visible()); });
+    add("open-mixer", "Mixer", "⌃2", KEY_2, Cmd, [this]{ openMixerWindow(); });
     add("toggle-note-pad", "Show Note Pad", "⌃⌥P", KEY_P, Cmd | AltKey, [this]{ setNotePadShown(!m_notePadShown); });
 
     // Catch: of the area the keyboard's commands go to (the Tracks area, or the Piano Roll)
@@ -1139,6 +1140,7 @@ void MainWindow::buildMenuBar()
                    "auto-autoselect", "-", "auto-delete-visible", "auto-delete-all", "-", "automation-settings", "-", "groups-active", "group-clutch" } },
         { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "toggle-note-pad", "-", "toggle-mixer", "toggle-editor", "toggle-automation", "show-plugins", "musical-typing", "-",
                     "zoom-in", "zoom-out", "-", "snap", "catch", "link" } },
+        { "Window", { "open-mixer" } },
         { "1", { "screenset-1", "screenset-2", "screenset-3", "screenset-4", "screenset-5", "screenset-6", "screenset-7", "screenset-8", "screenset-9", "-",
                  "screenset-duplicate", "screenset-rename", "screenset-delete", "-", "screenset-lock", "screenset-revert" } } };
 
@@ -1416,7 +1418,16 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
         rect = SkIRect::MakeXYWH(int(p.x()), int(p.y()) - 4, 1, 1); // MMenu opens 4 below its anchor
     }
 
-    rect.offset(-worldRect().x(), -worldRect().y());
+    // Asked from the Mixer's window (one of its strips): opened there, in its coordinates
+    const AKNode *anchor { &m_menuAnchor };
+
+    if (m_mixerWindow && m_mixerWindow->mapped() && AKApp::Get()->pointer().focus() == &m_mixerWindow->scene())
+    {
+        anchor = &m_mixerWindow->menuAnchor;
+        rect.offset(-m_mixerWindow->worldRect().x(), -m_mixerWindow->worldRect().y());
+    }
+    else
+        rect.offset(-worldRect().x(), -worldRect().y());
 
     // Opened on the next tick: the press that asked for it still has to reach the window, which
     // closes its popups on presses (it would close this one before it's even shown)
@@ -1425,8 +1436,8 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
     if (event)
         grab = std::static_pointer_cast<CZInputEvent>(event->copy());
 
-    later([this, grab, rect]{
-        m_menu.popup(m_menuAnchor, grab.get());
+    later([this, grab, rect, anchor]{
+        m_menu.popup(*anchor, grab.get());
         m_menu.setAnchorRect(rect);
     });
 }
@@ -1646,6 +1657,9 @@ void MainWindow::updateTitle()
 
     m_title.setText(title);
     setTitle(session.project.name() + " - Levels Pro");
+
+    if (m_mixerWindow)
+        m_mixerWindow->setWindowTitle(session.project.name() + " - Mixer");
 }
 
 void MainWindow::setPanels(bool library, bool inspector, bool quickHelp, bool toolbar)
@@ -1679,6 +1693,19 @@ void MainWindow::setNotePadShown(bool shown)
     m_controlBar.setNotePadShown(shown);
     storeScreenset();
     updateMenuBar();
+}
+
+void MainWindow::openMixerWindow()
+{
+    // Its own window, not above this one (Logic's): it may go on another screen, behind this one
+    if (!m_mixerWindow)
+    {
+        m_mixerWindow = std::make_unique<MixerWindow>(session);
+        m_mixerWindow->onOtherKey = [this](const CZKeyboardKeyEvent &e){ appKey(e); };
+        updateTitle();
+    }
+
+    m_mixerWindow->open();
 }
 
 void MainWindow::openUndoHistory()

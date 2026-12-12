@@ -305,6 +305,11 @@ public:
     /// The least height that shows its strips whole (the faders don't shrink): never less than MixerMinHeight.
     float minHeight() noexcept;
 
+    /// In a window of its own (see MixerWindow): without its pane bar (the window's title bar names
+    /// it), as tall as its parent instead of a set height.
+    void setStandalone() noexcept;
+    bool standalone() const noexcept { return m_standalone; }
+
 protected:
     void pointerScrollEvent(const CZ::CZPointerScrollEvent &e) override;
     void layoutEvent(const CZ::CZLayoutEvent &e) override;
@@ -314,6 +319,7 @@ private:
     void applyScroll() noexcept;
 
     Session &m_session;
+    bool m_standalone { false };
     double m_scroll { 0.0 };
     CZ::AKSolidColor m_line { Theme::Divider, this };
     CZ::AKSolidColor m_bar { Theme::PaneBar, this };
