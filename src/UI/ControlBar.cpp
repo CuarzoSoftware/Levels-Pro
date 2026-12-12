@@ -44,7 +44,8 @@ void LCD::update() noexcept
     const int div { int(sixteenths) + 1 }, tick { int((sixteenths - std::floor(sixteenths)) * 240.0) + 1 };
 
     const bool position { bar != m_bar || beat != m_beat || div != m_div || tick != m_tick };
-    const bool rest { p.tempo() != m_tempo || p.state().sigNum != m_sigNum || p.state().sigDen != m_sigDen };
+    const bool rest { p.tempo() != m_tempo || p.state().sigNum != m_sigNum || p.state().sigDen != m_sigDen ||
+                      p.state().keyRoot != m_keyRoot || p.state().keyMinor != m_keyMinor };
 
     if (!position && !rest)
         return;
@@ -56,6 +57,8 @@ void LCD::update() noexcept
     m_tempo = p.tempo();
     m_sigNum = p.state().sigNum;
     m_sigDen = p.state().sigDen;
+    m_keyRoot = p.state().keyRoot;
+    m_keyMinor = p.state().keyMinor;
 
     if (position)
         m_digits.redraw();
@@ -151,7 +154,8 @@ void LCD::draw(SkCanvas &c, const SkSize &s)
     FillRect(c, SkRect::MakeXYWH(sigX, 5.f, 1.f, s.height() - 10.f), LcdDivider);
     snprintf(buf, sizeof(buf), "%d/%d", m_sigNum, m_sigDen);
     DrawText(c, buf, sigX + (s.width() - sigX) * 0.5f, Baseline - 1.f, mid, LcdText, Align::Center);
-    DrawText(c, "TIME", sigX + (s.width() - sigX) * 0.5f, CaptionY, caption, LcdCaption, Align::Center);
+    // Under it the key, like Logic's ("Cmaj")
+    DrawText(c, Project::KeyName(m_keyRoot, m_keyMinor, true), sigX + (s.width() - sigX) * 0.5f, CaptionY + 1.f, Font(9.f, Weight::Medium), LcdCaption, Align::Center);
 }
 
 HelpText LCD::help() const noexcept
@@ -161,7 +165,7 @@ HelpText LCD::help() const noexcept
     case Field::Tempo:
         return { "Tempo", "The project's tempo, in beats per minute. Drag up or down, or scroll, to change it (Shift: in tenths); double-click to go back to 120." };
     case Field::Signature:
-        return { "Time Signature", "Beats per bar, and the note that gets the beat. Click to go through the common ones." };
+        return { "Time Signature and Key", "Beats per bar, and the note that gets the beat: click to go through the common ones. Under it, the project's key (File › Project Settings, ⌥P)." };
     default:
         return { "Position", "Where the playhead is: bar, beat, division (sixteenths) and tick. Double-click to go back to the beginning." };
     }
@@ -266,7 +270,8 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     m_panelsPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_leftBox),
     m_viewPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_leftBox),
     m_transportPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_center),
-    m_modesPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_center)
+    m_modesPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_center),
+    m_rightPlate(Plate, CZBorderRadius::Make(Int32(PlateRadius)), &m_rightBox)
 {
     // The window is dragged by it (like a title bar)
     userCaps.add(UCWindowMove);
@@ -292,7 +297,9 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
 
     m_leftBox.layout().setGap(YGGutterColumn, 10.f);
 
-    for (AKRoundSolidColor *plate : { &m_panelsPlate, &m_viewPlate, &m_transportPlate, &m_modesPlate })
+    m_rightBox.layout().setGap(YGGutterColumn, 12.f);
+
+    for (AKRoundSolidColor *plate : { &m_panelsPlate, &m_viewPlate, &m_transportPlate, &m_modesPlate, &m_rightPlate })
     {
         plate->layout().setFlexDirection(YGFlexDirectionRow);
         plate->layout().setAlignItems(YGAlignCenter);
@@ -302,10 +309,10 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     }
 
     for (Button *b : { &m_library, &m_inspector, &m_quickHelp, &m_toolbar, &m_mixer, &m_editors, &m_rewind, &m_forward, &m_stop, &m_play, &m_record,
-                       &m_cycle, &m_countIn, &m_metronome })
+                       &m_cycle, &m_countIn, &m_metronome, &m_notePad })
     {
         b->layout().setWidth(b == &m_mixer || b == &m_editors || b == &m_library || b == &m_inspector || b == &m_quickHelp || b == &m_toolbar ||
-                             b == &m_countIn || b == &m_metronome ? 34.f : 36.f);
+                             b == &m_countIn || b == &m_metronome || b == &m_notePad ? 34.f : 36.f);
         b->layout().setHeight(PlateHeight - 4.f);
         b->setRadius(5.f);
         b->setColors(SK_ColorTRANSPARENT, PlateActive);
@@ -339,12 +346,15 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     m_inspector.onClick.subscribe(this, [this]{ m_session.ask("toggle-inspector"); });
     m_quickHelp.onClick.subscribe(this, [this]{ m_session.ask("toggle-quick-help"); });
     m_toolbar.onClick.subscribe(this, [this]{ m_session.ask("toggle-toolbar"); });
+    m_notePad.onClick.subscribe(this, [this]{ m_session.ask("toggle-note-pad"); });
+    QuickHelp::Set(&m_notePad, "Note Pad", "Shows or hides the Note Pad, at the right of the window: notes about the project and about each track. (⌃⌥P)");
+    QuickHelp::SetTip(&m_notePad, "Note Pad", "⌃⌥P");
 
     /* Quick Help */
     QuickHelp::Set(&m_library, "Library", "Shows or hides the Library, where the sounds for the selected track are chosen. (Y)");
     QuickHelp::Set(&m_inspector, "Inspector", "Shows or hides the Inspector: the channel strips of the selected track and of the output. (I)");
     QuickHelp::Set(&m_quickHelp, "Quick Help", "Shows or hides Quick Help, which tells what the item under the pointer does. (?)");
-    QuickHelp::Set(&m_toolbar, "Toolbar", "Shows or hides the toolbar, with buttons for frequent commands. (⌥⌘T)");
+    QuickHelp::Set(&m_toolbar, "Toolbar", "Shows or hides the toolbar, with buttons for frequent commands. (⌃⌥T)");
     QuickHelp::Set(&m_mixer, "Mixer", "Shows or hides the Mixer below the Tracks area. (X)");
     QuickHelp::Set(&m_editors, "Editors", "Shows or hides the Piano Roll below the Tracks area, with the notes of the selected MIDI regions. (E)");
     QuickHelp::Set(&m_rewind, "Rewind", "Moves the playhead back one bar. (,)");
@@ -355,6 +365,22 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     QuickHelp::Set(&m_countIn, "Count-in", "Turns the count-in on or off: recording starts after bars of the click (Record › Count-in sets how many). (⇧K)");
     QuickHelp::Set(&m_metronome, "Metronome", "Turns the click on or off, while playing and recording. (K)");
     QuickHelp::Set(&m_cycle, "Cycle", "Turns the cycle on or off: playback repeats the range marked in the ruler in yellow. (C)");
+
+    // Tooltips (Logic's help tags): the buttons with a key
+    QuickHelp::SetTip(&m_library, "Library", "Y");
+    QuickHelp::SetTip(&m_inspector, "Inspector", "I");
+    QuickHelp::SetTip(&m_quickHelp, "Quick Help", "?");
+    QuickHelp::SetTip(&m_toolbar, "Toolbar", "⌃⌥T");
+    QuickHelp::SetTip(&m_mixer, "Mixer", "X");
+    QuickHelp::SetTip(&m_editors, "Editors", "E");
+    QuickHelp::SetTip(&m_rewind, "Rewind", ",");
+    QuickHelp::SetTip(&m_forward, "Forward", ".");
+    QuickHelp::SetTip(&m_stop, "Stop", "Space");
+    QuickHelp::SetTip(&m_play, "Play", "Space");
+    QuickHelp::SetTip(&m_record, "Record", "R");
+    QuickHelp::SetTip(&m_countIn, "Count-in", "⇧K");
+    QuickHelp::SetTip(&m_metronome, "Metronome", "K");
+    QuickHelp::SetTip(&m_cycle, "Cycle", "C");
     QuickHelp::SetDynamic(&m_lcd, [this]{ return m_lcd.help(); });
     QuickHelp::Set(&m_master, "Master Volume", "The output's volume, with its level inside the slider. Drag to change it; double-click to go back to 0 dB.");
     m_play.onClick.subscribe(this, [this]{ m_session.togglePlay(); });

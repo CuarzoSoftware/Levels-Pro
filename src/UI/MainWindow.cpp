@@ -2,10 +2,12 @@
 #include <UI/RecentProjects.h>
 #include <Audio/Bounce.h>
 #include <Audio/MidiFile.h>
+#include <Audio/AudioFile.h>
 #include <CZ/AK/AKApp.h>
 #include <CZ/AK/AKScene.h>
 #include <CZ/AK/AKTheme.h>
 #include <CZ/AK/Nodes/AKCoreTextEditor.h>
+#include <CZ/AK/Nodes/AKTextInput.h>
 #include <CZ/Core/Events/CZCloseEvent.h>
 #include <CZ/Core/Events/CZKeyboardKeyEvent.h>
 #include <CZ/Core/Events/CZPointerButtonEvent.h>
@@ -93,20 +95,20 @@ void Splitter::pointerMoveEvent(const CZPointerMoveEvent &e)
 static std::vector<Toolbar::Item> ToolbarItems()
 {
     return {
-        { "import", "Import", "Imports audio files on the selected track, at the playhead. (⇧⌘I)" },
-        { "new-track", "New Track", "Opens the Create New Track dialog: a software instrument or an audio track. (⌥⌘N)" },
+        { "import", "Import", "Imports audio files on the selected track, at the playhead. (⌃⇧I)" },
+        { "new-track", "New Track", "Opens the Create New Track dialog: a software instrument or an audio track. (⌃⌥N)" },
         {},
-        { "split", "Split", "Cuts the selected regions (or those of the selected track) at the playhead. (⌘T)" },
-        { "repeat", "Repeat", "Places a copy of the selected regions right after them. (⌘R)" },
+        { "split", "Split", "Cuts the selected regions (or those of the selected track) at the playhead. (⌃T)" },
+        { "repeat", "Repeat", "Places a copy of the selected regions right after them. (⌃R)" },
         { "loop", "Loop", "Makes the selected regions repeat until the next region of their track. (L)" },
         {},
-        { "cycle-regions", "Set Cycle", "Sets the cycle to the selected regions and turns it on. (⌘U)" },
-        { "snap", "Snap", "Snaps regions and the playhead to the grid. (⌘G)" },
+        { "cycle-regions", "Set Cycle", "Sets the cycle to the selected regions and turns it on. (⌃U)" },
+        { "snap", "Snap", "Snaps regions and the playhead to the grid. (⌃G)" },
         {},
-        { "zoom-out", "Zoom Out", "Shows more of the timeline. (⌘←)" },
-        { "zoom-in", "Zoom In", "Shows the timeline in more detail. (⌘→)" },
+        { "zoom-out", "Zoom Out", "Shows more of the timeline. (⌃←)" },
+        { "zoom-in", "Zoom In", "Shows the timeline in more detail. (⌃→)" },
         {},
-        { "bounce", "Bounce", "Renders the project (or the cycle, if it's on) to a WAVE file. (⌘B)" },
+        { "bounce", "Bounce", "Renders the project (or the cycle, if it's on) to a WAVE file. (⌃B)" },
     };
 }
 
@@ -193,7 +195,12 @@ MainWindow::MainWindow() noexcept :
         const float min { mixer ? m_mixer.minHeight() : 200.f };
         const float max { std::max(min, SkIntToScalar(m_content.worldRect().height()) - 160.f) };
         (mixer ? static_cast<AKNode&>(m_mixer) : static_cast<AKNode&>(m_pianoRoll)).layout().setHeight(std::clamp(m_splitStartHeight - dy, min, max));
+        storeScreenset();
     };
+
+    m_notePadLine.layout().setWidth(1.f);
+    m_notePadLine.layout().setFlexShrink(0.f);
+    setNotePadShown(false);
 
     setEditorShown(false);
     setMixerShown(false);
@@ -202,10 +209,25 @@ MainWindow::MainWindow() noexcept :
     /* Session */
 
     session.request = [this](const std::string &what, const CZInputEvent *event){
-        if (what == "track-menu")
-            showMenu({ "new-track", "new-audio-track", "new-instrument-track", "-", "rename-track", "delete-track", "-", "mute", "solo", "-", "toggle-automation", "-", "import" }, event);
-        else if (what == "region-menu")
-            showMenu({ "open-piano-roll", "-", "cut", "copy", "paste", "delete", "-", "split", "repeat", "loop", "-", "cycle-regions" }, event);
+        if (what == "tool-menu-left" || what == "tool-menu-cmd" || what == "tool-menu-right")
+            showToolMenu(what == "tool-menu-left" ? ToolSlot::Left : what == "tool-menu-cmd" ? ToolSlot::Command : ToolSlot::Right, event);
+        else if (what == "track-menu")
+            showMenu({ "new-track", "new-audio-track", "new-instrument-track", "duplicate-track", "duplicate-track-content", "-", "rename-track", "delete-track", "-",
+                       "create-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-", "toggle-automation", "-", "import" }, event);
+        else if (what == "region-menu" || what == "workspace-menu")
+            showMenu(contextMenu(what == "region-menu"), event);
+        else if (what == "tool-region-menu" || what == "tool-workspace-menu")
+        {
+            // Settings › General › Right Mouse Button: Opens Tool and Shortcut Menu
+            std::vector<MenuItem> items { toolItems(ToolSlot::Left) };
+            items.push_back({});
+
+            for (MenuItem &item : commandItems(contextMenu(what == "tool-region-menu")))
+                items.push_back(std::move(item));
+
+            showToolKeys(ToolSlot::Left);
+            showItems(items, event);
+        }
         else if (what == "instrument-menu")
             showInstrumentMenu(event);
         else if (what == "instrument-open")
@@ -216,20 +238,13 @@ MainWindow::MainWindow() noexcept :
             showIOMenu(event);
         else if (what == "send-menu")
             showSendMenu(event);
-        else if (what == "workspace-menu")
-        {
-            const Track *t { session.project.track(session.workspaceTarget.trackId) };
-
-            if (t && t->instrumentTrack())
-                showMenu({ "create-midi-region", "-", "paste", "select-all", "-", "new-track" }, event);
-            else
-                showMenu({ "paste", "select-all", "-", "import", "new-track" }, event);
-        }
         else
             command(what);
     };
 
     session.showMenu = [this](const std::vector<MenuItem> &items, const CZInputEvent *event){ showItems(items, event); };
+    session.onViewChanged.subscribe(this, [this]{ storeScreenset(); }); // The zoom
+    session.onCatchChanged.subscribe(this, [this]{ updateMenuBar(); });
     session.later = [this](std::function<void()> fn){ later(std::move(fn)); };
     session.onTransportChanged.subscribe(this, [this]{ updateMenuBar(); }); // Recording, the metronome, the count-in
 
@@ -254,6 +269,9 @@ MainWindow::MainWindow() noexcept :
 
         if (m_quickHelpShown)
             m_inspector.setHelp(QuickHelp::UnderPointer());
+
+        // Tooltips: shown where the pointer rests, hidden by a move, a press or a key
+        QuickHelp::UpdateTip(std::exchange(m_tipPressed, false));
 
         // Once mapped, the window is exported for the file chooser (a child of it)
         if (mapped())
@@ -289,11 +307,23 @@ MainWindow::MainWindow() noexcept :
         offer.setActions(MDNDOffer::Copy, MDNDOffer::Copy);
     } };
 
-    onDNDEnter.subscribe(this, [offerFiles](MDNDOffer &offer, const SkPoint &pos){ offerFiles(offer, pos); });
-    onDNDMotion.subscribe(this, [offerFiles](MDNDOffer &offer, const SkPoint &pos){ offerFiles(offer, pos); });
-    onDNDDrop.subscribe(this, [this](MDNDOffer &offer, const SkPoint &pos){ handleDrop(offer, pos); });
+    onDNDEnter.subscribe(this, [this, offerFiles](MDNDOffer &offer, const SkPoint &pos){
+        offerFiles(offer, pos);
+        dragEntered(offer);
+        updateDropPreview(pos);
+    });
+    onDNDMotion.subscribe(this, [this, offerFiles](MDNDOffer &offer, const SkPoint &pos){
+        offerFiles(offer, pos);
+        updateDropPreview(pos);
+    });
+    onDNDLeave.subscribe(this, [this](MDNDOffer &){ endDropPreview(); });
+    onDNDDrop.subscribe(this, [this](MDNDOffer &offer, const SkPoint &pos){
+        endDropPreview();
+        handleDrop(offer, pos);
+    });
 
     addCommands();
+    m_toolbar.setTips([this](const std::string &id){ const auto it { m_commands.find(id) }; return it == m_commands.end() ? std::string() : it->second.shortcut; });
     buildMenuBar();
     scanPlugins();
 
@@ -339,53 +369,116 @@ void MainWindow::addCommands()
     const auto hasTrack { [this]{ return session.project.selectedTrack() != nullptr; } };
 
     /* File */
-    add("new", "New", "⌘N", KEY_N, Cmd, [this]{ confirmDiscard([this]{ newProject(); }); });
-    add("open", "Open…", "⌘O", KEY_O, Cmd, [this]{ confirmDiscard([this]{ chooseProject(); }); });
-    add("save", "Save", "⌘S", KEY_S, Cmd, [this]{ save(); });
-    add("save-as", "Save As…", "⇧⌘S", KEY_S, Cmd | ShiftKey, [this]{ saveAs(); });
-    add("import", "Import Audio File…", "⇧⌘I", KEY_I, Cmd | ShiftKey, [this]{ chooseImport(); });
+    add("new", "New", "⌃N", KEY_N, Cmd, [this]{ confirmDiscard([this]{ newProject(); }); });
+    add("open", "Open…", "⌃O", KEY_O, Cmd, [this]{ confirmDiscard([this]{ chooseProject(); }); });
+    add("save", "Save", "⌃S", KEY_S, Cmd, [this]{ save(); });
+    add("save-as", "Save As…", "⌃⇧S", KEY_S, Cmd | ShiftKey, [this]{ saveAs(); });
+    add("import", "Import Audio File…", "⌃⇧I", KEY_I, Cmd | ShiftKey, [this]{ chooseImport(); });
     add("import-midi", "Import MIDI File…", "", 0, None, [this]{ chooseMidiImport(); });
-    add("bounce", "Bounce Project…", "⌘B", KEY_B, Cmd, [this]{ bounce(); }, [this]{ return session.project.length() > 0 && !m_worker.busy(); });
-    add("close", "Close", "⌘W", KEY_W, Cmd, [this]{ close(); });
+    add("bounce", "Bounce Project…", "⌃B", KEY_B, Cmd, [this]{ bounce(); }, [this]{ return session.project.length() > 0 && !m_worker.busy(); });
+    add("close", "Close", "⌃W", KEY_W, Cmd, [this]{ close(); });
 
     /* Edit */
-    add("undo", "Undo", "⌘Z", KEY_Z, Cmd, [&p]{ p.undo(); }, [&p]{ return p.canUndo(); });
-    add("redo", "Redo", "⇧⌘Z", KEY_Z, Cmd | ShiftKey, [&p]{ p.redo(); }, [&p]{ return p.canRedo(); });
-    add("cut", "Cut", "⌘X", KEY_X, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.cutNotes() : p.cutSelectedRegions(); },
+    add("undo", "Undo", "⌃Z", KEY_Z, Cmd, [&p]{ p.undo(); }, [&p]{ return p.canUndo(); });
+    add("redo", "Redo", "⌃⇧Z", KEY_Z, Cmd | ShiftKey, [&p]{ p.redo(); }, [&p]{ return p.canRedo(); });
+    add("undo-history", "Undo History…", "⌃⌥Z", KEY_Z, Cmd | AltKey, [this]{ openUndoHistory(); });
+    add("delete-undo-history", "Delete Undo History", "", 0, None, [&p]{ p.clearUndoHistory(); }, [&p]{ return p.canUndo() || p.canRedo(); });
+    add("cut", "Cut", "⌃X", KEY_X, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.cutNotes() : p.cutSelectedRegions(); },
         [roll, hasRegions, hasNotes]{ return roll() ? hasNotes() : hasRegions(); });
-    add("copy", "Copy", "⌘C", KEY_C, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.copyNotes() : p.copySelectedRegions(); },
+    add("copy", "Copy", "⌃C", KEY_C, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.copyNotes() : p.copySelectedRegions(); },
         [roll, hasRegions, hasNotes]{ return roll() ? hasNotes() : hasRegions(); });
-    add("paste", "Paste", "⌘V", KEY_V, Cmd, [this, roll]{ roll() ? m_pianoRoll.pasteNotes() : session.project.pasteAt(session.playhead()); },
+    add("paste", "Paste", "⌃V", KEY_V, Cmd, [this, roll]{ roll() ? m_pianoRoll.pasteNotes() : session.project.pasteAt(session.playhead()); },
         [this, roll]{ return roll() ? m_pianoRoll.canPaste() && !m_pianoRoll.regions().empty()
                                     : session.project.canPaste() && session.project.selectedAudioTrack(); });
+    const auto hasMarquee { [this]{ return !session.marquee.empty(); } };
     add("delete", "Delete", "⌫", KEY_BACKSPACE, None, [this, &p, roll]{
-            // Selected automation points first (like Logic's), then the regions
+            // Selected automation points first (like Logic's), then the marquee, then the regions
             if (roll())
                 m_pianoRoll.deleteSelected();
-            else if (!p.deleteSelectedAutoPoints())
+            else if (p.deleteSelectedAutoPoints())
+                return;
+            else if (const auto m { session.marquee }; !m.empty())
+            {
+                p.deleteRange(m.tracks, m.from, m.to);
+                session.setMarquee({});
+            }
+            else
                 p.deleteSelectedRegions();
         },
-        [&p, roll, hasRegions, hasNotes]{ return roll() ? hasNotes() : hasRegions() || p.hasSelectedAutoPoints(); });
-    add("select-all", "Select All", "⌘A", KEY_A, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.selectAll() : p.selectAllRegions(); });
-    add("split", "Split at Playhead", "⌘T", KEY_T, Cmd, [this]{ session.project.splitAt(session.playhead()); });
-    add("repeat", "Repeat", "⌘R", KEY_R, Cmd, [&p]{ p.repeatSelectedRegions(); }, hasRegions);
+        [&p, roll, hasRegions, hasNotes, hasMarquee]{ return roll() ? hasNotes() : hasRegions() || hasMarquee() || p.hasSelectedAutoPoints(); });
+    add("select-all", "Select All", "⌃A", KEY_A, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.selectAll() : p.selectAllRegions(); });
+    add("split", "Split at Playhead", "⌃T", KEY_T, Cmd, [this]{
+        // A marquee: at its edges
+        if (const auto m { session.marquee }; !m.empty())
+        {
+            session.project.splitRange(m.tracks, m.from, m.to);
+            session.setMarquee({});
+        }
+        else
+            session.project.splitAt(session.playhead());
+    });
+    add("join", "Join Regions", "⌃J", KEY_J, Cmd, [this]{
+        std::string error;
+
+        if (!session.project.joinRegions(session.project.selectedRegionIds(), error))
+            alert("The regions can't be joined", error);
+    }, hasRegions);
+    add("mute-regions", "Mute/Unmute Regions", "⌃M", KEY_M, Cmd, [&p]{
+        // The first one's new state goes for all of them
+        const auto ids { p.selectedRegionIds() };
+        const Region *first { ids.empty() ? nullptr : p.findRegion(ids.front()) };
+        const bool mute { first && !first->muted };
+        p.editRegions(ids, [mute](Track &, Region &r){ r.muted = mute; });
+    }, hasRegions);
+    add("tool-menu", "Show Tool Menu", "T", KEY_T, None, [this]{ showToolMenu(ToolSlot::Left, nullptr); });
+    add("repeat", "Repeat", "⌃R", KEY_R, Cmd, [&p]{ p.repeatSelectedRegions(); }, hasRegions);
     add("loop", "Loop", "L", KEY_L, None, [&p]{ p.toggleLoopSelectedRegions(); }, hasRegions);
-    add("cycle-regions", "Set Cycle by Regions", "⌘U", KEY_U, Cmd, [&p]{ p.setCycleBySelection(); }, hasRegions);
+    add("cycle-regions", "Set Cycle by Regions", "⌃U", KEY_U, Cmd, [&p]{ p.setCycleBySelection(); }, hasRegions);
 
     /* Track */
-    add("new-track", "New Tracks…", "⌥⌘N", KEY_N, Cmd | AltKey, [this]{ openNewTrackDialog(); });
-    add("new-audio-track", "New Audio Track", "⌥⌘A", KEY_A, Cmd | AltKey, [this]{ addTrack(); });
-    add("new-instrument-track", "New Software Instrument Track", "⌥⌘S", KEY_S, Cmd | AltKey, [this]{
+    add("new-track", "New Tracks…", "⌃⌥N", KEY_N, Cmd | AltKey, [this]{ openNewTrackDialog(); });
+    add("new-audio-track", "New Audio Track", "⌃⌥A", KEY_A, Cmd | AltKey, [this]{ addTrack(); });
+    add("new-instrument-track", "New Software Instrument Track", "⌃⌥S", KEY_S, Cmd | AltKey, [this]{
         session.project.addTrack({}, Track::Kind::Instrument);
     });
     add("rename-track", "Rename Track", "⇧Return", KEY_ENTER, ShiftKey, [this]{ m_tracks.renameSelectedTrack(); }, hasTrack);
-    add("delete-track", "Delete Track", "⌘⌫", KEY_BACKSPACE, Cmd, [&p]{ p.removeTrack(p.selectedTrackId()); }, hasTrack);
+    const auto canDuplicate { [&p]{ const Track *t { p.selectedTrack() }; return t && p.trackIndex(t->id) >= 0 && !p.stackMain(*t); } }; // Not an aux nor a stack
+
+    // Track stacks (Logic's): of the selected tracks
+    const auto canStack { [&p]{ return std::ranges::any_of(p.selectedTrackIds(), [&p](uint64_t id){
+        const Track *t { p.track(id) }; return t && p.trackIndex(id) >= 0 && !p.stackMain(*t); }); } };
+    const auto stackOf { [&p]() -> uint64_t {
+        const Track *t { p.selectedTrack() };
+        return !t ? 0 : p.stackMain(*t) ? t->id : t->stack; } };
+    add("create-stack", "Create Track Stack…", "⌃⇧D", KEY_D, Cmd | ShiftKey, [this, &p]{
+        std::vector<MenuItem> items;
+        items.push_back({ "Folder Stack: controls them as one, their routing as it is", [&p]{ p.createStack(p.selectedTrackIds(), false); } });
+        items.push_back({ "Summing Stack: their outputs to one aux (a subgroup)", [&p]{ p.createStack(p.selectedTrackIds(), true); } });
+        session.menuBelow = {};
+        showItems(items, nullptr);
+    }, canStack);
+    add("create-folder-stack", "Create Folder Stack", "⌃⇧H", KEY_H, Cmd | ShiftKey, [&p]{ p.createStack(p.selectedTrackIds(), false); }, canStack);
+    add("create-summing-stack", "Create Summing Stack", "⌃⇧G", KEY_G, Cmd | ShiftKey, [&p]{ p.createStack(p.selectedTrackIds(), true); }, canStack);
+    add("flatten-stack", "Flatten Stack", "", 0, None, [&p, stackOf]{ p.flattenStack(stackOf()); }, [stackOf]{ return stackOf() != 0; });
+    add("toggle-stack", "Show/Hide Subtracks", "", 0, None, [&p, stackOf]{
+        if (const Track *m { p.track(stackOf()) }) p.setStackOpen(m->id, !m->stackOpen); }, [stackOf]{ return stackOf() != 0; });
+    add("duplicate-track", "New Track with Duplicate Settings", "⌃D", KEY_D, Cmd, [&p]{ p.duplicateTrack(p.selectedTrackId(), false); }, canDuplicate);
+    add("duplicate-track-content", "Duplicate Track with Content", "⌃⌥⇧D", KEY_D, Cmd | AltKey | ShiftKey,
+        [&p]{ p.duplicateTrack(p.selectedTrackId(), true); }, canDuplicate);
+    add("delete-track", "Delete Track", "⌃⌫", KEY_BACKSPACE, Cmd, [&p]{ p.removeTrack(p.selectedTrackId()); }, hasTrack);
     add("mute", "Mute Track", "M", KEY_M, None, [&p]{ if (auto *t { p.selectedTrack() }) p.setTrackMute(t->id, !t->mute); }, hasTrack);
     add("solo", "Solo Track", "S", KEY_S, None, [&p]{ if (auto *t { p.selectedTrack() }) p.setTrackSolo(t->id, !t->solo); }, hasTrack);
-    add("track-up", "Select Previous Track", "Up", KEY_UP, None, [&p]{
-        if (const int i { p.trackIndex(p.selectedTrackId()) }; i > 0) p.selectTrack(p.tracks()[i - 1].id); });
-    add("track-down", "Select Next Track", "Down", KEY_DOWN, None, [&p]{
-        if (const int i { p.trackIndex(p.selectedTrackId()) }; i + 1 < int(p.tracks().size())) p.selectTrack(p.tracks()[i + 1].id); });
+    // The next shown track (subtracks of closed stacks skipped)
+    const auto step { [&p](int dir) {
+        for (int i { p.trackIndex(p.selectedTrackId()) + dir }; i >= 0 && i < int(p.tracks().size()); i += dir)
+            if (!p.trackHidden(p.tracks()[size_t(i)]))
+            {
+                p.selectTrack(p.tracks()[size_t(i)].id);
+                return;
+            }
+    } };
+    add("track-up", "Select Previous Track", "Up", KEY_UP, None, [step]{ step(-1); });
+    add("track-down", "Select Next Track", "Down", KEY_DOWN, None, [step]{ step(1); });
 
     /* MIDI: regions, the Piano Roll, Musical Typing */
     add("create-midi-region", "Create MIDI Region", "", 0, None, [this]{
@@ -408,13 +501,13 @@ void MainWindow::addCommands()
         return false;
     });
     add("toggle-editor", "Show Editor", "E", KEY_E, None, [this]{ setEditorShown(!m_pianoRoll.visible()); });
-    add("musical-typing", "Show Musical Typing", "⌘K", KEY_K, Cmd, [this]{ toggleMusicalTyping(); });
+    add("musical-typing", "Show Musical Typing", "⌃K", KEY_K, Cmd, [this]{ toggleMusicalTyping(); });
     add("quantize", "Quantize Notes", "Q", KEY_Q, None, [this]{ m_pianoRoll.quantizeNotes(); },
         [this, roll]{ return roll() && !m_pianoRoll.regions().empty() && m_pianoRoll.quantize > 0; });
     add("transpose-up", "Transpose Up a Semitone", "⌥↑", KEY_UP, AltKey, [this]{ m_pianoRoll.transpose(1); }, [roll, hasNotes]{ return roll() && hasNotes(); });
     add("transpose-down", "Transpose Down a Semitone", "⌥↓", KEY_DOWN, AltKey, [this]{ m_pianoRoll.transpose(-1); }, [roll, hasNotes]{ return roll() && hasNotes(); });
-    add("octave-up", "Transpose Up an Octave", "⇧⌥↑", KEY_UP, ShiftKey | AltKey, [this]{ m_pianoRoll.transpose(12); }, [roll, hasNotes]{ return roll() && hasNotes(); });
-    add("octave-down", "Transpose Down an Octave", "⇧⌥↓", KEY_DOWN, ShiftKey | AltKey, [this]{ m_pianoRoll.transpose(-12); }, [roll, hasNotes]{ return roll() && hasNotes(); });
+    add("octave-up", "Transpose Up an Octave", "⌥⇧↑", KEY_UP, ShiftKey | AltKey, [this]{ m_pianoRoll.transpose(12); }, [roll, hasNotes]{ return roll() && hasNotes(); });
+    add("octave-down", "Transpose Down an Octave", "⌥⇧↓", KEY_DOWN, ShiftKey | AltKey, [this]{ m_pianoRoll.transpose(-12); }, [roll, hasNotes]{ return roll() && hasNotes(); });
 
     /* Transport */
     add("play", "Play or Stop", "Space", KEY_SPACE, None, [this]{ session.togglePlay(); });
@@ -457,7 +550,8 @@ void MainWindow::addCommands()
             p.setTrackInputMonitoring(t->id, !t->inputMonitoring);
     }, canArm);
     setChecked("input-monitoring", [&p]{ const Track *t { p.selectedTrack() }; return t && t->inputMonitoring; });
-    add("settings", "Settings…", "⌘,", KEY_COMMA, Cmd, [this]{ openSettings(SettingsView::Pane::Audio); });
+    add("settings", "Settings…", "⌃,", KEY_COMMA, Cmd, [this]{ openSettings(SettingsView::Pane::Audio); });
+    add("project-settings", "Project Settings…", "⌥P", KEY_P, AltKey, [this]{ openProjectSettings(ProjectSettingsView::Pane::General); });
     add("audio-settings", "Audio Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Audio); });
     add("recording-settings", "Recording Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Recording); });
     add("midi-settings", "MIDI Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Midi); });
@@ -493,11 +587,17 @@ void MainWindow::addCommands()
     add("toggle-library", "Show Library", "Y", KEY_Y, None, [this]{ setPanels(!m_libraryShown, m_inspectorShown, m_quickHelpShown, m_toolbarShown); });
     add("toggle-inspector", "Show Inspector", "I", KEY_I, None, [this]{ setPanels(m_libraryShown, !m_inspectorShown, m_quickHelpShown, m_toolbarShown); });
     add("toggle-quick-help", "Show Quick Help", "?", KEY_SLASH, ShiftKey, [this]{ setPanels(m_libraryShown, m_inspectorShown, !m_quickHelpShown, m_toolbarShown); });
-    add("toggle-toolbar", "Show Toolbar", "⌥⌘T", KEY_T, Cmd | AltKey, [this]{ setPanels(m_libraryShown, m_inspectorShown, m_quickHelpShown, !m_toolbarShown); });
+    add("toggle-toolbar", "Show Toolbar", "⌃⌥T", KEY_T, Cmd | AltKey, [this]{ setPanels(m_libraryShown, m_inspectorShown, m_quickHelpShown, !m_toolbarShown); });
 
     /* Mix: automation (like Logic's) */
     add("toggle-automation", "Show Automation", "A", KEY_A, None, [&p]{ p.setAutoView(!p.autoView()); });
-    add("auto-next", "Show Next Parameter with Automation", "⌘Y", KEY_Y, Cmd, [&p]{
+
+    // Mixer groups (Logic's): all of them on or off, and the Group Clutch (a channel changed alone)
+    add("groups-active", "Groups Active", "⇧G", KEY_G, ShiftKey, [&p]{ p.setGroupsActive(!p.groupsActive()); });
+    setChecked("groups-active", [&p]{ return p.groupsActive(); });
+    add("group-clutch", "Group Clutch", "G", KEY_G, None, [&p]{ p.groupClutch = !p.groupClutch; });
+    setChecked("group-clutch", [&p]{ return p.groupClutch; });
+    add("auto-next", "Show Next Parameter with Automation", "⌃Y", KEY_Y, Cmd, [&p]{
         // On the selected track's lane, the next parameter that has automation
         const Track *t { p.selectedTrack() };
 
@@ -524,7 +624,7 @@ void MainWindow::addCommands()
         const Track *t { p.selectedTrack() };
         return t && std::any_of(t->automation.begin(), t->automation.end(), [](const AutoLane &l){ return !l.points.empty(); });
     });
-    add("auto-display-off", "Automation Display Off", "⇧⌘Y", KEY_Y, Cmd | ShiftKey, [&p]{
+    add("auto-display-off", "Automation Display Off", "⌃⇧Y", KEY_Y, Cmd | ShiftKey, [&p]{
         // The selected track's lane shows no automation (or its parameter again)
         const Track *t { p.selectedTrack() };
 
@@ -563,7 +663,7 @@ void MainWindow::addCommands()
         session.settings.save();
     });
     setChecked("auto-autoselect", [this]{ return session.settings.autoselectParameter; });
-    add("auto-delete-visible", "Delete Visible Automation on Selected Track", "⌥⌘⌫", KEY_BACKSPACE, Cmd | AltKey, [&p]{
+    add("auto-delete-visible", "Delete Visible Automation on Selected Track", "⌃⌥⌫", KEY_BACKSPACE, Cmd | AltKey, [&p]{
         const Track *t { p.selectedTrack() };
 
         if (!t)
@@ -592,7 +692,7 @@ void MainWindow::addCommands()
 
         p.commitAutomation(false);
     }, [&p]{ return p.autoView() && p.selectedTrack(); });
-    add("auto-delete-all", "Delete All Automation on Selected Track", "⇧⌥⌘⌫", KEY_BACKSPACE, Cmd | AltKey | ShiftKey, [&p]{
+    add("auto-delete-all", "Delete All Automation on Selected Track", "⌃⌥⇧⌫", KEY_BACKSPACE, Cmd | AltKey | ShiftKey, [&p]{
         if (const Track *t { p.selectedTrack() })
             p.clearAutomation(t->id, {}, true);
     }, [&p]{
@@ -620,9 +720,103 @@ void MainWindow::addCommands()
 
     /* View */
     add("toggle-mixer", "Show Mixer", "X", KEY_X, None, [this]{ setMixerShown(!m_mixer.visible()); });
-    add("zoom-in", "Zoom In", "⌘→", KEY_RIGHT, Cmd, [this]{ nudgeZoom(1.25); });
-    add("zoom-out", "Zoom Out", "⌘←", KEY_LEFT, Cmd, [this]{ nudgeZoom(0.8); });
-    add("snap", "Snap to Grid", "⌘G", KEY_G, Cmd, [this]{
+    add("toggle-note-pad", "Show Note Pad", "⌃⌥P", KEY_P, Cmd | AltKey, [this]{ setNotePadShown(!m_notePadShown); });
+
+    // Catch: of the area the keyboard's commands go to (the Tracks area, or the Piano Roll)
+    const auto editorFocused { [this]{ return session.focus == Session::Focus::PianoRoll && m_pianoRoll.visible(); } };
+    add("catch", "Catch Playhead Position", "`", KEY_GRAVE, None, [this, editorFocused]{
+        const bool editor { editorFocused() };
+        session.setCatch(editor, !(editor ? session.catchEditor : session.catchTracks));
+    });
+    setChecked("catch", [this, editorFocused]{ return editorFocused() ? session.catchEditor : session.catchTracks; });
+    add("link", "Link", "", 0, None, [this]{ m_pianoRoll.setLink(!m_pianoRoll.link()); });
+    setChecked("link", [this]{ return m_pianoRoll.link(); });
+
+    /* Screensets: 1 … 9 recall them (a new number makes one, as the window is) */
+    for (int n = 1; n <= 9; n++)
+    {
+        add("screenset-" + std::to_string(n), std::to_string(n), std::to_string(n), UInt32(KEY_1 + n - 1), None, [this, n]{ recallScreenset(n); });
+        setChecked("screenset-" + std::to_string(n), [&p, n]{ return p.screenset() == n; }, true);
+    }
+
+    const auto currentSet { [&p]() -> Screenset* {
+        const auto it { p.screensets().find(p.screenset()) };
+        return it == p.screensets().end() ? nullptr : &it->second;
+    } };
+
+    add("screenset-lock", "Lock", "", 0, None, [this, currentSet]{
+        storeScreenset();
+
+        if (Screenset *set { currentSet() })
+            set->locked = !set->locked;
+    });
+    setChecked("screenset-lock", [currentSet]{ const Screenset *set { currentSet() }; return set && set->locked; });
+    add("screenset-revert", "Revert to Saved", "", 0, None, [this, &p]{
+        const auto it { p.savedScreensets().find(p.screenset()) };
+
+        if (it == p.savedScreensets().end())
+            return;
+
+        p.screensets()[p.screenset()] = it->second;
+        applyScreenset(it->second);
+    }, [&p]{
+        const auto saved { p.savedScreensets().find(p.screenset()) };
+        const auto now { p.screensets().find(p.screenset()) };
+        return saved != p.savedScreensets().end() && (now == p.screensets().end() || !(now->second == saved->second));
+    });
+    add("screenset-duplicate", "Duplicate…", "", 0, None, [this, &p]{
+        storeScreenset();
+        int free { 1 };
+
+        while (free <= 99 && p.screensets().contains(free))
+            free++;
+
+        if (free > 99)
+            return;
+
+        const auto it { p.screensets().find(p.screenset()) };
+        const std::string name { it != p.screensets().end() ? it->second.name : ScreensetName(p.screenset()) };
+        askScreensetName("Duplicate Screenset as " + std::to_string(free), name + " copy", [this, &p, free](const std::string &chosen){
+            storeScreenset();
+            Screenset set { currentLayout() };
+            set.name = chosen.empty() ? ScreensetName(free) : chosen;
+            p.screensets()[free] = set;
+            p.setScreenset(free);
+            updateMenuBar();
+        });
+    });
+    add("screenset-rename", "Rename…", "", 0, None, [this, &p, currentSet]{
+        storeScreenset();
+        const Screenset *set { currentSet() };
+        askScreensetName("Rename Screenset " + std::to_string(p.screenset()), set ? set->name : ScreensetName(p.screenset()), [this, &p](const std::string &chosen){
+            storeScreenset();
+
+            if (auto it { p.screensets().find(p.screenset()) }; it != p.screensets().end())
+                it->second.name = chosen.empty() ? ScreensetName(p.screenset()) : chosen;
+
+            updateMenuBar();
+        });
+    });
+    add("screenset-delete", "Delete", "", 0, None, [this, &p]{
+        // The screenset shown goes; the closest one left is shown instead
+        p.screensets().erase(p.screenset());
+        int next { 0 };
+
+        for (const auto &[n, set] : p.screensets())
+            if (!next || std::abs(n - p.screenset()) < std::abs(next - p.screenset()))
+                next = n;
+
+        if (next)
+        {
+            p.setScreenset(next);
+            applyScreenset(p.screensets()[next]);
+        }
+
+        updateMenuBar();
+    }, [&p]{ return p.screensets().size() > 1; });
+    add("zoom-in", "Zoom In", "⌃→", KEY_RIGHT, Cmd, [this]{ nudgeZoom(1.25); });
+    add("zoom-out", "Zoom Out", "⌃←", KEY_LEFT, Cmd, [this]{ nudgeZoom(0.8); });
+    add("snap", "Snap to Grid", "⌃G", KEY_G, Cmd, [this]{
         session.snap = !session.snap;
         session.onViewChanged.notify();
     });
@@ -641,9 +835,16 @@ bool MainWindow::command(const std::string &id)
     return true;
 }
 
+void MainWindow::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    MToplevel::pointerButtonEvent(e);
+    m_tipPressed |= e.pressed;
+}
+
 void MainWindow::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
 {
     MToplevel::keyboardKeyEvent(e);
+    m_tipPressed |= e.isPressed;
 
     // Typing in a text field (a track's name, a search): the keys are its own, no command runs
     const bool typingText { dynamic_cast<AKCoreTextEditor*>(scene().keyboardFocus()) != nullptr };
@@ -682,6 +883,13 @@ void MainWindow::shortcut(const CZKeyboardKeyEvent &e)
         code = KEY_ENTER;
 
     const bool ctrl { Canvas::Ctrl() }, shift { Canvas::Shift() }, alt { Canvas::Alt() };
+
+    // The Tool menu is open: its keys choose a tool (if the keyboard stayed with the window)
+    if (m_menu.mapped() && m_menu.onKey && m_menu.onKey(code, shift))
+    {
+        m_menu.setMapped(false);
+        return;
+    }
 
     // Quick Help is ? wherever the keyboard has it
     if (e.utf8 == "?" && !ctrl && !alt)
@@ -726,6 +934,17 @@ void MainWindow::openSettings(SettingsView::Pane pane)
     }
 
     m_settings->open(pane);
+}
+
+void MainWindow::openProjectSettings(ProjectSettingsView::Pane pane)
+{
+    if (!m_projectSettings)
+    {
+        m_projectSettings = std::make_unique<ProjectSettingsWindow>(session);
+        m_projectSettings->setParentToplevel(this);
+    }
+
+    m_projectSettings->open(pane);
 }
 
 void MainWindow::openNewTrackDialog()
@@ -905,18 +1124,22 @@ void MainWindow::buildMenuBar()
     }
 
     const std::vector<std::pair<std::string, std::vector<std::string>>> menus {
-        { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "settings", "-", "close" } },
-        { "Edit", { "undo", "redo", "-", "cut", "copy", "paste", "delete", "select-all", "-", "split", "repeat", "loop", "-",
+        { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "project-settings", "settings", "-", "close" } },
+        { "Edit", { "undo", "redo", "undo-history", "delete-undo-history", "-", "cut", "copy", "paste", "delete", "select-all", "-", "split", "join", "repeat", "loop", "mute-regions", "-", "tool-menu", "-",
                     "quantize", "transpose-up", "transpose-down", "octave-up", "octave-down" } },
-        { "Track", { "new-track", "new-audio-track", "new-instrument-track", "-", "rename-track", "delete-track", "-", "mute", "solo", "-",
+        { "Track", { "new-track", "new-audio-track", "new-instrument-track", "duplicate-track", "duplicate-track-content", "-", "rename-track", "delete-track", "-",
+                     "create-stack", "create-folder-stack", "create-summing-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-",
                      "track-plugin", "-", "track-up", "track-down" } },
         { "Navigate", { "play", "return", "rewind", "forward", "-", "cycle", "cycle-regions" } },
         { "Record", { "record", "-", "metronome", "count-in", ">Count-in Length:count-in-1,count-in-2,count-in-3,count-in-4", "-",
                       "record-enable", "input-monitoring", "-", "recording-settings", "audio-settings", "midi-settings" } },
         { "Mix", { "toggle-automation", "auto-next", "-", ">Automation Mode:auto-mode-off,auto-mode-read,auto-mode-touch,auto-mode-latch,auto-mode-write",
                    ">Set All Tracks to:auto-all-off,auto-all-read,auto-all-touch,auto-all-latch", "-", "auto-display-off", "auto-lanes-toggle", "auto-lanes-used",
-                   "auto-autoselect", "-", "auto-delete-visible", "auto-delete-all", "-", "automation-settings" } },
-        { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "-", "toggle-mixer", "toggle-editor", "toggle-automation", "show-plugins", "musical-typing", "-", "zoom-in", "zoom-out", "-", "snap" } } };
+                   "auto-autoselect", "-", "auto-delete-visible", "auto-delete-all", "-", "automation-settings", "-", "groups-active", "group-clutch" } },
+        { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "toggle-note-pad", "-", "toggle-mixer", "toggle-editor", "toggle-automation", "show-plugins", "musical-typing", "-",
+                    "zoom-in", "zoom-out", "-", "snap", "catch", "link" } },
+        { "1", { "screenset-1", "screenset-2", "screenset-3", "screenset-4", "screenset-5", "screenset-6", "screenset-7", "screenset-8", "screenset-9", "-",
+                 "screenset-duplicate", "screenset-rename", "screenset-delete", "-", "screenset-lock", "screenset-revert" } } };
 
     // A command as an item: a toggle if it has a check, an action otherwise
     const auto addItem { [this](const std::string &id, HNMenu *menu) {
@@ -952,6 +1175,10 @@ void MainWindow::buildMenuBar()
 
         if (!menu)
             continue;
+
+        // The Screenset menu: its title is the number of the screenset shown (Logic's)
+        if (title == "1")
+            m_screensetMenu = menu;
 
         m_menuObjects.emplace_back(menu);
 
@@ -1085,6 +1312,12 @@ void MainWindow::updateMenuBar()
             action->setTitle(m_quickHelpShown ? "Hide Quick Help" : "Show Quick Help");
         else if (id == "toggle-toolbar")
             action->setTitle(m_toolbarShown ? "Hide Toolbar" : "Show Toolbar");
+        else if (id == "toggle-note-pad")
+            action->setTitle(m_notePadShown ? "Hide Note Pad" : "Show Note Pad");
+        else if (id == "undo")
+            action->setTitle(session.project.canUndo() ? "Undo " + session.project.undoName() : "Undo");
+        else if (id == "redo")
+            action->setTitle(session.project.canRedo() ? "Redo " + session.project.redoName() : "Redo");
     }
 
     for (const auto &[id, toggle] : m_menuToggles)
@@ -1092,12 +1325,24 @@ void MainWindow::updateMenuBar()
         const auto &c { m_commands[id] };
         toggle->setEnabled(!c.enabled || c.enabled());
         toggle->setChecked(c.checked());
+
+        // The screensets: their number and name ("3 Mixing")
+        if (id.starts_with("screenset-") && id.size() <= 11)
+        {
+            const int n { std::stoi(id.substr(10)) };
+            const auto &sets { session.project.screensets() };
+            const auto it { sets.find(n) };
+            toggle->setTitle(it == sets.end() ? std::to_string(n) : std::to_string(n) + "  " + (it->second.locked ? "• " : "") + it->second.name);
+        }
     }
+
+    if (m_screensetMenu)
+        m_screensetMenu->setTitle(std::to_string(session.project.screenset()));
 
     m_heaven->commit();
 }
 
-void MainWindow::showMenu(const std::vector<std::string> &ids, const CZInputEvent *event)
+std::vector<MenuItem> MainWindow::commandItems(const std::vector<std::string> &ids)
 {
     std::vector<MenuItem> items;
 
@@ -1114,7 +1359,12 @@ void MainWindow::showMenu(const std::vector<std::string> &ids, const CZInputEven
         items.push_back({ title, [this, id]{ command(id); }, !c.enabled || c.enabled() });
     }
 
-    showItems(items, event);
+    return items;
+}
+
+void MainWindow::showMenu(const std::vector<std::string> &ids, const CZInputEvent *event)
+{
+    showItems(commandItems(ids), event);
 }
 
 /* ------------------------------------------- Window -------------------------------------------- */
@@ -1129,6 +1379,7 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
     }
 
     m_menu.clear();
+    m_menu.onKey = std::exchange(m_menuKeys, {});
 
     for (const MenuItem &item : items)
     {
@@ -1139,7 +1390,14 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
         }
 
         auto run { item.run };
-        m_menu.addAction(item.title, [this, run]{ if (run) later(run); }, item.enabled && item.run).setChecked(item.checked);
+        MMenuAction &action { m_menu.addAction(item.title, [this, run]{ if (run) later(run); }, item.enabled && item.run) };
+        action.setChecked(item.checked);
+
+        if (item.icon)
+            action.setIcon(item.icon);
+
+        if (!item.shortcut.empty())
+            action.setShortcut(item.shortcut);
     }
 
     // Where: a point at the pointer, or the node's rect (it opens below it). In the window's
@@ -1170,6 +1428,60 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
         m_menu.popup(m_menuAnchor, grab.get());
         m_menu.setAnchorRect(rect);
     });
+}
+
+std::vector<std::string> MainWindow::contextMenu(bool region)
+{
+    if (region)
+        return { "open-piano-roll", "-", "cut", "copy", "paste", "delete", "-", "split", "join", "repeat", "loop", "mute-regions", "-", "cycle-regions" };
+
+    const Track *t { session.project.track(session.workspaceTarget.trackId) };
+
+    if (t && t->instrumentTrack())
+        return { "create-midi-region", "-", "paste", "select-all", "-", "new-track" };
+
+    return { "paste", "select-all", "-", "import", "new-track" };
+}
+
+std::vector<MenuItem> MainWindow::toolItems(ToolSlot slot)
+{
+    std::vector<MenuItem> items;
+    const Tool current { session.tool(slot) };
+
+    for (int i = 0; i < ToolCount; i++)
+    {
+        const Tool tool { Tool(i) };
+        MenuItem item { Info(tool).name, [this, slot, tool]{ session.setTool(slot, tool); } };
+        item.checked = tool == current;
+        item.icon = ToolIconImage(tool);
+        item.shortcut = Info(tool).key;
+        items.push_back(std::move(item));
+
+        // Logic's groups: editing, then the mixing ones, then automation, then the rest
+        if (tool == Tool::Join || tool == Tool::Zoom || tool == Tool::Gain || tool == Tool::AutoCurve)
+            items.push_back({});
+    }
+
+    return items;
+}
+
+void MainWindow::showToolKeys(ToolSlot slot)
+{
+    m_menuKeys = [this, slot](uint32_t code, bool shift){
+        const Tool tool { ToolForKey(code, shift) };
+
+        if (tool == Tool::Count)
+            return false;
+
+        session.setTool(slot, tool);
+        return true;
+    };
+}
+
+void MainWindow::showToolMenu(ToolSlot slot, const CZInputEvent *event)
+{
+    showToolKeys(slot);
+    showItems(toolItems(slot), event);
 }
 
 void MainWindow::showIOMenu(const CZInputEvent *event)
@@ -1288,7 +1600,11 @@ void MainWindow::showSendMenu(const CZInputEvent *event)
     // The empty slot: a new send, to the bus chosen
     if (sendId == 0)
     {
-        showItems(busItems(-1, exclude, [this, trackId](int bus){ session.project.addSend(trackId, bus); }), event);
+        // The aux it feeds shows at the right of the track in the Inspector right away (like Logic's)
+        showItems(busItems(-1, exclude, [this, trackId](int bus){
+            if (const uint64_t sendId { session.project.addSend(trackId, bus) })
+                session.showSend(trackId, sendId);
+        }), event);
         return;
     }
 
@@ -1308,7 +1624,10 @@ void MainWindow::showSendMenu(const CZInputEvent *event)
     items.push_back({ "Bypass", [this, trackId, sendId, bypass = !s->bypass]{ session.project.setSendBypass(trackId, sendId, bypass); }, true, s->bypass });
     items.push_back({});
 
-    for (MenuItem &item : busItems(s->bus, exclude, [this, trackId, sendId](int bus){ session.project.setSendBus(trackId, sendId, bus); }))
+    for (MenuItem &item : busItems(s->bus, exclude, [this, trackId, sendId](int bus){
+             session.project.setSendBus(trackId, sendId, bus);
+             session.showSend(trackId, sendId);
+         }))
         items.push_back(std::move(item));
 
     showItems(items, event);
@@ -1347,7 +1666,152 @@ void MainWindow::setPanels(bool library, bool inspector, bool quickHelp, bool to
 
     m_toolbar.setVisible(toolbar);
     m_controlBar.setPanelsShown(library, inspector, quickHelp, toolbar);
+    storeScreenset();
     updateMenuBar();
+}
+
+void MainWindow::setNotePadShown(bool shown)
+{
+    m_notePadShown = shown;
+    m_notePad.setVisible(shown);
+    m_notePadLine.setVisible(shown);
+    m_controlBar.setNotePadShown(shown);
+    storeScreenset();
+    updateMenuBar();
+}
+
+void MainWindow::openUndoHistory()
+{
+    if (!m_undoHistory)
+    {
+        m_undoHistory = std::make_unique<UndoHistoryWindow>(session);
+        m_undoHistory->setParentToplevel(this);
+        m_undoHistory->onOtherKey = [this](const CZKeyboardKeyEvent &e){ appKey(e); };
+    }
+
+    m_undoHistory->open();
+}
+
+/* ------------------------------------------ Screensets ----------------------------------------- */
+
+Screenset MainWindow::currentLayout() const
+{
+    Screenset set;
+    set.library = m_libraryShown;
+    set.inspector = m_inspectorShown;
+    set.quickHelp = m_quickHelpShown;
+    set.toolbar = m_toolbarShown;
+    set.notePad = m_notePadShown;
+    set.pane = m_mixer.visible() ? Screenset::Pane::Mixer : m_pianoRoll.visible() ? Screenset::Pane::Editor : Screenset::Pane::None;
+
+    if (set.pane == Screenset::Pane::Mixer)
+        set.paneHeight = m_mixer.layout().height().value;
+    else if (set.pane == Screenset::Pane::Editor)
+        set.paneHeight = m_pianoRoll.layout().height().value;
+
+    set.pxPerSecond = session.pxPerSecond;
+    return set;
+}
+
+void MainWindow::storeScreenset()
+{
+    if (m_applyingScreenset)
+        return;
+
+    Project &p { session.project };
+    auto &sets { p.screensets() };
+    const auto it { sets.find(p.screenset()) };
+
+    // A locked one stays as it was saved
+    if (it != sets.end() && it->second.locked)
+        return;
+
+    Screenset set { currentLayout() };
+    set.name = it != sets.end() ? it->second.name : ScreensetName(p.screenset());
+
+    if (it == sets.end())
+        sets[p.screenset()] = std::move(set);
+    else if (!(it->second == set))
+        it->second = std::move(set);
+}
+
+void MainWindow::recallScreenset(int number)
+{
+    Project &p { session.project };
+
+    if (number == p.screenset())
+    {
+        // A locked one comes back as it was
+        if (const auto it { p.screensets().find(number) }; it != p.screensets().end() && it->second.locked)
+            applyScreenset(it->second);
+
+        return;
+    }
+
+    storeScreenset();
+    p.setScreenset(number);
+
+    if (const auto it { p.screensets().find(number) }; it != p.screensets().end())
+        applyScreenset(it->second);
+    else
+        storeScreenset(); // A new one, as the window is
+
+    updateMenuBar();
+}
+
+void MainWindow::applyScreenset(const Screenset &set)
+{
+    m_applyingScreenset = true;
+    setPanels(set.library, set.inspector, set.quickHelp, set.toolbar);
+    setNotePadShown(set.notePad);
+    setMixerShown(set.pane == Screenset::Pane::Mixer);
+    setEditorShown(set.pane == Screenset::Pane::Editor);
+
+    if (set.paneHeight > 0.f)
+    {
+        if (set.pane == Screenset::Pane::Mixer)
+            m_mixer.layout().setHeight(std::max(set.paneHeight, m_mixer.minHeight()));
+        else if (set.pane == Screenset::Pane::Editor)
+            m_pianoRoll.layout().setHeight(std::max(set.paneHeight, 200.f));
+    }
+
+    if (set.pxPerSecond > 0.0 && set.pxPerSecond != session.pxPerSecond)
+        session.setZoom(set.pxPerSecond, 0.0);
+
+    m_applyingScreenset = false;
+    updateMenuBar();
+}
+
+void MainWindow::showCurrentScreenset()
+{
+    Project &p { session.project };
+
+    if (const auto it { p.screensets().find(p.screenset()) }; it != p.screensets().end())
+        applyScreenset(it->second);
+    else
+        storeScreenset();
+
+    updateMenuBar();
+}
+
+void MainWindow::askScreensetName(const std::string &title, const std::string &name, std::function<void(const std::string&)> then)
+{
+    later([this, title, name, then]{
+        m_dialog = std::make_unique<MDialog>(title, "");
+        auto &input { m_dialog->own(std::make_unique<AKTextInput>("Name", &m_dialog->content)) };
+        input.setText(name);
+        input.editor.selectAll();
+        input.onSubmit.subscribe(m_dialog.get(), [this](const std::string &){ m_dialog->accept(); });
+        input.onCancel.subscribe(m_dialog.get(), [this]{ m_dialog->reject(); });
+        m_dialog->addButton("Cancel", MDialog::Role::Cancel);
+        m_dialog->addButton("OK", MDialog::Role::Default, [this, &input, then]{
+            const std::string chosen { input.text() };
+            later([then, chosen]{ then(chosen); });
+            return true;
+        });
+        m_dialog->open(*this);
+        input.focus();
+    });
 }
 
 void MainWindow::updateToolbar()
@@ -1373,6 +1837,7 @@ void MainWindow::setMixerShown(bool shown)
     m_splitter.setVisible(shown || m_pianoRoll.visible());
     m_controlBar.setMixerShown(shown);
     m_controlBar.setEditorShown(m_pianoRoll.visible());
+    storeScreenset();
     updateMenuBar();
 }
 
@@ -1386,6 +1851,7 @@ void MainWindow::setEditorShown(bool shown)
     m_controlBar.setMixerShown(m_mixer.visible());
     m_controlBar.setEditorShown(shown);
     session.focus = shown ? Session::Focus::PianoRoll : Session::Focus::Tracks;
+    storeScreenset();
     updateMenuBar();
 }
 
@@ -1436,6 +1902,7 @@ void MainWindow::newProject()
     state.tracks.emplace_back(std::move(track));
     session.project.reset(std::move(state), {});
     session.setScroll(0.0, 0.0);
+    showCurrentScreenset(); // Screenset 1: the window as it is
     updateTitle();
 }
 
@@ -1483,6 +1950,7 @@ void MainWindow::openProject(const fs::path &chosen)
         session.locate(0);
         session.project.reset(std::move(result->state), path);
         session.setScroll(0.0, 0.0);
+        showCurrentScreenset();
         updateTitle();
         addRecent(path);
 
@@ -1653,7 +2121,7 @@ void MainWindow::importMidiFiles(std::vector<fs::path> &files, int64_t frame, bo
         alert(made ? "Some MIDI files couldn’t be imported." : "The MIDI file couldn’t be imported.", errors);
 }
 
-void MainWindow::importFiles(const std::vector<fs::path> &files, uint64_t trackId, int64_t frame)
+void MainWindow::importFiles(const std::vector<fs::path> &files, uint64_t trackId, int64_t frame, bool atEnd)
 {
     struct Result
     {
@@ -1676,9 +2144,10 @@ void MainWindow::importFiles(const std::vector<fs::path> &files, uint64_t trackI
             else
                 result->errors += (result->errors.empty() ? "" : "\n") + file.filename().string() + ": " + error;
         }
-    }, [this, result, trackId, frame]{
+    }, [this, result, trackId, frame, atEnd]{
         auto &p { session.project };
         int64_t at { std::max<int64_t>(0, frame) };
+        bool first { true };
 
         for (const auto &source : result->sources)
         {
@@ -1687,6 +2156,12 @@ void MainWindow::importFiles(const std::vector<fs::path> &files, uint64_t trackI
             // Without a track (or if it's gone meanwhile, or it's an aux): a new one for each file, all at the same place
             const Track *target { p.track(trackId) };
             const bool onTrack { target && target->kind == Track::Kind::Audio };
+
+            // Below the last track (each new one after the one before)
+            if (!onTrack && atEnd && first && !p.tracks().empty())
+                p.selectTrack(p.tracks().back().id);
+
+            first = false;
 
             if (!onTrack)
                 track = p.addTrack(source->name).id;
@@ -1893,20 +2368,8 @@ static std::string ReadAll(int fd, int timeoutMs) noexcept
     return data;
 }
 
-void MainWindow::handleDrop(MDNDOffer &offer, const SkPoint &pos)
+static std::vector<fs::path> ParseUriList(const std::string &list)
 {
-    if (!offer.hasMimeType("text/uri-list"))
-        return;
-
-    const int fd { offer.receive("text/uri-list") };
-
-    if (fd < 0)
-        return;
-
-    const std::string list { ReadAll(fd, 1000) };
-    ::close(fd);
-    offer.finish();
-
     std::vector<fs::path> files;
     size_t start { 0 };
 
@@ -1930,6 +2393,25 @@ void MainWindow::handleDrop(MDNDOffer &offer, const SkPoint &pos)
             files.emplace_back(std::move(path));
     }
 
+    return files;
+}
+
+void MainWindow::handleDrop(MDNDOffer &offer, const SkPoint &pos)
+{
+    if (!offer.hasMimeType("text/uri-list"))
+        return;
+
+    const int fd { offer.receive("text/uri-list") };
+
+    if (fd < 0)
+        return;
+
+    const std::string list { ReadAll(fd, 1000) };
+    ::close(fd);
+    offer.finish();
+
+    std::vector<fs::path> files { ParseUriList(list) };
+
     if (files.empty())
         return;
 
@@ -1941,29 +2423,189 @@ void MainWindow::handleDrop(MDNDOffer &offer, const SkPoint &pos)
         return;
     }
 
-    // On the workspace: where it was dropped (below the last track: new tracks). Elsewhere: the
-    // selected track, at the playhead.
+    // Where the preview showed them: on the track under the pointer (or the selected one, at the
+    // playhead, off the workspace), new tracks below the last one
+    auto &p { session.project };
+    int index;
+    int64_t frame;
+    dropTarget(pos, index, frame);
+    const uint64_t track { index >= 0 && index < int(p.tracks().size()) ? p.tracks()[size_t(index)].id : 0 };
+
+    if (!p.tracks().empty() && std::any_of(files.begin(), files.end(), [](const fs::path &f){ return IsMidiFile(f); }))
+        p.selectTrack(p.tracks().back().id);
+
+    importMidiFiles(files, frame);
+
+    if (!files.empty())
+        importFiles(files, track, frame, true);
+}
+
+
+
+void MainWindow::dropTarget(const SkPoint &pos, int &trackIndex, int64_t &frame)
+{
+    // On the workspace: where the pointer is (below the last track: new tracks). Elsewhere: the
+    // selected track, at the playhead
     const SkIRect ws { m_tracks.workspaceRect() };
     const SkPoint local { pos.x() - SkIntToScalar(ws.x() - worldRect().x()), pos.y() - SkIntToScalar(ws.y() - worldRect().y()) };
-    auto &p { session.project };
+    const auto &p { session.project };
 
     if (local.x() >= 0.f && local.y() >= 0.f && local.x() < ws.width() && local.y() < ws.height())
     {
-        const int index { m_tracks.workspace().trackAt(local.y()) };
-        const uint64_t track { index >= 0 && index < int(p.tracks().size()) ? p.tracks()[index].id : 0 };
-        const int64_t frame { session.snapFrame(session.xToFrame(local.x())) };
-        importMidiFiles(files, frame);
-
-        if (!files.empty())
-            importFiles(files, track, frame);
+        trackIndex = m_tracks.workspace().trackAt(local.y());
+        frame = std::max<int64_t>(0, session.snapFrame(session.xToFrame(local.x())));
     }
     else
     {
-        importMidiFiles(files, session.playhead());
-
-        if (!files.empty())
-            importFiles(files, p.selectedTrackId(), session.playhead());
+        trackIndex = p.trackIndex(p.selectedTrackId());
+        frame = session.playhead();
     }
+
+    if (trackIndex >= int(p.tracks().size()))
+        trackIndex = -1;
+}
+
+void MainWindow::dragEntered(MDNDOffer &offer)
+{
+    m_dropFiles.clear();
+    const uint32_t serial { ++m_dropSerial };
+
+    if (!offer.hasMimeType("text/uri-list"))
+        return;
+
+    // The files: asked for now, while it's dragged (the source sends them as it would on a drop)
+    const int fd { offer.receive("text/uri-list") };
+
+    if (fd < 0)
+        return;
+
+    const std::string list { ReadAll(fd, 300) };
+    ::close(fd);
+    const std::vector<fs::path> files { ParseUriList(list) };
+
+    // A project isn't placed anywhere
+    if (std::error_code ec; files.empty() || files.front().extension() == Project::Extension || fs::is_directory(files.front(), ec))
+        return;
+
+    for (const fs::path &f : files)
+    {
+        DropFile d;
+        d.path = f;
+        d.midi = IsMidiFile(f);
+        m_dropFiles.push_back(std::move(d));
+    }
+
+    // How long each is, off the main thread (ffprobe may be needed)
+    auto measured { std::make_shared<std::vector<DropFile>>(m_dropFiles) };
+    const int rate { session.project.sampleRate() };
+
+    m_dropProbe.run([measured, rate]{
+        for (DropFile &d : *measured)
+        {
+            if (d.midi)
+            {
+                MidiFileData data;
+                std::string error;
+
+                if (!ReadMidiFile(d.path, data, error))
+                    continue;
+
+                // As importMidi() makes them: whole bars of the file's signature
+                const int64_t ticksPerBar { std::max<int64_t>(1, Ppq * 4 * data.sigNum / std::max(1, data.sigDen)) };
+                d.tempo = data.tempo;
+
+                for (const auto &t : data.tracks)
+                {
+                    int64_t end { 0 };
+
+                    for (const auto &n : t.notes)
+                        end = std::max(end, n.end());
+
+                    d.names.push_back(t.name.empty() ? d.path.stem().string() : t.name);
+                    d.lengths.push_back(std::max<int64_t>(1, (end + ticksPerBar - 1) / ticksPerBar) * ticksPerBar);
+                }
+
+                d.known = !d.lengths.empty();
+                continue;
+            }
+
+            int fileRate;
+            int64_t frames;
+
+            if (ReadAudioFileLength(d.path, fileRate, frames))
+            {
+                d.names.push_back(d.path.stem().string());
+                d.lengths.push_back(fileRate == rate ? frames : int64_t(std::llround(double(frames) * double(rate) / double(fileRate))));
+                d.known = true;
+            }
+        }
+    }, [this, measured, serial]{
+        // Still the same drag
+        if (serial != m_dropSerial || m_dropFiles.size() != measured->size())
+            return;
+
+        m_dropFiles = std::move(*measured);
+        updateDropPreview(m_dropPos);
+    });
+}
+
+void MainWindow::updateDropPreview(const SkPoint &pos)
+{
+    m_dropPos = pos;
+
+    if (m_dropFiles.empty())
+    {
+        m_tracks.workspace().setDropPreview({});
+        return;
+    }
+
+    const Project &p { session.project };
+    int index;
+    int64_t frame;
+    dropTarget(pos, index, frame);
+
+    const int count { int(p.tracks().size()) };
+    const Track *target { index >= 0 ? &p.tracks()[size_t(index)] : nullptr };
+    const bool onTrack { target && target->kind == Track::Kind::Audio };
+    const bool empty { std::all_of(p.tracks().begin(), p.tracks().end(), [](const Track &t){ return t.regions.empty(); }) };
+    int newTrack { count };
+    int color { p.tracks().empty() ? 0 : p.tracks().back().color + 1 };
+    std::vector<Workspace::DropRegion> regions;
+
+    // MIDI files first (as they're imported): a new instrument track for each of their tracks
+    for (const DropFile &d : m_dropFiles)
+        if (d.midi && d.known)
+            for (size_t k = 0; k < d.lengths.size(); k++)
+            {
+                // A project without regions takes the file's tempo
+                const double framesPerTick { empty ? double(p.sampleRate()) * 60.0 / (d.tempo * double(Ppq)) : p.framesPerTick() };
+                regions.push_back({ newTrack++, frame, int64_t(std::llround(double(d.lengths[k]) * framesPerTick)), d.names[k],
+                                    Theme::ColorsFull[color++ % Theme::ColorCount] });
+            }
+
+    // Audio files: one after another on an audio track, else a new track each, at the same place
+    int64_t at { frame };
+
+    for (const DropFile &d : m_dropFiles)
+        if (!d.midi && d.known)
+        {
+            if (onTrack)
+            {
+                regions.push_back({ index, at, d.lengths.front(), d.names.front(), Theme::ColorsFull[target->color % Theme::ColorCount] });
+                at += d.lengths.front();
+            }
+            else
+                regions.push_back({ newTrack++, frame, d.lengths.front(), d.names.front(), Theme::ColorsFull[color++ % Theme::ColorCount] });
+        }
+
+    m_tracks.workspace().setDropPreview(std::move(regions));
+}
+
+void MainWindow::endDropPreview()
+{
+    m_dropFiles.clear();
+    m_dropSerial++;
+    m_tracks.workspace().setDropPreview({});
 }
 
 }

@@ -7,7 +7,9 @@
 #include <CZ/Core/CZSignal.h>
 #include <filesystem>
 #include <algorithm>
+#include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,6 +21,37 @@ struct MidiFileData;
 
 inline constexpr float DefaultTrackHeight { 64.f }, MinTrackHeight { 48.f }, MaxTrackHeight { 400.f };
 inline constexpr float AutoLaneMinHeight { 86.f }; ///< Lanes while automation is shown (their headers have one more row)
+
+/// A grid of the Region inspector's Quantize menu (Logic's): a step in ticks, and a second one
+/// for the mixed grids ("1/16 & 1/24": the nearest point of either). Ticks 0: Off.
+struct QuantizeGrid
+{
+    const char *name;
+    int64_t ticks, alt;
+};
+
+inline constexpr QuantizeGrid QuantizeGrids[] {
+    { "Off", 0, 0 },
+    { "1/1 Note", Ppq * 4, 0 }, { "1/2 Note", Ppq * 2, 0 }, { "1/4 Note", Ppq, 0 }, { "1/8 Note", Ppq / 2, 0 },
+    { "1/16 Note", Ppq / 4, 0 }, { "1/32 Note", Ppq / 8, 0 }, { "1/64 Note", Ppq / 16, 0 },
+    { "1/3 Note", Ppq * 4 / 3, 0 }, { "1/6 Note", Ppq * 2 / 3, 0 }, { "1/12 Note", Ppq / 3, 0 },
+    { "1/24 Note", Ppq / 6, 0 }, { "1/48 Note", Ppq / 12, 0 }, { "1/96 Note", Ppq / 24, 0 },
+    { "1/8 & 1/12", Ppq / 2, Ppq / 3 }, { "1/16 & 1/12", Ppq / 4, Ppq / 3 }, { "1/16 & 1/24", Ppq / 4, Ppq / 6 },
+};
+inline constexpr int QuantizeGridCount { int(std::size(QuantizeGrids)) };
+
+/// The Dynamics menu: how much the differences in velocity grow (Fixed: every note at 64).
+inline constexpr const char *DynamicsNames[] { "Fixed", "25%", "50%", "75%", "88%", "100%", "113%", "125%", "150%", "175%", "200%", "300%", "400%" };
+inline constexpr float DynamicsValues[] { 0.f, .25f, .5f, .75f, .875f, 1.f, 1.125f, 1.25f, 1.5f, 1.75f, 2.f, 3.f, 4.f };
+inline constexpr int DynamicsDefault { 5 };
+
+/// The Gate Time menu: how long notes last (Fix: very short, Legato: up to the next one).
+inline constexpr const char *GateNames[] { "Fix", "25%", "50%", "75%", "88%", "100%", "113%", "125%", "150%", "175%", "200%", "Legato" };
+inline constexpr float GateValues[] { 0.f, .25f, .5f, .75f, .875f, 1.f, 1.125f, 1.25f, 1.5f, 1.75f, 2.f, -1.f };
+inline constexpr int GateDefault { 5 };
+
+/// What a region's fade-out does (Logic's Type): a fade-out, or a crossfade with the region right after it.
+enum class FadeType : uint8_t { Out, Crossfade, EqualPower, SCurve };
 
 /**
  * @brief A region: a piece of a Source on an audio track, or notes on a software instrument track
@@ -42,6 +75,29 @@ struct Region
     bool selected { false };
     bool loop { false };    ///< Repeats until the next region of its track, or the project's end
     int64_t loopSpan { 0 }; ///< Looped by hand: how far from its start it repeats (0: as far as it can)
+
+    /* The Region inspector's parameters: how it plays (its content stays as it is) */
+    bool muted { false };   ///< Silent (the Mute tool, ⌃M)
+    bool locked { false };  ///< Lock Time Position: it can't be moved
+    int color { -1 };       ///< Its own color (index into the palette), -1: its track's
+    int64_t delay { 0 };    ///< Plays this many ticks later (earlier if negative)
+
+    // MIDI regions
+    int transpose { 0 };    ///< Semitones
+    int velocity { 0 };     ///< Added to every note's velocity (-99 … 99)
+    int dynamics { DynamicsDefault }; ///< Index into DynamicsValues
+    int gate { GateDefault };         ///< Index into GateValues
+    int quantize { 0 };     ///< Index into QuantizeGrids
+    int qSwing { 50 };      ///< Percent: every second grid point later (over 50) or earlier
+    int qStrength { 100 };  ///< Percent of the way to the grid
+    int64_t qRange { 0 };   ///< Ticks: positive, only notes farther than it are moved; negative, only nearer ones
+    int64_t qFlam { 0 };    ///< Ticks between the notes of a chord (up: positive, down: negative)
+
+    // Audio regions
+    int64_t fadeIn { 0 }, fadeOut { 0 }; ///< Frames
+    int fadeInCurve { 0 }, fadeOutCurve { 0 }; ///< -99 … 99: concave … convex
+    FadeType fadeOutType { FadeType::Out };
+    bool reverse { false };
 
     int64_t end() const noexcept { return position + length; }
 };
@@ -86,7 +142,8 @@ struct Send
  */
 struct Track
 {
-    enum class Kind : uint8_t { Audio, Aux, Instrument };
+    /// Folder: the main track of a folder stack (no regions, no audio: its controls are a VCA).
+    enum class Kind : uint8_t { Audio, Aux, Instrument, Folder };
 
     uint64_t id { 0 };
     Kind kind { Kind::Audio };
@@ -101,6 +158,11 @@ struct Track
     bool recordEnabled { false };   ///< Armed (R): Record records their input (audio tracks) or what MIDI keyboards play (instrument tracks)
     bool inputMonitoring { false }; ///< Their input is heard (I): MIDI keyboards play instrument tracks with it even if they aren't selected
     float height { DefaultTrackHeight }; ///< Of its lane in the Tracks area, in points
+    std::vector<int> groups;    ///< The Mixer groups it's in (their ids)
+    uint64_t stack { 0 };       ///< A subtrack of a track stack: its main track (right above its subtracks)
+    bool stackOpen { true };    ///< A stack's main track: its subtracks are shown
+    bool groove { false };      ///< The groove track (one at most): the tracks matching it play with its timing
+    bool matchGroove { false }; ///< Its MIDI regions play with the groove track's timing
     std::vector<Region> regions; ///< Sorted by position
     std::vector<PluginSlot> plugins; ///< Inserts, in the order the audio goes through them
     std::vector<Send> sends;
@@ -115,6 +177,8 @@ struct Track
     bool autoSubLanesOpen { false };
     bool autoDisplayOff { false };    ///< Its lane shows no automation (Display Off)
 
+    std::string notes; ///< Its Note Pad (Logic's track notes). Not part of the undo history
+
     AutoLane *lane(const AutoTarget &target) noexcept;
     const AutoLane *lane(const AutoTarget &target) const noexcept { return const_cast<Track*>(this)->lane(target); }
 
@@ -124,6 +188,7 @@ struct Track
     Region *region(uint64_t regionId) noexcept;
     bool aux() const noexcept { return kind == Kind::Aux; }
     bool instrumentTrack() const noexcept { return kind == Kind::Instrument; }
+    bool folder() const noexcept { return kind == Kind::Folder; }
 
     /// Audio tracks with an input and software instrument tracks: they can record (and show R and I).
     bool canRecord() const noexcept { return recordsAudio() || kind == Kind::Instrument; }
@@ -135,12 +200,47 @@ struct Track
     bool takes(const Region &r) const noexcept { return kind == Kind::Instrument ? r.midi : kind == Kind::Audio && !r.midi; }
 };
 
+/**
+ * @brief A Mixer group (Logic's): changing one of its channels changes the others (each keeping
+ *        its difference: volume and pan move by as much). Its settings say what's linked.
+ */
+struct Group
+{
+    int id { 1 };               ///< 1 … 64: "Group 1"
+    std::string name;
+    bool on { true };
+    bool editing { true };      ///< Editing (Selection): a region selected selects theirs in the same range
+    bool automation { true };   ///< Automation Mode
+    bool volume { true }, mute { true }, pan { false }, solo { true }, record { false };
+    bool sends { false };       ///< Send levels, send by send
+    bool operator==(const Group &) const = default;
+};
+
+/**
+ * @brief A screenset (Logic's): a layout of the main window, recalled with the number keys 1 … 9.
+ *        Changes to the layout go into the screenset shown, unless it's locked.
+ */
+struct Screenset
+{
+    std::string name;
+    bool locked { false };
+    bool library { false }, inspector { true }, quickHelp { false }, toolbar { false }, notePad { false };
+    enum class Pane : uint8_t { None, Mixer, Editor };
+    Pane pane { Pane::None }; ///< Below the Tracks area
+    float paneHeight { 0.f }; ///< Its height (0: as it is)
+    double pxPerSecond { 0.0 }; ///< The Tracks area's zoom (0: as it is)
+    bool operator==(const Screenset &) const = default;
+};
+
 /// What undo and redo restore, and what a project file holds.
 struct ProjectState
 {
     int sampleRate { 48000 };
     double tempo { 120.0 };
     int sigNum { 4 }, sigDen { 4 };
+    int keyRoot { 0 };     ///< The key signature's tonic: 0 C, 1 C♯ … 11 B
+    bool keyMinor { false };
+    int endBars { 0 };     ///< Project End, in bars (0: MinEndBars). Never before the last region's end
     std::vector<Track> tracks;
     std::vector<Track> auxes; ///< In the Mixer, after the tracks
     float masterGainDb { 0.f };
@@ -148,6 +248,13 @@ struct ProjectState
     bool cycle { false };
     int64_t cycleStart { 0 }, cycleEnd { 0 };
     bool autoView { false }; ///< Automation shown in the Tracks area (A)
+    std::vector<Group> groups;
+    bool groupsActive { true }; ///< Mix › Groups Active (⇧G): off, no group links anything
+
+    /* Not part of the undo history (undo keeps them as they are) */
+    std::string notes;                     ///< The project's Note Pad
+    std::map<int, Screenset> screensets;   ///< By number (1 … 99)
+    int screenset { 1 };                   ///< The one shown
 };
 
 /**
@@ -173,7 +280,8 @@ public:
         Routing   = 1 << 9, ///< Formats, inputs and outputs
         Notes     = 1 << 10, ///< Notes of MIDI regions added, removed, moved or changed (or selected)
         Automation = 1 << 11, ///< Automation points, modes or the lanes shown
-        Everything = 0xFFF
+        NotePad   = 1 << 12, ///< Project or track notes
+        Everything = 0x1FFF
     };
 
     Project() noexcept;
@@ -202,6 +310,25 @@ public:
     void setTempo(double bpm) noexcept;
     void setSignature(int num, int den) noexcept;
 
+    /// The key signature (Logic's LCD shows it under the time signature: "Cmaj"). An undo step.
+    void setKey(int root, bool minor);
+
+    /// "C major", "F♯ minor" (@p shortForm: "Cmaj", "F♯min").
+    static std::string KeyName(int root, bool minor, bool shortForm = false);
+
+    /// Sets Project End to @p bars bars (0: the default, MinEndBars). An undo step.
+    void setProjectEnd(int bars);
+
+    /// Project End in bars, as loopLimit() places it (never before the last region's end).
+    int projectEndBars() const noexcept;
+
+    /**
+     * @brief Converts the project to @p rate (44100, 48000, 88200, 96000…): every position, length,
+     *        fade and automation point keeps its time, the audio is resampled and the instruments
+     *        and plug-ins are loaded again at the new rate. An undo step.
+     */
+    void setSampleRate(int rate);
+
     /// MIDI time: frames in a tick at the tempo, and the conversions.
     double framesPerTick() const noexcept { return m_state.sampleRate * 60.0 / (m_state.tempo * double(Ppq)); }
     int64_t ticksToFrames(int64_t ticks) const noexcept { return int64_t(std::llround(double(ticks) * framesPerTick())); }
@@ -214,12 +341,171 @@ public:
     /// Where the last region stops sounding (loops included).
     int64_t length() const noexcept;
 
-    /// The project's end, where loops with no region after them stop: the bar after the last
-    /// region's end, and never before MinEndBars bars.
+    /// The project's end (Project End), where loops with no region after them stop and playback
+    /// does: the bar after the last region's end, and never before endBars (or MinEndBars) bars.
     int64_t loopLimit() const noexcept;
 
     /// Where @p region stops sounding: its end, or if it's looped, the next region of @p track (or loopLimit()).
     int64_t soundingEnd(const Track &track, const Region &region) const noexcept;
+
+    /* Region parameters (Regions.cpp) */
+
+    /**
+     * @brief The groove track's timing: where its notes start (ticks on the timeline), and the
+     *        average offset from the 16th grid at each 16th of a bar. Empty without a groove track.
+     */
+    struct Groove
+    {
+        std::vector<int64_t> onsets; ///< Sorted
+        std::vector<double> slots;   ///< Per 16th of a bar: ticks off the grid (NaN: no note there)
+        bool empty() const noexcept { return onsets.empty(); }
+    };
+
+    Groove groove() const;
+
+    /**
+     * @brief A MIDI region's notes as they play: its Region inspector parameters applied
+     *        (quantize, or the groove track's timing if its track matches it; transpose, velocity,
+     *        dynamics, gate time). In ticks from its content's start, sorted. Its delay isn't in them.
+     */
+    std::vector<Note> playedNotes(const Track &track, const Region &region, const Groove *groove = nullptr) const;
+
+    /// Where a grid point is: @p tick moved to the nearest point of @p grid, with its swing, strength, range.
+    static int64_t QuantizeTick(int64_t tick, const QuantizeGrid &grid, int swing, int strength, int64_t range) noexcept;
+
+    /// The region's delay in frames.
+    int64_t regionDelay(const Region &region) const noexcept { return ticksToFrames(region.delay); }
+
+    /**
+     * @brief Changes regions (the selected ones, or @p ids) with @p edit, as one undo step (none
+     *        with @p undo false: a drag in the Region inspector pushes one when it starts).
+     */
+    void editRegions(const std::vector<uint64_t> &ids, const std::function<void(Track &, Region &)> &edit, bool undo = true);
+
+    /// The ids of the selected regions, in track order.
+    std::vector<uint64_t> selectedRegionIds() const;
+
+    /**
+     * @brief Splits regions at @p frames (those inside them), like the Scissors tool. The pieces
+     *        keep what's selected. One undo step.
+     * @return Whether any was split.
+     */
+    bool splitRegions(const std::vector<uint64_t> &ids, const std::vector<int64_t> &frames);
+
+    /**
+     * @brief Joins regions of the same track into one, from the first one's start to the last
+     *        one's end (the Join tool, ⌃J). MIDI regions take each other's notes; audio regions
+     *        that play one piece of the same file in a row become that piece, others are mixed
+     *        into a new audio file (in the project's Audio Files, or with the recordings of
+     *        projects not saved yet). One undo step.
+     * @return The regions made (0, and @p error, if none could be).
+     */
+    int joinRegions(const std::vector<uint64_t> &ids, std::string &error);
+
+    /// Moves the content inside regions by @p frames, without moving them (the Slip tool): audio
+    /// as far as its file goes. No undo step (pushUndo() first).
+    void slipRegions(const std::vector<uint64_t> &ids, int64_t frames);
+
+    /// Moves a MIDI region's notes by @p ticks, what goes past one end coming back at the other
+    /// (the Rotate tool). No undo step (pushUndo() first).
+    void rotateRegions(const std::vector<uint64_t> &ids, int64_t ticks);
+
+    /// Deletes regions. One undo step.
+    void deleteRegions(const std::vector<uint64_t> &ids);
+
+    /**
+     * @brief Splits the regions of @p tracks at @p from and @p to (a marquee selection's edges).
+     *        One undo step (none with @p undo false).
+     * @return The pieces between them.
+     */
+    std::vector<uint64_t> splitRange(const std::vector<uint64_t> &tracks, int64_t from, int64_t to, bool undo = true);
+
+    /// Deletes what's between @p from and @p to on @p tracks. One undo step.
+    void deleteRange(const std::vector<uint64_t> &tracks, int64_t from, int64_t to);
+
+    /// Only this region is heard (the Solo tool, while it's held), 0: all. Not part of the project.
+    void setSoloRegion(uint64_t id) noexcept;
+    uint64_t soloRegion() const noexcept { return m_soloRegion; }
+    void renameRegion(uint64_t id, const std::string &name);
+
+    /* Track stacks (Stacks.cpp) */
+
+    /// The main track of a stack: a folder track, or an aux among the tracks (a summing stack's).
+    bool stackMain(const Track &t) const noexcept;
+    bool summingStack(const Track &t) const noexcept { return t.aux() && trackIndex(t.id) >= 0; }
+    /// A stack's subtracks, in order.
+    std::vector<uint64_t> subtracks(uint64_t mainId) const;
+    /// Hidden in the Tracks area: in a stack that's closed.
+    bool trackHidden(const Track &t) const noexcept;
+
+    /**
+     * Logic's Create Track Stack: the tracks (in their order, gathered under the first) become the
+     * subtracks of a new main track. Folder: a VCA over them. Summing: an aux playing a free bus,
+     * their outputs sent to it. Tracks already in a stack leave it (stacks don't nest). One undo
+     * step; the main track selected. 0 if none can.
+     */
+    uint64_t createStack(std::vector<uint64_t> ids, bool summing);
+    /// Flatten Stack: the subtracks become normal tracks (a summing stack's back to its output), the main track goes.
+    void flattenStack(uint64_t mainId);
+    /**
+     * Moves tracks (the selected ones, dragged by a header) together, in their order, to @p gap:
+     * the place between tracks (0: above the first, the count: below the last). A main track
+     * takes its subtracks. Between a stack's subtracks (or right under its open main track, if it
+     * has subtracks) they join that stack; elsewhere they leave theirs. One undo step.
+     */
+    void moveTracks(std::vector<uint64_t> ids, int gap);
+
+    /// The stack a track dropped at @p gap goes into (0: none).
+    uint64_t stackAtGap(int gap) const noexcept;
+
+    /// Shows or hides a stack's subtracks (@p all: every stack's).
+    void setStackOpen(uint64_t mainId, bool open, bool all = false);
+
+    /* Several tracks selected (Shift- or ⌃-click on headers) besides the selected one */
+
+    /// The selected tracks, in their order: the selected one, and those added to it.
+    std::vector<uint64_t> selectedTrackIds() const;
+    bool trackSelected(uint64_t id) const noexcept;
+    /// Adds a track to the selection, or takes it out (⌃-click).
+    void toggleTrackSelected(uint64_t id) noexcept;
+
+    /**
+     * Shift-click: selects the tracks from the selected one (where the range starts, and stays the
+     * selected one) to @p id, in their order (the tracks, then the auxes, as the Mixer shows them).
+     * Hidden subtracks in between are left out.
+     */
+    void selectTrackRange(uint64_t id) noexcept;
+
+    /* Groups (Groups.cpp) */
+
+    const std::vector<Group> &groups() const noexcept { return m_state.groups; }
+    const Group *group(int id) const noexcept;
+
+    /// A new group ("Group N"), its id. One undo step.
+    int addGroup();
+    void setGroupSettings(const Group &group);
+    void deleteGroup(int id);
+    /// Puts a channel in a group, or takes it out (and out of all of them with @p id 0).
+    void setTrackGroup(uint64_t trackId, int id, bool member);
+    bool groupsActive() const noexcept { return m_state.groupsActive; }
+    void setGroupsActive(bool active);
+
+    /// The Group Clutch (G held, or toggled): while it's on, no group links anything. Not saved.
+    bool groupClutch { false };
+
+    /// The channels a change of @p trackId reaches through its groups that link @p setting (not itself).
+    std::vector<uint64_t> groupMates(uint64_t trackId, bool Group::*setting) const;
+
+    /**
+     * The channels a change of @p trackId reaches: its group mates linking @p setting (none if
+     * it's null), and, if it's one of several selected tracks, the other selected ones (Logic's:
+     * mute, solo, a fader… of one changes them all; volume and pan by as much).
+     */
+    std::vector<uint64_t> linkedTracks(uint64_t trackId, bool Group::*setting) const;
+
+    /// Sets the groove track (0: none). One undo step.
+    void setGrooveTrack(uint64_t id);
+    void setMatchGroove(uint64_t id, bool match);
 
     static constexpr int MinEndBars { 128 };
 
@@ -231,7 +517,17 @@ public:
     Track &addTrack(const std::string &name = {}, Track::Kind kind = Track::Kind::Audio, const std::string &patch = {});
     void removeTrack(uint64_t id);
     void renameTrack(uint64_t id, const std::string &name);
+    /// Moves a track to @p toIndex among the tracks (an aux: among the auxes). One undo step.
     void moveTrack(uint64_t id, int toIndex);
+
+    /**
+     * @brief A copy of a track below it, selected (like Logic's New Track with Duplicate Settings,
+     *        ⌃D): its kind, format, routing, color, mixer settings, instrument, plug-ins (each a
+     *        new one, with the same state) and sends. With @p content (Duplicate Track with Content,
+     *        ⌃⌥⇧D) its regions and automation too. Named after it, numbered. One undo step.
+     * @return The new track's id, or 0 (no such track, or an aux).
+     */
+    uint64_t duplicateTrack(uint64_t id, bool content);
 
     /// The height of a track's lane (every track's with @p all). Not an undo step.
     void setTrackHeight(uint64_t id, float height, bool all = false) noexcept;
@@ -425,6 +721,9 @@ public:
     /// the automation row of its header while automation is shown.
     float laneHeight(const Track &track) const noexcept
     {
+        if (track.stack && trackHidden(track))
+            return 0.f;
+
         return m_state.autoView ? std::max(track.height, AutoLaneMinHeight) : track.height;
     }
 
@@ -482,7 +781,7 @@ public:
     /// gray, but doesn't play. One undo step.
     void setAutoLaneOff(uint64_t trackId, const AutoTarget &target, bool off);
 
-    /// A track's lane shows no automation (Display Off, ⇧⌘Y), or shows its parameter again.
+    /// A track's lane shows no automation (Display Off, ⌃⇧Y), or shows its parameter again.
     void setAutoDisplayOff(uint64_t trackId, bool off) noexcept;
 
     /// The track automation under a region, moved with it (Settings › Automation › Move Track
@@ -534,12 +833,58 @@ public:
 
     /* ------------------------------------------- Undo ------------------------------------------ */
 
-    /// Remembers the current state as an undo step. Call it before changing regions or tracks by hand.
-    void pushUndo();
+    /// Remembers the current state as an undo step. Call it before changing regions or tracks by
+    /// hand. Its name (Undo History) says what changed, found by comparing the states (@p name: given).
+    void pushUndo(const std::string &name = {});
     bool canUndo() const noexcept { return !m_undo.empty(); }
     bool canRedo() const noexcept { return !m_redo.empty(); }
     void undo();
     void redo();
+
+    /// A step of the Undo History: what it did and when, oldest first.
+    struct UndoStep
+    {
+        std::string name;
+        std::chrono::system_clock::time_point time;
+        bool done { true }; ///< Done (undo undoes it), or undone (redo does it again)
+    };
+
+    /// The steps that can be undone, then those that can be redone.
+    std::vector<UndoStep> undoHistory() const;
+
+    /// How many steps are done (the first ones of undoHistory()).
+    size_t undoneTo() const noexcept { return m_undo.size(); }
+
+    /// Undoes or redoes until the first @p done steps of undoHistory() are done (a click in the Undo History).
+    void undoTo(size_t done);
+
+    /// Forgets every step (Edit › Delete Undo History): nothing can be undone or redone.
+    void clearUndoHistory();
+
+    /// What a step changed, as Logic names it ("Move Regions"): @p before and @p after compared.
+    static std::string DescribeChange(const ProjectState &before, const ProjectState &after);
+
+    /// The name of the step undo would undo ("Move Regions"), empty if none.
+    std::string undoName() const;
+    std::string redoName() const;
+
+    /* ----------------------------------------- Note Pad ---------------------------------------- */
+
+    /// The project's notes (Note Pad › Project). Not an undo step.
+    void setNotes(const std::string &text);
+
+    /// A track's notes (Note Pad › Track). Not an undo step.
+    void setTrackNotes(uint64_t trackId, const std::string &text);
+
+    /* ---------------------------------------- Screensets --------------------------------------- */
+
+    /// The screensets, changed in place by the window (not an undo step, nor an unsaved change).
+    std::map<int, Screenset> &screensets() noexcept { return m_state.screensets; }
+    int screenset() const noexcept { return m_state.screenset; }
+    void setScreenset(int number) noexcept { m_state.screenset = number; }
+
+    /// The screensets as they were when the project was opened or saved (Revert to Saved).
+    const std::map<int, Screenset> &savedScreensets() const noexcept { return m_savedScreensets; }
 
     /* ------------------------------------------- File ------------------------------------------ */
 
@@ -588,16 +933,37 @@ public:
 private:
     void syncParams() noexcept;
     void sortRegions(Track &track) noexcept;
+    /// Splits the region @p index of @p track at @p frame (inside it): the right piece is a new region after it.
+    bool splitRegion(Track &track, size_t index, int64_t frame);
     void cutUnder(Track &track, const std::vector<uint64_t> &ids);
     void restore(ProjectState &&state);
 
     ProjectState m_state;
     uint64_t m_selectedTrack { 0 };
+    uint64_t m_soloRegion { 0 };
+    bool m_linking { false };
+    std::vector<uint64_t> m_moreTracks; ///< Selected with the selected one
+    /// After tracks moved, came or went: the stacks' subtracks right under their main tracks (one
+    /// moved out of the range leaves; a track moved between subtracks joins), and a summing stack's
+    /// subtracks going to its bus (those leaving to Stereo Out).
+    void fixStacks();
+    /// Puts a track in a stack (0: none), a summing stack's bus as its output (Stereo Out leaving one).
+    void setTrackStack(Track &t, uint64_t stack); ///< Changing a channel's group mates (they don't link back)
     uint64_t m_nextId { 1 };
     std::filesystem::path m_path;
     bool m_dirty { false };
-    std::vector<ProjectState> m_undo, m_redo;
+    /// A state of the history, with the step that goes from it to the next one (undo) or came to
+    /// it from the one before (redo): its time, and its name if it was given.
+    struct UndoState
+    {
+        ProjectState state;
+        std::chrono::system_clock::time_point time;
+        std::string name;
+    };
+
+    std::vector<UndoState> m_undo, m_redo;
     int m_undoHeld { 0 }; ///< importMidi(): one step for many changes
+    std::map<int, Screenset> m_savedScreensets;
     std::vector<Region> m_clipboard;
     std::vector<std::string> m_pluginErrors;
     void loadPlugins(std::vector<PluginSlot> &slots);

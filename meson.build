@@ -72,6 +72,9 @@ core_sources = files(
     'src/Audio/MidiInput.cpp',
     'src/Model/Automation.cpp',
     'src/Model/Project.cpp',
+    'src/Model/Regions.cpp',
+    'src/Model/Groups.cpp',
+    'src/Model/Stacks.cpp',
     'src/Model/Settings.cpp',
     'src/Plugins/ClapHost.cpp',
 )

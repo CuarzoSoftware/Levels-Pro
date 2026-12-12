@@ -185,6 +185,27 @@ private:
 };
 
 /**
+ * @brief A channel strip's Group slot, between its output and automation slots (Logic's): the
+ *        Mixer groups it's in ("Group 1", or "1, 2"). A click opens the menu: No Group, the groups
+ *        (Shift: in several), a new one, Open Group Settings, Groups Active.
+ */
+class GroupSlot final : public Canvas
+{
+public:
+    static constexpr float Height { 17.f };
+    GroupSlot(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
+    void sync() noexcept { redraw(); }
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+
+private:
+    Session &m_session;
+    uint64_t m_id;
+};
+
+/**
  * @brief A channel strip of the mixer: a track's, or the master's (Stereo Out: trackId 0).
  *
  * From top to bottom: the input slot, the Audio FX slots, the sends, the output slot, icon, pan knob, the fader's gain and the peak level (click it to clear it),
@@ -206,22 +227,32 @@ public:
 
     /// Where its parts are (global coordinates, in points): the middle of a row (of the first one
     /// of the inserts and sends), and the fader's box. For the Mixer's label column.
-    struct Rows { float input, inserts, sends, output, automation, pan, values; SkRect fader; };
+    struct Rows { float input, inserts, sends, output, group, automation, pan, values; SkRect fader; };
     Rows rows() const noexcept;
+
+    /// Dragged sideways by its name, icon or an empty spot (like Logic's): the Mixer shows where it
+    /// would go (@p done false, with the pointer's x in the window) and moves it there when it's
+    /// let go (@p done true). Not set: it isn't dragged (Stereo Out, the Inspector's).
+    std::function<void(float x, bool done)> onReorder;
 
 protected:
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
 
 private:
     std::shared_ptr<ChannelParams> params() noexcept;
     Session &m_session;
     uint64_t m_id;
     bool m_inInspector;
+    bool m_pressed { false }, m_dragging { false };
+    bool m_selectOnRelease { false };
+    float m_pressX { 0.f };
 
     IOSlot m_inputSlot { m_session, m_id, true, this };
     InsertSlots m_inserts { m_session, m_id, this };
     SendSlots m_sends { m_session, m_id, this, m_inInspector };
     IOSlot m_outputSlot { m_session, m_id, false, this };
+    GroupSlot m_groupSlot { m_session, m_id, this };
     AutoModeSlot m_autoSlot { m_session, m_id, this };
     TrackIcon m_icon { this };
     CZ::AKContainer m_panBox { YGFlexDirectionRow, false, this };
@@ -296,6 +327,13 @@ private:
     MixerLabels m_labels { m_master, &m_body };        // Moved before the strips
     CZ::AKSolidColor m_labelsDivider { Theme::Divider, &m_body };
     std::vector<std::unique_ptr<ChannelStrip>> m_strips;
+
+    // A strip being dragged to another place (among the tracks', or the auxes')
+    ReorderOverlay m_reorder { &m_body };
+    float m_reorderGrab { 0.f };
+    int reorderGap(uint64_t trackId, float x, int &from, int &count) const noexcept;
+    void showReorder(uint64_t trackId, float x) noexcept;
+    void endReorder(uint64_t trackId, float x) noexcept;
 };
 
 }

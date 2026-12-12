@@ -9,11 +9,38 @@ Record Enable and Input Monitoring buttons of its track headers and channel stri
 *Recording project settings*, *Make tracks ready for recording*, *Use input monitoring*,
 *Record sound from a microphone*, *Use the metronome*).
 
+## The Project Settings window
+
+File › Project Settings… (⌥P), like Logic's: what's saved with the project, as opposed to the
+Settings window's. A toolbar picks the pane; its title is the pane shown.
+
+```
+            (⏻) General   (speaker) Audio
+
+        Tempo: [⌄ 120.0 ⌃] bpm          Sample Rate: [48 kHz     ⌃⌄]
+Time Signature: [4 ⌃⌄] / [4 ⌃⌄]
+ Key Signature: [A ⌃⌄] [minor ⌃⌄]   Playback Volume: ----o---- [-4.5] dB
+   Project End: [⌄ 129 ⌃] bar
+```
+
+- **Tempo** and **Time Signature**: the LCD's, here with steppers and menus (Shift-click: tenths
+  of a bpm; double-click: 120).
+- **Key Signature**: the tonic and major or minor. The LCD shows it under the time signature
+  ("Amin"). An undo step, saved in the project file (`"key": "A minor"`).
+- **Project End**: the bar where playback stops (not while recording, nor with the cycle on) and
+  where looped regions with nothing after them stop repeating. 129 (128 bars) by default, never
+  before the end of the last region. Shift-click: ten bars; double-click: the default.
+- **Sample Rate** (Audio): 44.1 to 192 kHz. Changing it converts the project in one undo step:
+  positions, lengths, fades, automation and the cycle keep their time, the audio is resampled,
+  and the instruments and plug-ins are loaded again at the new rate (with their settings).
+- **Playback Volume** (Audio): the Stereo Out's fader, from -∞ to +6 dB.
+
 ## The Settings window
 
-Opened with ⌘, (File › Settings…), the bar's app menu (Levels Pro › Settings…), or
+Opened with ⌃, (File › Settings…), the bar's app menu (Levels Pro › Settings…), or
 Record › Audio Settings…, Recording Settings… and MIDI Settings…. Its title is the pane shown. A
-toolbar picks the pane (MIDI, its inputs: see [midi.md](midi.md#midi-keyboards)):
+toolbar picks the pane (General, below; MIDI, its inputs: see [midi.md](midi.md#midi-keyboards);
+Automation: see [automation.md](automation.md)):
 
 ```
      ( 🔊 Audio )  ( ● Recording )  ( ⦿ MIDI )
@@ -29,6 +56,13 @@ toolbar picks the pane (MIDI, its inputs: see [midi.md](midi.md#midi-keyboards))
 
 Labels are right aligned with a colon, controls start at a common column, popups are Logic's
 (the arrows on a blue square). Settings are kept in `~/.config/levels-pro/settings.json`.
+
+### General
+
+- **Editing › Right Mouse Button**: what a right-click does in the Tracks area (see
+  [tracks-area.md](tracks-area.md#right-mouse-button)). A line under it says what the choice does.
+- **Catch**: *When playback starts* and *When the playhead is moved* turn the Catch of the Tracks
+  area and of the Piano Roll on (both on by default).
 
 ### Audio › Devices
 

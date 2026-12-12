@@ -63,6 +63,8 @@ private:
     size_t m_barDigits { 3 }; // The captions sit under the numbers: they move when it gets wider
     double m_tempo { 120.0 }, m_dragTempo { 120.0 };
     int m_sigNum { 4 }, m_sigDen { 4 };
+    int m_keyRoot { 0 };
+    bool m_keyMinor { false };
     float m_dragY { 0.f };
     bool m_draggingTempo { false };
     Digits m_digits { *this };
@@ -71,7 +73,7 @@ private:
 /**
  * @brief The control bar: the Mixer's button, the transport, the LCD and the master volume.
  *
- * [ (library)(inspector)(?)(toolbar) (mixer)    (<<)(>>)(stop)(play)(rec)(cycle)  [ LCD ] (1234)(metronome)   (==master volume==o) ]
+ * [ (library)(inspector)(?)(toolbar) (mixer)    (<<)(>>)(stop)(play)(rec)(cycle)  [ LCD ] (1234)(metronome)   (==master volume==o) (note pad) ]
  */
 class ControlBar final : public CZ::AKSolidColor
 {
@@ -86,6 +88,9 @@ public:
 
     /// Lights the buttons of the panels shown.
     void setPanelsShown(bool library, bool inspector, bool quickHelp, bool toolbar) noexcept;
+
+    /// Lights the Note Pad's button while it's shown.
+    void setNotePadShown(bool shown) noexcept { m_notePad.setOn(shown); }
 
 private:
     void sync() noexcept;
@@ -117,6 +122,8 @@ private:
 
     CZ::AKContainer m_rightBox { YGFlexDirectionRow, false, this };
     VolumeSlider m_master { &m_rightBox };
+    CZ::AKRoundSolidColor m_rightPlate; // Logic's buttons at the right end: the Note Pad's
+    Button m_notePad { Button::Icon::NotePad, &m_rightPlate };
     CZ::AKSolidColor m_line { Theme::ControlBarLine, this };
 };
 

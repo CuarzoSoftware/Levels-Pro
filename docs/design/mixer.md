@@ -31,7 +31,7 @@ selects its track (lighter, like its header).
 ## Label column
 
 At the left of the strips, like Logic's, a column names each row, right aligned beside it: Input,
-Audio FX, Sends, Output, Pan, dB. Beside the faders it has their scale: 6, 3, 0, 3, 6, 10, 15, 20,
+Audio FX, Sends, Output, Group, Automation, Pan, dB. Beside the faders it has their scale: 6, 3, 0, 3, 6, 10, 15, 20,
 30, 40, ∞ (dB above and below 0, without signs), a brighter tick at 0. It doesn't scroll with the
 strips. It reads where the rows are from Stereo Out's strip, so it follows the rows as they grow.
 
@@ -104,6 +104,22 @@ Menus of the I/O and send slots open below them; the strip's own right-click men
 Presses reach a node's parents too: the strip opens its track menu only when the press wasn't on a
 slot or the name. They open on the next tick: Marco's window closes its popups on a press, and the press
 that asks for a menu reaches the window after the view that handled it.
+
+## Groups (Logic's)
+
+Below the output slot, the **Group** slot: the groups the channel is in. Its menu: No Group, each
+group (Shift: in several), "Group N: (new)", Open Group Settings, Groups Active. Changing a channel
+changes the others of its groups as their settings say (Group Settings, in the Inspector): volume
+and pan by as much (each keeps its difference), mute, solo, record, automation mode, send levels
+(the same send, by its place), and Editing: selecting a region selects the others' regions in the
+same range. **G** (the Group Clutch) turns the links off while it's on; **⇧G** turns all groups on
+or off. Groups are saved with the project.
+
+## Track stacks
+
+A summing stack's main track is an aux among the tracks' strips (its input is the stack's bus); a
+folder stack's has only its fader, pan, Group slot, M and S: a VCA over its subtracks. Both have
+the stack icon.
 
 ## Controls
 

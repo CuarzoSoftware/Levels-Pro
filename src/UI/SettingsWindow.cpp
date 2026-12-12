@@ -4,6 +4,7 @@
 #include <CZ/Core/Events/CZPointerButtonEvent.h>
 #include <CZ/Core/Events/CZPointerMoveEvent.h>
 #include <CZ/skia/core/SkPathBuilder.h>
+#include <CZ/skia/core/SkRRect.h>
 #include <linux/input-event-codes.h>
 #include <algorithm>
 #include <cmath>
@@ -27,7 +28,7 @@ static constexpr int MaxDelay { 2000 }; // Samples, either way
 SettingsView::SettingsView(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
 {
     layout().setFlex(1.f);
-    QuickHelp::Set(this, "Settings", "Audio: the devices Levels Pro plays and records through, and how inputs are monitored. Recording: the files recordings are saved as, and the count-in. MIDI: the keyboards and controllers that play the selected track. Automation: what happens to track automation when regions move, how points snap, and what Touch, Latch and Write record.");
+    QuickHelp::Set(this, "Settings", "General: what the right mouse button does in the Tracks area, and when Catch turns on. Audio: the devices Levels Pro plays and records through, and how inputs are monitored. Recording: the files recordings are saved as, and the count-in. MIDI: the keyboards and controllers that play the selected track. Automation: what happens to track automation when regions move, how points snap, and what Touch, Latch and Write record.");
 }
 
 void SettingsView::show(Pane pane) noexcept
@@ -65,7 +66,7 @@ void SettingsView::select(Pane pane, Tab tab) noexcept
     m_tab = tab;
 
     if (onTitle)
-        onTitle(pane == Pane::Audio ? "Audio" : pane == Pane::Recording ? "Recording" : pane == Pane::Midi ? "MIDI" : "Automation");
+        onTitle(pane == Pane::General ? "General" : pane == Pane::Audio ? "Audio" : pane == Pane::Recording ? "Recording" : pane == Pane::Midi ? "MIDI" : "Automation");
 
     redraw();
 }
@@ -103,10 +104,11 @@ SettingsView::Rects SettingsView::rects(const SkSize &s) const noexcept
 {
     Rects r;
     const float cx { s.width() * 0.5f };
-    r.audio = SkRect::MakeXYWH(cx - 162.f, 6.f, 72.f, ToolbarHeight - 12.f);
-    r.recording = SkRect::MakeXYWH(cx - 84.f, 6.f, 72.f, ToolbarHeight - 12.f);
-    r.midi = SkRect::MakeXYWH(cx - 6.f, 6.f, 72.f, ToolbarHeight - 12.f);
-    r.automation = SkRect::MakeXYWH(cx + 72.f, 6.f, 84.f, ToolbarHeight - 12.f);
+    r.generalPane = SkRect::MakeXYWH(cx - 201.f, 6.f, 72.f, ToolbarHeight - 12.f);
+    r.audio = SkRect::MakeXYWH(cx - 123.f, 6.f, 72.f, ToolbarHeight - 12.f);
+    r.recording = SkRect::MakeXYWH(cx - 45.f, 6.f, 72.f, ToolbarHeight - 12.f);
+    r.midi = SkRect::MakeXYWH(cx + 33.f, 6.f, 72.f, ToolbarHeight - 12.f);
+    r.automation = SkRect::MakeXYWH(cx + 111.f, 6.f, 84.f, ToolbarHeight - 12.f);
     r.devices = SkRect::MakeXYWH(cx - 90.f, ToolbarHeight + 16.f, 90.f, 22.f);
     r.general = SkRect::MakeXYWH(cx, ToolbarHeight + 16.f, 90.f, 22.f);
 
@@ -127,6 +129,11 @@ SettingsView::Rects SettingsView::rects(const SkSize &s) const noexcept
     r.bitDepth = SkRect::MakeXYWH(ControlLeft, y + 30.f + RowStep, 170.f, 24.f);
     r.countIn = SkRect::MakeXYWH(ControlLeft, y + 30.f + RowStep * 3.f + 30.f, 78.f, 24.f);
     r.countInBars = SkRect::MakeXYWH(ControlLeft + 82.f, y + 30.f + RowStep * 3.f + 30.f, 100.f, 24.f);
+
+    // General
+    r.rightButton = SkRect::MakeXYWH(ControlLeft, y + 30.f, 230.f, 24.f);
+    r.catchPlay = SkRect::MakeXYWH(ControlLeft, y + 122.f, 260.f, 22.f);
+    r.catchMove = SkRect::MakeXYWH(ControlLeft, y + 148.f, 260.f, 22.f);
 
     // Automation: a row each, the stepper's arrows either side of its value (like Logic's)
     const float a { y + 14.f };
@@ -254,6 +261,27 @@ static std::string SnapGridTitle(int note, bool triplet)
     return "1/" + std::to_string(note) + (triplet ? " T" : "");
 }
 
+// Logic's General pane glyph: a switch
+static void DrawSwitchGlyph(SkCanvas &c, float cx, float cy, SkColor color)
+{
+    SkPaint pen;
+    pen.setAntiAlias(true);
+    pen.setColor(color);
+    pen.setStyle(SkPaint::kStroke_Style);
+    pen.setStrokeWidth(1.8f);
+    c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(cx - 12.f, cy - 6.f, 24.f, 12.f), 6.f, 6.f), pen);
+    SkPaint knob { pen };
+    knob.setStyle(SkPaint::kFill_Style);
+    c.drawCircle(cx + 6.f, cy, 4.f, knob);
+}
+
+static const char *RightButtonTitle(Settings::RightButton b)
+{
+    using RB = Settings::RightButton;
+    return b == RB::Tool ? "Is Assignable to a Tool" : b == RB::ToolMenu ? "Opens Tool Menu" :
+           b == RB::ToolAndShortcutMenu ? "Opens Tool and Shortcut Menu" : "Opens Shortcut Menu";
+}
+
 static void DrawSpeaker(SkCanvas &c, float cx, float cy, SkColor color)
 {
     SkPaint fill;
@@ -285,9 +313,10 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
     FillRect(c, SkRect::MakeWH(s.width(), ToolbarHeight), 0xFF2E2E2E);
     FillRect(c, SkRect::MakeXYWH(0.f, ToolbarHeight, s.width(), 1.f), Divider);
 
-    for (const Pane pane : { Pane::Audio, Pane::Recording, Pane::Midi, Pane::Automation })
+    for (const Pane pane : { Pane::General, Pane::Audio, Pane::Recording, Pane::Midi, Pane::Automation })
     {
-        const SkRect button { pane == Pane::Audio ? r.audio : pane == Pane::Recording ? r.recording : pane == Pane::Midi ? r.midi : r.automation };
+        const SkRect button { pane == Pane::General ? r.generalPane : pane == Pane::Audio ? r.audio : pane == Pane::Recording ? r.recording :
+                              pane == Pane::Midi ? r.midi : r.automation };
         const bool shown { m_pane == pane };
 
         if (shown)
@@ -295,7 +324,9 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
 
         const SkColor glyph { shown ? SkColor(0xFF4FA3FF) : Glyph };
 
-        if (pane == Pane::Audio)
+        if (pane == Pane::General)
+            DrawSwitchGlyph(c, button.centerX(), button.top() + 18.f, glyph);
+        else if (pane == Pane::Audio)
             DrawSpeaker(c, button.centerX(), button.top() + 18.f, glyph);
         else if (pane == Pane::Midi)
             DrawMidiPlug(c, button.centerX(), button.top() + 18.f, glyph);
@@ -309,7 +340,7 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
             c.drawCircle(button.centerX(), button.top() + 18.f, 9.f, ring);
         }
 
-        DrawText(c, pane == Pane::Audio ? "Audio" : pane == Pane::Recording ? "Recording" : pane == Pane::Midi ? "MIDI" : "Automation",
+        DrawText(c, pane == Pane::General ? "General" : pane == Pane::Audio ? "Audio" : pane == Pane::Recording ? "Recording" : pane == Pane::Midi ? "MIDI" : "Automation",
                  button.centerX(), button.bottom() - 6.f, small, shown ? Text : TextSecondary, Align::Center);
     }
 
@@ -396,6 +427,8 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
     }
     else if (m_pane == Pane::Automation)
         drawAutomation(c, s, r);
+    else if (m_pane == Pane::General)
+        drawGeneral(c, s, r);
     else if (m_pane == Pane::Midi)
     {
         // Inputs: a list, a checkbox per input
@@ -466,6 +499,9 @@ void SettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
     const auto in = [&p](const SkRect &rect){ return rect.contains(p.x(), p.y()); };
     Settings &st { m_session.settings };
 
+    if (in(r.generalPane))
+        return select(Pane::General, m_tab);
+
     if (in(r.audio))
         return select(Pane::Audio, m_tab);
 
@@ -477,6 +513,18 @@ void SettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (in(r.automation))
         return select(Pane::Automation, m_tab);
+
+    if (m_pane == Pane::General)
+    {
+        if (pressGeneral(p, r))
+        {
+            m_session.settings.save();
+            m_session.onSettingsChanged.notify();
+            redraw();
+        }
+
+        return;
+    }
 
     if (m_pane == Pane::Automation)
     {
@@ -627,6 +675,87 @@ void SettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
         showMenu(items, r.countInBars);
     }
+}
+
+void SettingsView::drawGeneral(SkCanvas &c, const SkSize &s, const Rects &r)
+{
+    const Settings &st { m_session.settings };
+    const SkFont label { Font(12.f) }, small { Font(11.f) }, bold { Font(12.f, Weight::Semibold) };
+    const auto rowLabel { [&](const char *text, const SkRect &row){
+        DrawText(c, text, LabelRight, CenterBaseline(label, row.top(), row.height()), label, Text, Align::Right);
+    } };
+
+    DrawText(c, "Editing", 24.f, contentTop() + 10.f, bold, Text);
+    rowLabel("Right Mouse Button:", r.rightButton);
+    DrawPopup(c, r.rightButton, RightButtonTitle(st.rightButton));
+
+    const char *what { nullptr }, *more { nullptr };
+
+    switch (st.rightButton)
+    {
+    case Settings::RightButton::Tool:
+        what = "A right-click in the Tracks area uses the Right-click tool,";
+        more = "chosen in the third Tool menu of the Tracks area's bar.";
+        break;
+    case Settings::RightButton::ToolMenu:
+        what = "A right-click in the Tracks area opens the Tool menu at the";
+        more = "pointer: the tool chosen becomes the Left-click tool.";
+        break;
+    case Settings::RightButton::ShortcutMenu:
+        what = "A right-click opens the shortcut menu of what's under the pointer.";
+        break;
+    case Settings::RightButton::ToolAndShortcutMenu:
+        what = "A right-click in the Tracks area opens the Tool menu and, below";
+        more = "it, the shortcut menu of what's under the pointer.";
+        break;
+    }
+
+    DrawText(c, what, ControlLeft, r.rightButton.bottom() + 16.f, small, TextSecondary);
+
+    if (more)
+        DrawText(c, more, ControlLeft, r.rightButton.bottom() + 31.f, small, TextSecondary);
+
+    DrawText(c, "Catch", 24.f, r.catchPlay.top() - 12.f, bold, Text);
+    rowLabel("Catch:", r.catchPlay);
+    DrawCheckbox(c, r.catchPlay, st.catchOnPlay, "When playback starts");
+    DrawCheckbox(c, r.catchMove, st.catchOnMove, "When the playhead is moved");
+
+    const float y { r.catchMove.bottom() + 18.f };
+    DrawText(c, "Catch makes the Tracks area and the Piano Roll follow the playhead (their Catch buttons, or `).", 24.f, y, small, TextSecondary);
+    DrawText(c, "Scrolling one of them by hand while playing turns its Catch off; these turn it on again.", 24.f, y + 15.f, small, TextSecondary);
+    (void)s;
+}
+
+bool SettingsView::pressGeneral(const SkPoint &p, const Rects &r)
+{
+    const auto in = [&p](const SkRect &rect){ return rect.contains(p.x(), p.y()); };
+    Settings &st { m_session.settings };
+    using RB = Settings::RightButton;
+
+    if (in(r.rightButton) && showMenu)
+    {
+        std::vector<MenuItem> items;
+
+        for (const RB b : { RB::Tool, RB::ToolMenu, RB::ShortcutMenu, RB::ToolAndShortcutMenu })
+            items.push_back({ RightButtonTitle(b), [this, b]{
+                m_session.settings.rightButton = b;
+                m_session.settings.save();
+                m_session.onSettingsChanged.notify();
+                redraw();
+            }, true, st.rightButton == b });
+
+        showMenu(items, r.rightButton);
+        return false;
+    }
+
+    if (in(r.catchPlay))
+        st.catchOnPlay = !st.catchOnPlay;
+    else if (in(r.catchMove))
+        st.catchOnMove = !st.catchOnMove;
+    else
+        return false;
+
+    return true;
 }
 
 void SettingsView::drawAutomation(SkCanvas &c, const SkSize &s, const Rects &r)

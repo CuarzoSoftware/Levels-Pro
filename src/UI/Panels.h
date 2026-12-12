@@ -4,6 +4,8 @@
 #include <UI/MixerView.h>
 #include <UI/QuickHelp.h>
 #include <UI/Session.h>
+#include <UI/RegionInspector.h>
+#include <UI/GroupInspector.h>
 #include <UI/Widgets/Controls.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
@@ -105,10 +107,12 @@ private:
     QuickHelpView m_help { this };
     CZ::AKSolidColor m_helpLine { Theme::Divider, this };
     CZ::AKContainer m_stripsBox { YGFlexDirectionColumn, false, this };
+    RegionInspector m_region { m_session, &m_stripsBox };
+    GroupInspector m_group { m_session, &m_stripsBox };
     CZ::AKSolidColor m_trackHeader { Theme::PanelHeader, &m_stripsBox };
     CZ::AKText m_trackTitle { "", &m_trackHeader };
     CZ::AKSolidColor m_headerLine { Theme::Divider, &m_stripsBox };
-    CZ::AKContainer m_strips { YGFlexDirectionRow, false, &m_stripsBox };
+    CZ::AKContainer m_strips { YGFlexDirectionRow, true, &m_stripsBox }; // Clipped: short of room, the strips lose their top, not cover the Region inspector
     CZ::AKSolidColor m_trackSlot { Theme::Strip, &m_strips }; // Where the selected track's strip goes
     CZ::AKSolidColor m_stripsDivider { Theme::Divider, &m_strips };
     std::unique_ptr<ChannelStrip> m_track, m_dest; // The selected channel, and where it goes (an aux or Stereo Out)
@@ -135,6 +139,9 @@ public:
 
     /// Greys out the buttons of the commands that can't run now, lights the ones that are on.
     void update(const std::function<bool(const std::string&)> &enabled, const std::function<bool(const std::string&)> &on) noexcept;
+
+    /// Tooltips for the buttons whose command has a key (@p shortcut: a command's, "" if none).
+    void setTips(const std::function<std::string(const std::string&)> &shortcut) noexcept;
 
 private:
     std::vector<Item> m_items;

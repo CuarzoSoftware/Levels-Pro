@@ -5,6 +5,9 @@
 #include <cstring>
 #include <memory>
 #include <spawn.h>
+#include <fcntl.h>
+#include <cerrno>
+#include <cstdlib>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -340,6 +343,138 @@ bool ReadWithFFmpeg(const fs::path &path, AudioData &out, std::string &error)
     return ok;
 }
 
+}
+
+bool ReadAudioFileLength(const fs::path &path, int &sampleRate, int64_t &frames)
+{
+    sampleRate = 0;
+    frames = 0;
+
+    if (File file; (file.f = fopen(path.c_str(), "rb")))
+    {
+        uint8_t hdr[12];
+        fseeko(file.f, 0, SEEK_END);
+        const int64_t total { int64_t(ftello(file.f)) };
+        rewind(file.f);
+
+        if (file.read(hdr, 12) && memcmp(hdr, "RIFF", 4) == 0 && memcmp(hdr + 8, "WAVE", 4) == 0)
+        {
+            int blockAlign { 0 };
+
+            for (uint8_t ch[8]; file.read(ch, 8);)
+            {
+                const uint32_t size { LE32(ch + 4) };
+
+                if (memcmp(ch, "fmt ", 4) == 0)
+                {
+                    uint8_t fmt[16];
+
+                    if (size < 16 || !file.read(fmt, 16))
+                        break;
+
+                    sampleRate = int(LE32(fmt + 4));
+                    blockAlign = LE16(fmt + 12);
+                    file.skip(int64_t(size) - 16 + (size & 1));
+                }
+                else if (memcmp(ch, "data", 4) == 0)
+                {
+                    // Streamed files may have a zero or bogus size: up to the end of the file
+                    const int64_t left { total - int64_t(ftello(file.f)) };
+                    const int64_t data { size == 0 || int64_t(size) > left ? left : int64_t(size) };
+
+                    if (blockAlign > 0 && sampleRate > 0)
+                        frames = data / blockAlign;
+
+                    return frames > 0;
+                }
+                else if (!file.skip(int64_t(size) + (size & 1)))
+                    break;
+            }
+
+            return false;
+        }
+
+        if (memcmp(hdr, "FORM", 4) == 0 && (memcmp(hdr + 8, "AIFF", 4) == 0 || memcmp(hdr + 8, "AIFC", 4) == 0))
+        {
+            for (uint8_t ch[8]; file.read(ch, 8);)
+            {
+                const uint32_t size { BE32(ch + 4) };
+
+                if (memcmp(ch, "COMM", 4) == 0)
+                {
+                    uint8_t comm[18];
+
+                    if (size < 18 || !file.read(comm, 18))
+                        break;
+
+                    frames = BE32(comm + 2);
+                    sampleRate = int(std::lround(Extended(comm + 8)));
+                    return frames > 0 && sampleRate > 0;
+                }
+
+                if (!file.skip(int64_t(size) + (size & 1)))
+                    break;
+            }
+
+            return false;
+        }
+    }
+
+    // Anything else: its duration, as ffprobe reads it (no shell: the path is passed as it is)
+    int out[2];
+
+    if (pipe2(out, O_CLOEXEC) != 0)
+        return false;
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
+    const std::string in { path.string() };
+    const char *argv[] { "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate:format=duration",
+                         "-of", "default=noprint_wrappers=1", in.c_str(), nullptr };
+    pid_t pid {};
+    const bool spawned { posix_spawnp(&pid, "ffprobe", &actions, nullptr, const_cast<char *const *>(argv), environ) == 0 };
+    posix_spawn_file_actions_destroy(&actions);
+    close(out[1]);
+    std::string text;
+
+    if (spawned)
+    {
+        char buf[512];
+
+        for (ssize_t n; (n = read(out[0], buf, sizeof(buf))) > 0 || (n < 0 && errno == EINTR);)
+            if (n > 0)
+                text.append(buf, size_t(n));
+
+        int status { 0 };
+
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    }
+
+    close(out[0]);
+    double seconds { 0.0 };
+
+    for (size_t at { 0 }; at < text.size();)
+    {
+        size_t end { text.find('\n', at) };
+
+        if (end == std::string::npos)
+            end = text.size();
+
+        const std::string line { text.substr(at, end - at) };
+        at = end + 1;
+
+        if (line.rfind("sample_rate=", 0) == 0)
+            sampleRate = std::atoi(line.c_str() + 12);
+        else if (line.rfind("duration=", 0) == 0)
+            seconds = std::atof(line.c_str() + 9);
+    }
+
+    if (sampleRate <= 0 || !(seconds > 0.0))
+        return false;
+
+    frames = int64_t(std::llround(seconds * double(sampleRate)));
+    return frames > 0;
 }
 
 bool ReadAudioFile(const fs::path &path, AudioData &out, std::string &error)

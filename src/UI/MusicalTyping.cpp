@@ -448,7 +448,7 @@ void TypingView::playClicked(int note, float y, const SkRect &key) noexcept
 
 bool TypingView::key(uint32_t code, bool pressed) noexcept
 {
-    // Shortcuts with ⌘ or Option aren't Musical Typing's
+    // Shortcuts with ⌃ or Option aren't Musical Typing's
     if (pressed && (Ctrl() || Alt()))
         return false;
 

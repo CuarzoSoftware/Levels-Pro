@@ -1,12 +1,16 @@
 #include <Model/Project.h>
 #include <Audio/MidiFile.h>
+#include <Audio/AudioFile.h>
+#include <Audio/Source.h>
 #include <Core/Json.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
@@ -59,10 +63,11 @@ int Project::trackIndex(uint64_t id) const noexcept
 
 void Project::selectTrack(uint64_t id) noexcept
 {
-    if (m_selectedTrack == id)
+    if (m_selectedTrack == id && m_moreTracks.empty())
         return;
 
     m_selectedTrack = id;
+    m_moreTracks.clear();
     changed(Selection);
 }
 
@@ -157,7 +162,141 @@ int64_t Project::loopLimit() const noexcept
             end = std::max(end, r.end());
 
     const double bar { framesPerBar() };
-    return int64_t(std::llround(std::max(std::ceil(double(end) / bar), double(MinEndBars)) * bar));
+    const int bars { m_state.endBars > 0 ? m_state.endBars : MinEndBars };
+    return int64_t(std::llround(std::max(std::ceil(double(end) / bar), double(bars)) * bar));
+}
+
+int Project::projectEndBars() const noexcept
+{
+    return int(std::llround(double(loopLimit()) / framesPerBar()));
+}
+
+void Project::setProjectEnd(int bars)
+{
+    bars = std::clamp(bars, 0, 9999);
+
+    if (bars == MinEndBars)
+        bars = 0;
+
+    if (bars == m_state.endBars)
+        return;
+
+    pushUndo();
+    m_state.endBars = bars;
+    changed(Tempo | Regions); // Looped regions may sound longer or shorter
+}
+
+std::string Project::KeyName(int root, bool minor, bool shortForm)
+{
+    static constexpr const char *Names[] { "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B" };
+    const std::string name { Names[std::clamp(root, 0, 11)] };
+    return name + (shortForm ? (minor ? "min" : "maj") : (minor ? " minor" : " major"));
+}
+
+void Project::setKey(int root, bool minor)
+{
+    root = std::clamp(root, 0, 11);
+
+    if (root == m_state.keyRoot && minor == m_state.keyMinor)
+        return;
+
+    pushUndo();
+    m_state.keyRoot = root;
+    m_state.keyMinor = minor;
+    changed(Tempo);
+}
+
+void Project::setSampleRate(int rate)
+{
+    rate = std::clamp(rate, 8000, 384000);
+    const int before { m_state.sampleRate };
+
+    if (rate == before)
+        return;
+
+    pushUndo();
+    const double k { double(rate) / double(before) };
+    const auto convert = [k](int64_t frames){ return int64_t(std::llround(double(frames) * k)); };
+
+    // Each source once, however many regions play it
+    std::unordered_map<const Source*, std::shared_ptr<const Source>> sources;
+
+    const auto resampled = [&](const std::shared_ptr<const Source> &src) -> std::shared_ptr<const Source> {
+        if (!src)
+            return src;
+
+        if (auto it { sources.find(src.get()) }; it != sources.end())
+            return it->second;
+
+        std::vector<std::vector<float>> channels;
+
+        for (int c = 0; c < src->channels; c++)
+            channels.push_back(Resample(src->data[c], before, rate));
+
+        auto out { Source::FromSamples(std::move(channels), rate, src->name) };
+        out->path = src->path;
+        out->fileRate = src->fileRate;
+        sources.emplace(src.get(), out);
+        return out;
+    };
+
+    for (auto *list : { &m_state.tracks, &m_state.auxes })
+        for (Track &t : *list)
+        {
+            for (Region &r : t.regions)
+            {
+                const int64_t start { convert(r.position) };
+                r.length = std::max<int64_t>(1, convert(r.position + r.length) - start);
+                r.position = start;
+                r.offset = convert(r.offset);
+                r.loopSpan = convert(r.loopSpan);
+                r.fadeIn = convert(r.fadeIn);
+                r.fadeOut = convert(r.fadeOut);
+
+                if (!r.midi)
+                    r.source = resampled(r.source);
+            }
+
+            for (AutoLane &l : t.automation)
+                for (AutoPoint &pt : l.points)
+                    pt.frame = convert(pt.frame);
+
+            // Instruments and plug-ins again, at the new rate, as they are now (the undo step
+            // keeps the ones at the old rate)
+            if (t.instrument.instance)
+            {
+                t.instrument.state = t.instrument.instance->saveState();
+                t.instrument.instance.reset();
+            }
+
+            for (PluginSlot &slot : t.plugins)
+                if (slot.instance)
+                {
+                    slot.state = slot.instance->saveState();
+                    slot.instance.reset();
+                }
+        }
+
+    for (PluginSlot &slot : m_state.masterPlugins)
+        if (slot.instance)
+        {
+            slot.state = slot.instance->saveState();
+            slot.instance.reset();
+        }
+
+    m_state.cycleStart = convert(m_state.cycleStart);
+    m_state.cycleEnd = convert(m_state.cycleEnd);
+    m_state.sampleRate = rate;
+
+    for (auto *list : { &m_state.tracks, &m_state.auxes })
+        for (Track &t : *list)
+        {
+            loadInstrument(t);
+            loadPlugins(t.plugins);
+        }
+
+    loadPlugins(m_state.masterPlugins);
+    changed(Everything);
 }
 
 int64_t Project::soundingEnd(const Track &track, const Region &region) const noexcept
@@ -231,9 +370,28 @@ Track &Project::addTrack(const std::string &name, Track::Kind kind, const std::s
         t.name = name.empty() ? "Audio " + std::to_string(m_state.tracks.size() + 1) : name;
 
     // After the selected one, like Logic
-    const int at { trackIndex(m_selectedTrack) };
+    // A subtrack or an open stack's main track selected: in that stack (like Logic). A closed one: after it
+    int at { trackIndex(m_selectedTrack) };
+
+    if (at >= 0)
+    {
+        const Track &sel { m_state.tracks[size_t(at)] };
+        const uint64_t stack { stackMain(sel) && sel.stackOpen ? sel.id : sel.stack };
+
+        if (stack)
+        {
+            t.stack = stack;
+
+            if (const Track *main { track(stack) }; main && main->aux())
+                t.output = main->input;
+        }
+        else if (stackMain(sel))
+            at += int(subtracks(sel.id).size());
+    }
+
     auto it { m_state.tracks.insert(at < 0 ? m_state.tracks.end() : m_state.tracks.begin() + at + 1, std::move(t)) };
     m_selectedTrack = it->id;
+    m_moreTracks.clear();
     syncParams();
     changed(Structure | Selection | Plugins);
     return *it;
@@ -512,7 +670,11 @@ void Project::removeTrack(uint64_t id)
         return;
 
     pushUndo();
+
+    // A stack's main track: the whole stack (Logic's)
+    std::erase_if(m_state.tracks, [id](const Track &t){ return t.stack == id; });
     m_state.tracks.erase(m_state.tracks.begin() + i);
+    std::erase_if(m_moreTracks, [this](uint64_t x){ return !track(x); });
 
     if (m_selectedTrack == id)
         m_selectedTrack = m_state.tracks.empty() ? 0 : m_state.tracks[size_t(std::min<int>(i, int(m_state.tracks.size()) - 1))].id;
@@ -534,17 +696,163 @@ void Project::renameTrack(uint64_t id, const std::string &name)
 
 void Project::moveTrack(uint64_t id, int toIndex)
 {
-    const int from { trackIndex(id) };
-    toIndex = std::clamp(toIndex, 0, int(m_state.tracks.size()) - 1);
+    // A track among the tracks, an aux among the auxes
+    auto &list { std::any_of(m_state.auxes.begin(), m_state.auxes.end(), [id](const Track &t){ return t.id == id; }) ? m_state.auxes : m_state.tracks };
+    const auto it { std::find_if(list.begin(), list.end(), [id](const Track &t){ return t.id == id; }) };
 
-    if (from < 0 || from == toIndex)
+    if (it == list.end())
+        return;
+
+    const int from { int(it - list.begin()) };
+    toIndex = std::clamp(toIndex, 0, int(list.size()) - 1);
+
+    if (from == toIndex)
         return;
 
     pushUndo();
-    Track t { std::move(m_state.tracks[size_t(from)]) };
-    m_state.tracks.erase(m_state.tracks.begin() + from);
-    m_state.tracks.insert(m_state.tracks.begin() + toIndex, std::move(t));
-    changed(Structure | Regions);
+
+    // A stack's main track: with its subtracks, never into another stack
+    if (&list == &m_state.tracks && stackMain(list[size_t(from)]))
+    {
+        const size_t count { 1 + subtracks(id).size() };
+        std::vector<Track> block { std::make_move_iterator(list.begin() + from), std::make_move_iterator(list.begin() + from + long(count)) };
+        list.erase(list.begin() + from, list.begin() + from + long(count));
+        size_t to { size_t(std::clamp(toIndex > from ? toIndex - int(count) + 1 : toIndex, 0, int(list.size()))) };
+
+        while (to < list.size() && list[to].stack)
+            to++;
+
+        list.insert(list.begin() + long(to), std::make_move_iterator(block.begin()), std::make_move_iterator(block.end()));
+    }
+    else
+    {
+        Track t { std::move(list[size_t(from)]) };
+        list.erase(list.begin() + from);
+        list.insert(list.begin() + toIndex, std::move(t));
+    }
+
+    fixStacks();
+    changed(Structure | Regions | Routing);
+}
+
+// "Bass" → "Bass 2", "Audio 3" → "Audio 4": the first number not taken
+static std::string DuplicateName(const std::string &name, const std::vector<Track> &tracks)
+{
+    size_t digits { name.size() };
+
+    while (digits > 0 && std::isdigit(static_cast<unsigned char>(name[digits - 1])))
+        digits--;
+
+    const bool numbered { digits < name.size() && digits > 0 && name[digits - 1] == ' ' };
+    const std::string base { numbered ? name.substr(0, digits - 1) : name };
+    int n { numbered ? std::atoi(name.c_str() + digits) + 1 : 2 };
+
+    const auto taken { [&tracks](const std::string &candidate) {
+        return std::any_of(tracks.begin(), tracks.end(), [&candidate](const Track &t){ return t.name == candidate; });
+    } };
+
+    while (taken(base + " " + std::to_string(n)))
+        n++;
+
+    return base + " " + std::to_string(n);
+}
+
+uint64_t Project::duplicateTrack(uint64_t id, bool content)
+{
+    const int from { trackIndex(id) };
+
+    if (from < 0)
+        return 0;
+
+    pushUndo();
+    const Track &src { m_state.tracks[size_t(from)] };
+    Track t { src };
+    t.id = newId();
+    t.name = DuplicateName(src.name, m_state.tracks);
+    t.recordEnabled = false;
+    t.params = std::make_shared<ChannelParams>();
+
+    // Its own instrument and plug-ins, as the original's are now
+    if (t.instrumentTrack())
+    {
+        if (src.instrument.instance)
+            t.instrument.state = src.instrument.instance->saveState();
+
+        t.instrument.instance = nullptr;
+        loadInstrument(t);
+    }
+
+    std::vector<std::pair<uint64_t, uint64_t>> ids; // Old slot or send id, new one (for automation)
+
+    for (size_t i = 0; i < t.plugins.size(); i++)
+    {
+        PluginSlot &slot { t.plugins[i] };
+        const PluginSlot &old { src.plugins[i] };
+        slot.id = newId();
+        ids.emplace_back(old.id, slot.id);
+
+        if (old.instance)
+            slot.state = old.instance->saveState();
+
+        slot.instance = nullptr;
+    }
+
+    loadPlugins(t.plugins);
+
+    for (Send &s : t.sends)
+    {
+        const uint64_t was { s.id };
+        s.id = newId();
+        s.params = std::make_shared<SendParams>();
+        ids.emplace_back(was, s.id);
+    }
+
+    // Its automation follows the new plug-ins and sends (shown as the original's, played only with its content)
+    const auto remap { [&ids](AutoTarget &target) {
+        if (target.kind != AutoTarget::Kind::Plugin && target.kind != AutoTarget::Kind::Send)
+            return;
+
+        for (const auto &[was, now] : ids)
+            if (target.id == was && target.id != 0)
+            {
+                target.id = now;
+                return;
+            }
+    } };
+
+    remap(t.autoShown);
+
+    for (AutoTarget &target : t.autoSubLanes)
+        remap(target);
+
+    for (AutoLane &l : t.automation)
+    {
+        remap(l.target);
+        l.live = std::make_shared<AutoLive>();
+
+        if (!content)
+            l.points.clear();
+    }
+
+    std::erase_if(t.automation, [](const AutoLane &l){ return l.points.empty(); });
+
+    if (content)
+        for (Region &r : t.regions)
+        {
+            r.id = newId();
+            r.selected = false;
+        }
+    else
+        t.regions.clear();
+
+    // Below the original, selected
+    const uint64_t dupId { t.id };
+    m_state.tracks.insert(m_state.tracks.begin() + from + 1, std::move(t));
+    m_selectedTrack = dupId;
+    clearRegionSelection();
+    syncParams();
+    changed(Structure | Selection | Plugins | Routing | Regions | Automation | MixerCh);
+    return dupId;
 }
 
 /* -------------------------------------------- Mixer -------------------------------------------- */
@@ -615,6 +923,11 @@ const Track *Project::busReceiver(int bus) const noexcept
 {
     for (const Track &a : m_state.auxes)
         if (a.input.kind == Route::Bus && a.input.index == bus)
+            return &a;
+
+    // A summing stack's main track
+    for (const Track &a : m_state.tracks)
+        if (a.aux() && a.input.kind == Route::Bus && a.input.index == bus)
             return &a;
 
     return nullptr;
@@ -801,12 +1114,27 @@ void Project::setSendLevel(uint64_t trackId, uint64_t sendId, float db) noexcept
     if (!s || s->levelDb == db)
         return;
 
+    const float delta { db - s->levelDb };
     s->levelDb = db;
     s->params->gain.store(s->bypass ? 0.f : DbToGain(db));
     changed(MixerCh);
 
     if (controlMoved)
         controlMoved(trackId, { AutoTarget::Kind::Send, sendId }, DbToFader(db));
+
+    // The same send (by its place) of its group's channels, by as much
+    if (!m_linking)
+    {
+        const Track *t { track(trackId) };
+        const auto at { t ? std::find_if(t->sends.begin(), t->sends.end(), [sendId](const Send &x){ return x.id == sendId; }) - t->sends.begin() : -1 };
+        m_linking = true;
+
+        for (const uint64_t mate : groupMates(trackId, &Group::sends))
+            if (const Track *o { track(mate) }; o && at >= 0 && size_t(at) < o->sends.size())
+                setSendLevel(mate, o->sends[size_t(at)].id, o->sends[size_t(at)].levelDb + delta);
+
+        m_linking = false;
+    }
 }
 
 /* ------------------------------------------- Plug-ins ------------------------------------------ */
@@ -1297,8 +1625,11 @@ static void AutomationToJson(const Track &t, Json &jt)
             jp.push((long long)pt.frame);
             jp.push(double(std::round(pt.value * 1e6f) / 1e6f));
 
-            if (pt.curve != 0.f)
+            if (pt.curve != 0.f || pt.step)
                 jp.push(double(pt.curve));
+
+            if (pt.step)
+                jp.push(true);
 
             points.push(std::move(jp));
         }
@@ -1354,6 +1685,7 @@ static void AutomationFromJson(Track &t, const Json &jt)
             pt.frame = std::max<int64_t>(0, int64_t(v[0].number()));
             pt.value = std::clamp(float(v[1].number()), 0.f, 1.f);
             pt.curve = v.size() > 2 ? std::clamp(float(v[2].number()), -1.f, 1.f) : 0.f;
+            pt.step = v.size() > 3 && v[3].boolean();
             l.points.push_back(pt);
         }
 
@@ -1363,6 +1695,60 @@ static void AutomationFromJson(Track &t, const Json &jt)
 }
 
 /// Notes as [start, length, pitch, velocity] (ticks): short enough for thousands of them.
+// The Region inspector's parameters that aren't as they start
+static void RegionParamsToJson(const Region &r, Json &j)
+{
+    const Region d;
+    const auto put { [&j](const char *key, long long value, long long def) { if (value != def) j.set(key, value); } };
+
+    if (r.muted) j.set("muted", true);
+    if (r.locked) j.set("locked", true);
+    if (r.reverse) j.set("reverse", true);
+    put("color", r.color, d.color);
+    put("delay", r.delay, d.delay);
+    put("transpose", r.transpose, d.transpose);
+    put("velocity", r.velocity, d.velocity);
+    put("dynamics", r.dynamics, d.dynamics);
+    put("gate", r.gate, d.gate);
+    put("quantize", r.quantize, d.quantize);
+    put("qSwing", r.qSwing, d.qSwing);
+    put("qStrength", r.qStrength, d.qStrength);
+    put("qRange", r.qRange, d.qRange);
+    put("qFlam", r.qFlam, d.qFlam);
+    put("fadeIn", r.fadeIn, d.fadeIn);
+    put("fadeOut", r.fadeOut, d.fadeOut);
+    put("fadeInCurve", r.fadeInCurve, d.fadeInCurve);
+    put("fadeOutCurve", r.fadeOutCurve, d.fadeOutCurve);
+    put("fadeOutType", int(r.fadeOutType), int(d.fadeOutType));
+}
+
+static void RegionParamsFromJson(const Json &j, Region &r)
+{
+    const Region d;
+    const auto get { [&j](const char *key, long long def, long long lo, long long hi) {
+        return std::clamp<long long>((long long)std::llround(j[key].number(double(def))), lo, hi); } };
+
+    r.muted = j["muted"].boolean();
+    r.locked = j["locked"].boolean();
+    r.reverse = !r.midi && j["reverse"].boolean();
+    r.color = int(get("color", d.color, -1, ColorCount - 1));
+    r.delay = get("delay", 0, -Ppq * 64, Ppq * 64);
+    r.transpose = int(get("transpose", 0, -96, 96));
+    r.velocity = int(get("velocity", 0, -99, 99));
+    r.dynamics = int(get("dynamics", d.dynamics, 0, int(std::size(DynamicsValues)) - 1));
+    r.gate = int(get("gate", d.gate, 0, int(std::size(GateValues)) - 1));
+    r.quantize = int(get("quantize", 0, 0, QuantizeGridCount - 1));
+    r.qSwing = int(get("qSwing", d.qSwing, 0, 100));
+    r.qStrength = int(get("qStrength", d.qStrength, 0, 100));
+    r.qRange = get("qRange", 0, -Ppq * 4, Ppq * 4);
+    r.qFlam = get("qFlam", 0, -Ppq * 4, Ppq * 4);
+    r.fadeIn = get("fadeIn", 0, 0, INT32_MAX);
+    r.fadeOut = get("fadeOut", 0, 0, INT32_MAX);
+    r.fadeInCurve = int(get("fadeInCurve", 0, -99, 99));
+    r.fadeOutCurve = int(get("fadeOutCurve", 0, -99, 99));
+    r.fadeOutType = FadeType(get("fadeOutType", 0, 0, 3));
+}
+
 static Json NotesToJson(const std::vector<Note> &notes)
 {
     Json list { Json::Array() };
@@ -1411,12 +1797,25 @@ void Project::setTrackGain(uint64_t id, float db) noexcept
     if (!t || t->gainDb == db)
         return;
 
+    const float delta { db - t->gainDb };
     t->gainDb = db;
     t->params->gain.store(DbToGain(db));
     changed(MixerCh);
 
     if (controlMoved)
         controlMoved(id, { AutoTarget::Kind::Volume }, DbToFader(db));
+
+    // Its group's channels by as much
+    if (!m_linking)
+    {
+        m_linking = true;
+
+        for (const uint64_t mate : linkedTracks(id, &Group::volume))
+            if (const Track *o { track(mate) })
+                setTrackGain(mate, o->gainDb + delta);
+
+        m_linking = false;
+    }
 }
 
 void Project::setTrackPan(uint64_t id, float pan) noexcept
@@ -1427,12 +1826,24 @@ void Project::setTrackPan(uint64_t id, float pan) noexcept
     if (!t || t->pan == pan)
         return;
 
+    const float delta { pan - t->pan };
     t->pan = pan;
     t->params->pan.store(pan);
     changed(MixerCh);
 
     if (controlMoved)
         controlMoved(id, { AutoTarget::Kind::Pan }, (pan + 1.f) * 0.5f);
+
+    if (!m_linking)
+    {
+        m_linking = true;
+
+        for (const uint64_t mate : linkedTracks(id, &Group::pan))
+            if (const Track *o { track(mate) })
+                setTrackPan(mate, o->pan + delta);
+
+        m_linking = false;
+    }
 }
 
 void Project::setTrackMute(uint64_t id, bool mute) noexcept
@@ -1448,6 +1859,16 @@ void Project::setTrackMute(uint64_t id, bool mute) noexcept
 
     if (controlMoved)
         controlMoved(id, { AutoTarget::Kind::Mute }, mute ? 1.f : 0.f);
+
+    if (!m_linking)
+    {
+        m_linking = true;
+
+        for (const uint64_t mate : linkedTracks(id, &Group::mute))
+            setTrackMute(mate, mute);
+
+        m_linking = false;
+    }
 }
 
 void Project::setTrackRecordEnabled(uint64_t id, bool enabled) noexcept
@@ -1459,6 +1880,16 @@ void Project::setTrackRecordEnabled(uint64_t id, bool enabled) noexcept
 
     t->recordEnabled = enabled;
     changed(Routing);
+
+    if (!m_linking)
+    {
+        m_linking = true;
+
+        for (const uint64_t mate : linkedTracks(id, &Group::record))
+            setTrackRecordEnabled(mate, enabled);
+
+        m_linking = false;
+    }
 }
 
 void Project::setTrackInputMonitoring(uint64_t id, bool monitoring) noexcept
@@ -1470,6 +1901,17 @@ void Project::setTrackInputMonitoring(uint64_t id, bool monitoring) noexcept
 
     t->inputMonitoring = monitoring;
     changed(Routing);
+
+    // The other selected tracks too
+    if (!m_linking)
+    {
+        m_linking = true;
+
+        for (const uint64_t mate : linkedTracks(id, nullptr))
+            setTrackInputMonitoring(mate, monitoring);
+
+        m_linking = false;
+    }
 }
 
 std::vector<uint64_t> Project::recordEnabledTracks() const
@@ -1566,6 +2008,16 @@ void Project::setTrackSolo(uint64_t id, bool solo) noexcept
     t->solo = solo;
     t->params->solo.store(solo);
     changed(MixerCh);
+
+    if (!m_linking)
+    {
+        m_linking = true;
+
+        for (const uint64_t mate : linkedTracks(id, &Group::solo))
+            setTrackSolo(mate, solo);
+
+        m_linking = false;
+    }
 }
 
 void Project::setMasterGain(float db) noexcept
@@ -1713,14 +2165,29 @@ bool Project::hasSelectedRegions() const noexcept
 
 void Project::selectRegion(uint64_t regionId, bool add) noexcept
 {
+    const Region *picked {};
+    uint64_t pickedTrack { 0 };
+
     for (auto &t : m_state.tracks)
         for (auto &r : t.regions)
         {
             if (r.id == regionId)
+            {
                 r.selected = add ? !r.selected : true;
+                picked = &r;
+                pickedTrack = t.id;
+            }
             else if (!add)
                 r.selected = false;
         }
+
+    // Groups with Editing (Selection): the regions of the others in the same range too
+    if (picked)
+        for (const uint64_t mate : groupMates(pickedTrack, &Group::editing))
+            if (Track *o { track(mate) })
+                for (Region &r : o->regions)
+                    if (r.position < picked->end() && r.end() > picked->position)
+                        r.selected = picked->selected;
 
     changed(Selection);
 }
@@ -1786,16 +2253,7 @@ bool Project::splitAt(int64_t frame)
                 undoPushed = true;
             }
 
-            Region right { r };
-            right.id = newId();
-            right.offset += frame - r.position;
-            right.length = r.end() - frame;
-            right.position = frame;
-            right.loopSpan = r.loopSpan > 0 ? std::max<int64_t>(1, r.loopSpan - (frame - r.position)) : 0;
-            r.loop = false; // The first piece ends where the second starts
-            r.loopSpan = 0;
-            r.length = frame - r.position;
-            t.regions.insert(t.regions.begin() + long(i) + 1, std::move(right));
+            splitRegion(t, i, frame);
             i++;
         }
     }
@@ -1804,6 +2262,37 @@ bool Project::splitAt(int64_t frame)
         changed(Regions | Selection);
 
     return undoPushed;
+}
+
+bool Project::splitRegion(Track &t, size_t i, int64_t frame)
+{
+    Region &r { t.regions[i] };
+
+    if (frame <= r.position || frame >= r.end())
+        return false;
+
+    Region right { r };
+    right.id = newId();
+    right.offset += frame - r.position;
+    right.length = r.end() - frame;
+    right.position = frame;
+    right.loopSpan = r.loopSpan > 0 ? std::max<int64_t>(1, r.loopSpan - (frame - r.position)) : 0;
+    right.fadeIn = 0;
+
+    // Played backwards: the first piece is the end of what it plays
+    if (r.reverse)
+    {
+        right.offset = r.offset;
+        r.offset += right.length;
+    }
+
+    r.loop = false; // The first piece ends where the second starts
+    r.loopSpan = 0;
+    r.length = frame - r.position;
+    r.fadeOut = 0;
+    r.fadeOutType = FadeType::Out;
+    t.regions.insert(t.regions.begin() + long(i) + 1, std::move(right));
+    return true;
 }
 
 void Project::repeatSelectedRegions()
@@ -1966,12 +2455,12 @@ void Project::setCycle(bool enabled, int64_t start, int64_t end) noexcept
 
 /* --------------------------------------------- Undo -------------------------------------------- */
 
-void Project::pushUndo()
+void Project::pushUndo(const std::string &name)
 {
     if (m_undoHeld)
         return;
 
-    m_undo.push_back(m_state);
+    m_undo.push_back({ m_state, std::chrono::system_clock::now(), name });
     m_redo.clear();
 
     if (m_undo.size() > MaxUndo)
@@ -1997,6 +2486,7 @@ void Project::restore(ProjectState &&state)
                 t.autoShown = now->autoShown;
                 t.autoSubLanes = now->autoSubLanes;
                 t.autoSubLanesOpen = now->autoSubLanesOpen;
+                t.notes = now->notes; // Nor the Note Pad
 
                 for (auto &send : t.sends)
                     for (const auto &nowSend : now->sends)
@@ -2006,9 +2496,16 @@ void Project::restore(ProjectState &&state)
 
     state.masterGainDb = m_state.masterGainDb;
     state.cycle = m_state.cycle;
-    state.cycleStart = m_state.cycleStart;
-    state.cycleEnd = m_state.cycleEnd;
+
+    // In frames: at the rate of the state coming back (undoing a sample rate change)
+    const double rate { double(state.sampleRate) / double(m_state.sampleRate) };
+    state.cycleStart = int64_t(std::llround(double(m_state.cycleStart) * rate));
+    state.cycleEnd = int64_t(std::llround(double(m_state.cycleEnd) * rate));
     state.autoView = m_state.autoView;
+    state.groupsActive = m_state.groupsActive;
+    state.notes = std::move(m_state.notes);
+    state.screensets = std::move(m_state.screensets);
+    state.screenset = m_state.screenset;
     m_state = std::move(state);
 
     if (!track(m_selectedTrack))
@@ -2020,24 +2517,411 @@ void Project::restore(ProjectState &&state)
 
 void Project::undo()
 {
-    if (m_undo.empty())
-        return;
-
-    m_redo.push_back(m_state);
-    ProjectState s { std::move(m_undo.back()) };
-    m_undo.pop_back();
-    restore(std::move(s));
+    if (!m_undo.empty())
+        undoTo(m_undo.size() - 1);
 }
 
 void Project::redo()
 {
-    if (m_redo.empty())
+    if (!m_redo.empty())
+        undoTo(m_undo.size() + 1);
+}
+
+void Project::undoTo(size_t done)
+{
+    done = std::min(done, m_undo.size() + m_redo.size());
+
+    if (done == m_undo.size())
         return;
 
-    m_undo.push_back(m_state);
-    ProjectState s { std::move(m_redo.back()) };
-    m_redo.pop_back();
-    restore(std::move(s));
+    // Through the states in between (restore() is done once, at the end: it needs the state it replaces)
+    ProjectState current { m_state };
+
+    while (m_undo.size() > done)
+    {
+        UndoState &last { m_undo.back() };
+
+        if (last.name.empty())
+            last.name = DescribeChange(last.state, current);
+
+        UndoState redone { std::move(current), last.time, last.name };
+        current = std::move(last.state);
+        m_undo.pop_back();
+        m_redo.push_back(std::move(redone));
+    }
+
+    while (m_undo.size() < done)
+    {
+        UndoState &next { m_redo.back() };
+        UndoState undone { std::move(current), next.time, next.name };
+        current = std::move(next.state);
+        m_redo.pop_back();
+        m_undo.push_back(std::move(undone));
+    }
+
+    restore(std::move(current));
+}
+
+void Project::clearUndoHistory()
+{
+    m_undo.clear();
+    m_redo.clear();
+    changed(Selection); // Not an edit: the views showing the history redraw
+}
+
+std::vector<Project::UndoStep> Project::undoHistory() const
+{
+    std::vector<UndoStep> steps;
+    steps.reserve(m_undo.size() + m_redo.size());
+
+    for (size_t i = 0; i < m_undo.size(); i++)
+    {
+        const UndoState &s { m_undo[i] };
+
+        // Named once the state after it can't change any more (the last step's is the current one)
+        if (s.name.empty() && i + 1 < m_undo.size())
+            const_cast<UndoState&>(s).name = DescribeChange(s.state, m_undo[i + 1].state);
+
+        steps.push_back({ s.name.empty() ? DescribeChange(s.state, m_state) : s.name, s.time, true });
+    }
+
+    for (auto it { m_redo.rbegin() }; it != m_redo.rend(); ++it)
+        steps.push_back({ it->name, it->time, false });
+
+    return steps;
+}
+
+std::string Project::undoName() const
+{
+    if (m_undo.empty())
+        return {};
+
+    const UndoState &s { m_undo.back() };
+    return s.name.empty() ? DescribeChange(s.state, m_state) : s.name;
+}
+
+std::string Project::redoName() const
+{
+    return m_redo.empty() ? std::string() : m_redo.back().name;
+}
+
+namespace
+{
+
+// "Move Region" or "Move Regions"
+std::string Plural(const std::string &what, size_t count)
+{
+    return count == 1 ? what : what + "s";
+}
+
+// Where every region is: its track and itself
+std::map<uint64_t, std::pair<uint64_t, const Region*>> RegionsById(const ProjectState &s)
+{
+    std::map<uint64_t, std::pair<uint64_t, const Region*>> map;
+
+    for (const Track &t : s.tracks)
+        for (const Region &r : t.regions)
+            map[r.id] = { t.id, &r };
+
+    return map;
+}
+
+bool SamePoints(const std::vector<AutoPoint> &a, const std::vector<AutoPoint> &b)
+{
+    return std::ranges::equal(a, b, [](const AutoPoint &x, const AutoPoint &y){
+        return x.frame == y.frame && x.value == y.value && x.curve == y.curve && x.step == y.step;
+    });
+}
+
+// What changed in the notes of a MIDI region (empty: nothing)
+std::string NotesChange(const std::vector<Note> &a, const std::vector<Note> &b)
+{
+    if (b.size() > a.size())
+        return Plural("Create Note", b.size() - a.size());
+
+    if (b.size() < a.size())
+        return Plural("Delete Note", a.size() - b.size());
+
+    bool moved { false }, length { false }, velocity { false };
+    size_t count { 0 };
+
+    for (size_t i = 0; i < a.size(); i++)
+    {
+        const bool m { a[i].start != b[i].start || a[i].pitch != b[i].pitch }, l { a[i].length != b[i].length }, v { a[i].velocity != b[i].velocity };
+        moved |= m;
+        length |= l;
+        velocity |= v;
+        count += m || l || v;
+    }
+
+    if (moved)
+        return Plural("Move Note", count);
+
+    if (length)
+        return "Change Note Length";
+
+    if (velocity)
+        return "Change Velocity";
+
+    return {};
+}
+
+}
+
+std::string Project::DescribeChange(const ProjectState &a, const ProjectState &b)
+{
+    if (a.sampleRate != b.sampleRate)
+        return "Sample Rate Change";
+
+    if (a.tempo != b.tempo)
+        return "Tempo Change";
+
+    if (a.sigNum != b.sigNum || a.sigDen != b.sigDen)
+        return "Time Signature Change";
+
+    if (a.keyRoot != b.keyRoot || a.keyMinor != b.keyMinor)
+        return "Key Signature Change";
+
+    if (a.endBars != b.endBars)
+        return "Project End Change";
+
+    /* Tracks: added, removed or moved */
+
+    const auto ids { [](const std::vector<Track> &list){
+        std::vector<uint64_t> v;
+
+        for (const Track &t : list)
+            v.push_back(t.id);
+
+        return v;
+    } };
+
+    const auto has { [](const std::vector<Track> &list, uint64_t id){
+        return std::ranges::any_of(list, [id](const Track &t){ return t.id == id; });
+    } };
+
+    for (const auto &[before, after, kind] : { std::tuple { &a.tracks, &b.tracks, "Track" }, std::tuple { &a.auxes, &b.auxes, "Aux" } })
+    {
+        size_t added { 0 }, removed { 0 };
+        bool stack { false };
+
+        for (const Track &t : *after)
+            if (!has(*before, t.id))
+            {
+                added++;
+                stack |= t.folder();
+            }
+
+        for (const Track &t : *before)
+            if (!has(*after, t.id))
+            {
+                removed++;
+                stack |= t.folder();
+            }
+
+        if (added && !removed)
+            return stack ? "Create Track Stack" : Plural(std::string("Create ") + kind, added);
+
+        if (removed && !added)
+            return stack ? "Flatten Stack" : Plural(std::string("Delete ") + kind, removed);
+
+        if (added || removed)
+            return std::string("Change ") + kind + "s";
+
+        if (ids(*before) != ids(*after))
+            return Plural(std::string("Move ") + kind, 1);
+    }
+
+    /* Regions */
+
+    const auto ra { RegionsById(a) }, rb { RegionsById(b) };
+    size_t added { 0 }, removed { 0 };
+    bool shorter { false }, longer { false };
+
+    for (const auto &[id, where] : rb)
+        added += !ra.contains(id);
+
+    for (const auto &[id, where] : ra)
+    {
+        const auto other { rb.find(id) };
+
+        if (other == rb.end())
+        {
+            removed++;
+            continue;
+        }
+
+        shorter |= other->second.second->length < where.second->length;
+        longer |= other->second.second->length > where.second->length;
+    }
+
+    if (added && !removed)
+        return shorter ? Plural("Split Region", added) : Plural("Create Region", added);
+
+    if (removed && !added)
+        return longer ? "Join Regions" : Plural("Delete Region", removed);
+
+    if (added || removed)
+        return "Edit Regions";
+
+    // The same regions: what changed in them, the first kind of change found (by how Logic names them)
+    enum Kind { Notes, Move, Resize, Rename, Mute, Loop, Gain, Fade, Reverse, Lock, Color, Params, Count };
+    static constexpr const char *Names[] { "", "Move Region", "Resize Region", "Rename Region", "Mute Region", "Loop Region",
+                                           "Region Gain", "Fade", "Reverse Region", "Lock Region Position", "Region Color", "Region Parameters" };
+    size_t counts[Count] {};
+    std::string notes;
+
+    for (const auto &[id, where] : ra)
+    {
+        const auto &[trackA, x] { where };
+        const auto &[trackB, y] { rb.at(id) };
+
+        if (x->midi && x->notes.size() + y->notes.size() > 0)
+            if (std::string n { NotesChange(x->notes, y->notes) }; !n.empty())
+            {
+                counts[Notes]++;
+
+                if (notes.empty())
+                    notes = n;
+            }
+
+        counts[Move] += trackA != trackB || (x->position != y->position && x->length == y->length);
+        counts[Resize] += x->length != y->length || x->offset != y->offset;
+        counts[Rename] += x->name != y->name;
+        counts[Mute] += x->muted != y->muted;
+        counts[Loop] += x->loop != y->loop || x->loopSpan != y->loopSpan;
+        counts[Gain] += x->gainDb != y->gainDb;
+        counts[Fade] += x->fadeIn != y->fadeIn || x->fadeOut != y->fadeOut || x->fadeInCurve != y->fadeInCurve ||
+                        x->fadeOutCurve != y->fadeOutCurve || x->fadeOutType != y->fadeOutType;
+        counts[Reverse] += x->reverse != y->reverse;
+        counts[Lock] += x->locked != y->locked;
+        counts[Color] += x->color != y->color;
+        counts[Params] += x->delay != y->delay || x->transpose != y->transpose || x->velocity != y->velocity || x->dynamics != y->dynamics ||
+                          x->gate != y->gate || x->quantize != y->quantize || x->qSwing != y->qSwing || x->qStrength != y->qStrength ||
+                          x->qRange != y->qRange || x->qFlam != y->qFlam;
+    }
+
+    if (counts[Notes])
+        return notes;
+
+    for (int k = Move; k < Count; k++)
+        if (counts[k])
+            return k == Fade || k == Params || k == Gain || k == Color || k == Lock ? Names[k] : Plural(Names[k], counts[k]);
+
+    /* Automation, then the tracks' settings */
+
+    for (const auto *list : { &a.tracks, &a.auxes })
+        for (const Track &t : *list)
+        {
+            const Track *u { nullptr };
+
+            for (const auto *other : { &b.tracks, &b.auxes })
+                for (const Track &x : *other)
+                    if (x.id == t.id)
+                        u = &x;
+
+            if (!u)
+                continue;
+
+            size_t pointsA { 0 }, pointsB { 0 };
+            bool moved { false }, off { false };
+
+            for (const AutoLane &l : t.automation)
+                pointsA += l.points.size();
+
+            for (const AutoLane &l : u->automation)
+            {
+                pointsB += l.points.size();
+                const AutoLane *before { t.lane(l.target) };
+                moved |= !before ? !l.points.empty() : !SamePoints(before->points, l.points);
+                off |= before && before->off != l.off;
+            }
+
+            if (pointsB > pointsA)
+                return "Create Automation";
+
+            if (pointsB < pointsA)
+                return "Delete Automation";
+
+            if (moved)
+                return "Move Automation";
+
+            if (off)
+                return "Automation On/Off";
+
+            if (t.name != u->name)
+                return "Rename Track";
+
+            if (t.color != u->color)
+                return "Track Color";
+
+            if (t.stack != u->stack || t.stackOpen != u->stackOpen)
+                return "Track Stack";
+
+            if (t.groups != u->groups)
+                return "Group Assignment";
+
+            if (t.groove != u->groove || t.matchGroove != u->matchGroove)
+                return "Groove Track";
+
+            if (u->plugins.size() != t.plugins.size())
+                return u->plugins.size() > t.plugins.size() ? "Insert Plug-in" : "Remove Plug-in";
+
+            for (size_t i = 0; i < t.plugins.size(); i++)
+            {
+                if (t.plugins[i].id != u->plugins[i].id || t.plugins[i].clapId != u->plugins[i].clapId)
+                    return "Change Plug-in";
+
+                if (t.plugins[i].bypass != u->plugins[i].bypass)
+                    return "Bypass Plug-in";
+            }
+
+            if (u->sends.size() != t.sends.size())
+                return u->sends.size() > t.sends.size() ? "Create Send" : "Remove Send";
+
+            for (size_t i = 0; i < t.sends.size(); i++)
+                if (t.sends[i].bus != u->sends[i].bus || t.sends[i].mode != u->sends[i].mode || t.sends[i].bypass != u->sends[i].bypass)
+                    return "Send Settings";
+
+            if (t.input != u->input || t.output != u->output || t.stereo != u->stereo)
+                return "Routing";
+
+            if (t.instrument.type != u->instrument.type || t.instrument.clapId != u->instrument.clapId || t.instrument.patch != u->instrument.patch)
+                return "Change Instrument";
+
+            if (t.height != u->height)
+                return "Track Height";
+        }
+
+    if (a.groups != b.groups)
+        return "Group Settings";
+
+    if (a.masterPlugins.size() != b.masterPlugins.size())
+        return b.masterPlugins.size() > a.masterPlugins.size() ? "Insert Plug-in" : "Remove Plug-in";
+
+    return "Edit";
+}
+
+/* ----------------------------------------- Note Pad -------------------------------------------- */
+
+void Project::setNotes(const std::string &text)
+{
+    if (m_state.notes == text)
+        return;
+
+    m_state.notes = text;
+    changed(NotePad);
+}
+
+void Project::setTrackNotes(uint64_t trackId, const std::string &text)
+{
+    Track *t { track(trackId) };
+
+    if (!t || t->notes == text)
+        return;
+
+    t->notes = text;
+    changed(NotePad);
 }
 
 /* --------------------------------------------- File -------------------------------------------- */
@@ -2132,6 +3016,10 @@ bool Project::save(const fs::path &path, std::string &error)
     root.set("sampleRate", m_state.sampleRate);
     root.set("tempo", m_state.tempo);
     root.set("signature", std::to_string(m_state.sigNum) + "/" + std::to_string(m_state.sigDen));
+    root.set("key", KeyName(m_state.keyRoot, m_state.keyMinor));
+
+    if (m_state.endBars > 0)
+        root.set("endBars", m_state.endBars);
     root.set("masterGainDb", double(m_state.masterGainDb));
 
     Json cycle { Json::Object() };
@@ -2142,6 +3030,69 @@ bool Project::save(const fs::path &path, std::string &error)
 
     if (m_state.autoView)
         root.set("automationShown", true);
+
+    if (!m_state.groupsActive)
+        root.set("groupsActive", false);
+
+    if (!m_state.notes.empty())
+        root.set("notes", m_state.notes);
+
+    if (!m_state.screensets.empty())
+    {
+        Json sets { Json::Array() };
+
+        for (const auto &[number, set] : m_state.screensets)
+        {
+            Json j { Json::Object() };
+            j.set("number", number);
+            j.set("name", set.name);
+
+            if (set.locked)
+                j.set("locked", true);
+
+            j.set("library", set.library);
+            j.set("inspector", set.inspector);
+            j.set("quickHelp", set.quickHelp);
+            j.set("toolbar", set.toolbar);
+            j.set("notePad", set.notePad);
+            j.set("pane", set.pane == Screenset::Pane::Mixer ? "mixer" : set.pane == Screenset::Pane::Editor ? "editor" : "none");
+
+            if (set.paneHeight > 0.f)
+                j.set("paneHeight", double(set.paneHeight));
+
+            if (set.pxPerSecond > 0.0)
+                j.set("zoom", set.pxPerSecond);
+
+            sets.push(std::move(j));
+        }
+
+        root.set("screensets", std::move(sets));
+        root.set("screenset", m_state.screenset);
+    }
+
+    if (!m_state.groups.empty())
+    {
+        Json groups { Json::Array() };
+
+        for (const Group &g : m_state.groups)
+        {
+            Json j { Json::Object() };
+            j.set("id", g.id);
+            j.set("name", g.name);
+            j.set("on", g.on);
+            j.set("editing", g.editing);
+            j.set("automation", g.automation);
+            j.set("volume", g.volume);
+            j.set("mute", g.mute);
+            j.set("pan", g.pan);
+            j.set("solo", g.solo);
+            j.set("record", g.record);
+            j.set("sends", g.sends);
+            groups.push(std::move(j));
+        }
+
+        root.set("groups", std::move(groups));
+    }
 
     // Each audio file once. Those in the project's folder (or below it) by their relative path, so
     // the folder can be moved
@@ -2176,6 +3127,17 @@ bool Project::save(const fs::path &path, std::string &error)
             jt.set("kind", "instrument");
             jt.set("instrument", InstrumentToJson(t.instrument));
         }
+        else if (t.folder())
+            jt.set("kind", "folder");
+        else if (t.aux())
+            jt.set("kind", "summing");
+
+        // In a stack: its main track's place among the tracks
+        if (t.stack)
+            jt.set("stack", trackIndex(t.stack));
+
+        if (stackMain(t) && !t.stackOpen)
+            jt.set("stackOpen", false);
 
         jt.set("color", t.color);
         jt.set("gainDb", double(t.gainDb));
@@ -2189,6 +3151,25 @@ bool Project::save(const fs::path &path, std::string &error)
         if (t.inputMonitoring)
             jt.set("inputMonitoring", true);
         jt.set("height", double(t.height));
+
+        if (t.groove)
+            jt.set("groove", true);
+
+        if (!t.notes.empty())
+            jt.set("notes", t.notes);
+
+        if (t.matchGroove)
+            jt.set("matchGroove", true);
+
+        if (!t.groups.empty())
+        {
+            Json groups { Json::Array() };
+
+            for (const int g : t.groups)
+                groups.push((long long)g);
+
+            jt.set("groups", std::move(groups));
+        }
         jt.set("channels", t.stereo ? "stereo" : "mono");
         jt.set("input", RouteToJson(t.input));
         jt.set("output", RouteToJson(t.output));
@@ -2219,6 +3200,8 @@ bool Project::save(const fs::path &path, std::string &error)
                 if (r.loopSpan > 0)
                     jr.set("loopSpan", (long long)r.loopSpan);
             }
+
+            RegionParamsToJson(r, jr);
             regions.push(std::move(jr));
         }
 
@@ -2292,6 +3275,7 @@ bool Project::save(const fs::path &path, std::string &error)
 
     m_path = path;
     m_dirty = false;
+    m_savedScreensets = m_state.screensets;
     onChanged.notify(Meta);
     return true;
 }
@@ -2328,6 +3312,26 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
     out.masterGainDb = std::clamp(float(root["masterGainDb"].number(0)), MinGainDb, MaxGainDb);
     int num { 4 }, den { 4 };
 
+    // "F♯ minor": the tonic, then major or minor
+    {
+        const std::string key { root["key"].string("C major") };
+
+        for (int i = 11; i >= 0; i--)
+        {
+            const std::string name { KeyName(i, false) };
+            const std::string tonic { name.substr(0, name.find(' ')) };
+
+            if (key.compare(0, tonic.size(), tonic) == 0 && key.size() > tonic.size() && key[tonic.size()] == ' ')
+            {
+                out.keyRoot = i;
+                out.keyMinor = key.find("minor") != std::string::npos;
+                break;
+            }
+        }
+    }
+
+    out.endBars = std::clamp(int(root["endBars"].number(0)), 0, 9999);
+
     if (sscanf(root["signature"].string("4/4").c_str(), "%d/%d", &num, &den) == 2 && num >= 1 && num <= 16 && (den == 2 || den == 4 || den == 8 || den == 16))
     {
         out.sigNum = num;
@@ -2338,6 +3342,55 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
     out.cycleStart = std::max<int64_t>(0, int64_t(root["cycle"]["start"].number()));
     out.cycleEnd = std::max(out.cycleStart, int64_t(root["cycle"]["end"].number()));
     out.autoView = root["automationShown"].boolean();
+    out.groupsActive = root["groupsActive"].boolean(true);
+    out.notes = root["notes"].string();
+
+    for (const Json &j : root["screensets"].items())
+    {
+        const int number { int(j["number"].number()) };
+
+        if (number < 1 || number > 99)
+            continue;
+
+        Screenset set;
+        set.name = j["name"].string();
+        set.locked = j["locked"].boolean();
+        set.library = j["library"].boolean();
+        set.inspector = j["inspector"].boolean(true);
+        set.quickHelp = j["quickHelp"].boolean();
+        set.toolbar = j["toolbar"].boolean();
+        set.notePad = j["notePad"].boolean();
+        const std::string pane { j["pane"].string() };
+        set.pane = pane == "mixer" ? Screenset::Pane::Mixer : pane == "editor" ? Screenset::Pane::Editor : Screenset::Pane::None;
+        set.paneHeight = std::clamp(float(j["paneHeight"].number()), 0.f, 4000.f);
+        set.pxPerSecond = std::clamp(j["zoom"].number(), 0.0, 100000.0);
+        out.screensets[number] = std::move(set);
+    }
+
+    out.screenset = std::clamp(int(root["screenset"].number(1)), 1, 99);
+
+    for (const Json &j : root["groups"].items())
+    {
+        Group g;
+        g.id = int(j["id"].number());
+
+        if (g.id < 1 || g.id > 64 || std::ranges::any_of(out.groups, [&g](const Group &x){ return x.id == g.id; }))
+            continue;
+
+        g.name = j["name"].string();
+        g.on = j["on"].boolean(true);
+        g.editing = j["editing"].boolean(true);
+        g.automation = j["automation"].boolean(true);
+        g.volume = j["volume"].boolean(true);
+        g.mute = j["mute"].boolean(true);
+        g.pan = j["pan"].boolean();
+        g.solo = j["solo"].boolean(true);
+        g.record = j["record"].boolean();
+        g.sends = j["sends"].boolean();
+        out.groups.push_back(g);
+    }
+
+    std::ranges::sort(out.groups, {}, &Group::id);
 
     std::map<int, std::shared_ptr<const Source>> sources;
 
@@ -2372,11 +3425,28 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
             t.kind = Track::Kind::Instrument;
             t.instrument = InstrumentFromJson(jt["instrument"]); // Loaded by reset(), on the main thread
         }
+        else if (jt["kind"].string() == "folder")
+            t.kind = Track::Kind::Folder;
+        else if (jt["kind"].string() == "summing")
+            t.kind = Track::Kind::Aux;
+
+        // Its main track's index for now (ids once they're all read)
+        if (const int main { int(jt["stack"].number(-1)) }; main >= 0 && size_t(main) < out.tracks.size())
+            t.stack = out.tracks[size_t(main)].id;
+
+        t.stackOpen = jt["stackOpen"].boolean(true);
         t.color = std::clamp(int(jt["color"].number()), 0, ColorCount - 1);
         t.gainDb = std::clamp(float(jt["gainDb"].number()), MinGainDb, MaxGainDb);
         t.pan = std::clamp(float(jt["pan"].number()), -1.f, 1.f);
         t.mute = jt["mute"].boolean();
         t.height = std::clamp(float(jt["height"].number(DefaultTrackHeight)), MinTrackHeight, MaxTrackHeight);
+        t.groove = jt["groove"].boolean();
+        t.matchGroove = !t.groove && jt["matchGroove"].boolean();
+        t.notes = jt["notes"].string();
+
+        for (const Json &g : jt["groups"].items())
+            if (const int id { int(g.number()) }; id >= 1 && id <= 64 && std::ranges::find(t.groups, id) == t.groups.end())
+                t.groups.push_back(id);
         t.solo = jt["solo"].boolean();
         t.recordEnabled = jt["recordEnabled"].boolean();
         t.inputMonitoring = jt["inputMonitoring"].boolean();
@@ -2398,6 +3468,7 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
                 r.loop = jr["loop"].boolean();
                 r.loopSpan = std::max<int64_t>(0, int64_t(jr["loopSpan"].number()));
                 r.notes = NotesFromJson(jr["notes"]);
+                RegionParamsFromJson(jr, r);
                 t.regions.emplace_back(std::move(r));
                 continue;
             }
@@ -2421,6 +3492,7 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
             r.gainDb = std::clamp(float(jr["gainDb"].number()), MinGainDb, 24.f);
             r.loop = jr["loop"].boolean();
             r.loopSpan = std::max<int64_t>(0, int64_t(jr["loopSpan"].number()));
+            RegionParamsFromJson(jr, r);
             t.regions.emplace_back(std::move(r));
         }
 
@@ -2431,7 +3503,7 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
             slot.id = id++;
 
         // Projects from before formats: stereo if any region is (as they played)
-        if (t.instrumentTrack())
+        if (t.instrumentTrack() || t.folder() || t.aux())
             t.stereo = true;
         else if (const std::string channels { jt["channels"].string() }; !channels.empty())
             t.stereo = channels == "stereo";
@@ -2489,6 +3561,7 @@ void Project::reset(ProjectState state, const fs::path &path)
     m_redo.clear();
     m_clipboard.clear();
     m_dirty = false;
+    m_savedScreensets = m_state.screensets;
     m_nextId = 1;
 
     for (const auto &t : m_state.tracks)
@@ -2741,10 +3814,19 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
     } };
 
     const double fpt { framesPerTick() };
+    const Groove grooveTiming { groove() };
 
     for (const auto &t : m_state.tracks)
     {
+        // Main tracks: a folder plays nothing (its controls reach its subtracks), a summing stack is an aux
+        if (t.folder() || t.aux())
+            continue;
+
         MixTrack mt { channel(t) };
+
+        if (t.stack)
+            if (const Track *main { track(t.stack) }; main && main->folder())
+                mt.vca = main->params;
 
         if (t.instrumentTrack())
         {
@@ -2755,17 +3837,20 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
 
             for (const auto &r : t.regions)
             {
-                if (!r.midi || r.length <= 0)
+                if (!r.midi || r.length <= 0 || r.muted || (m_soloRegion && r.id != m_soloRegion))
                     continue;
 
+                // Delayed (or early): the whole region, as if it was moved
+                const int64_t delay { std::max(regionDelay(r), -r.position) };
                 MixMidiRegion mr;
-                mr.position = r.position;
+                mr.position = r.position + delay;
                 mr.offset = r.offset;
                 mr.length = r.length;
-                mr.end = std::max(r.end(), soundingEnd(t, r));
-                mr.notes.reserve(r.notes.size());
+                mr.end = std::max(r.end(), soundingEnd(t, r)) + delay;
+                const std::vector<Note> played { playedNotes(t, r, &grooveTiming) };
+                mr.notes.reserve(played.size());
 
-                for (const Note &n : r.notes)
+                for (const Note &n : played)
                 {
                     MixNote mn;
                     mn.start = int64_t(std::llround(double(n.start) * fpt));
@@ -2791,9 +3876,16 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
 
         mt.regions.reserve(t.regions.size());
 
-        for (const auto &r : t.regions)
+        constexpr int64_t ClickFade { 64 }; // The shortest fade: no clicks at a region's ends
+        const auto shapeOf { [](FadeType type) {
+            return type == FadeType::EqualPower ? MixRegion::Shape::EqualPower : type == FadeType::SCurve ? MixRegion::Shape::SCurve : MixRegion::Shape::Linear;
+        } };
+
+        for (size_t i = 0; i < t.regions.size(); i++)
         {
-            if (r.length <= 0 || !r.source)
+            const Region &r { t.regions[i] };
+
+            if (r.length <= 0 || !r.source || r.muted || (m_soloRegion && r.id != m_soloRegion))
                 continue;
 
             MixRegion mr;
@@ -2807,7 +3899,63 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
 
             mr.end = std::max(mr.position + mr.length, soundingEnd(t, r));
             mr.gain = DbToGain(r.gainDb);
-            mr.fadeIn = mr.fadeOut = std::min<int64_t>(64, mr.length / 2);
+            mr.reverse = r.reverse;
+            mr.fadeIn = std::min(std::max(ClickFade, r.fadeIn), mr.length);
+            mr.fadeOut = std::min(std::max(ClickFade, r.fadeOut), mr.length);
+            mr.inCurve = float(r.fadeInCurve) / 99.f;
+            mr.outCurve = float(r.fadeOutCurve) / 99.f;
+            mr.inShape = mr.outShape = MixRegion::Shape::Curve;
+
+            if (r.fadeIn <= 0)
+                mr.inShape = MixRegion::Shape::Linear;
+
+            if (r.fadeOut <= 0)
+                mr.outShape = MixRegion::Shape::Linear;
+
+            // A crossfade with the region before: it starts earlier, if its source has more before
+            // it, fading in over the same span the other one fades out
+            if (i > 0)
+            {
+                const Region &prev { t.regions[i - 1] };
+
+                if (!prev.muted && !prev.loop && prev.fadeOut > 0 && prev.fadeOutType != FadeType::Out && prev.source &&
+                    std::abs(r.position - prev.end()) <= ClickFade && !r.reverse)
+                {
+                    const int64_t half { prev.fadeOut / 2 };
+                    const int64_t before { std::min({ half, r.offset, r.position }) };
+                    const int64_t after { std::min(half, prev.source->frames - (prev.offset + prev.length)) };
+                    mr.position -= before;
+                    mr.offset -= before;
+                    mr.length += before;
+                    mr.end += before;
+                    mr.fadeIn = std::max(ClickFade, before + after > 0 ? before + after : half);
+                    mr.inShape = shapeOf(prev.fadeOutType);
+                    mr.inCurve = 0.f;
+                }
+            }
+
+            // A crossfade with the next region: it goes on past its end, if its source has more
+            if (!r.loop && r.fadeOut > 0 && r.fadeOutType != FadeType::Out && i + 1 < t.regions.size())
+            {
+                const Region &next { t.regions[i + 1] };
+
+                if (!next.muted && next.source && std::abs(next.position - r.end()) <= ClickFade && !r.reverse)
+                {
+                    const int64_t half { r.fadeOut / 2 };
+                    const int64_t after { std::min(half, r.source->frames - (r.offset + mr.length)) };
+                    const int64_t before { std::min({ half, next.offset, next.position }) };
+                    mr.length += after;
+                    mr.end = mr.position + mr.length;
+                    mr.fadeOut = std::max(ClickFade, before + after > 0 ? before + after : half);
+                    mr.outShape = shapeOf(r.fadeOutType);
+                    mr.outCurve = 0.f;
+                }
+            }
+
+            // Delayed (or early): as if it was moved
+            const int64_t delay { std::max(regionDelay(r), -mr.position) };
+            mr.position += delay;
+            mr.end += delay;
             mt.regions.emplace_back(std::move(mr));
         }
 
@@ -2817,7 +3965,12 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
 
     // The auxes, each after those feeding it. Buses that loop can't be ordered: those auxes go
     // last as they are (what reaches a bus already mixed in a block is just lost, never fed back)
-    const auto &auxes { m_state.auxes };
+    std::vector<std::reference_wrapper<const Track>> auxes { m_state.auxes.begin(), m_state.auxes.end() };
+
+    for (const Track &t : m_state.tracks)
+        if (t.aux())
+            auxes.emplace_back(t);
+
     const auto feeds { [](const Track &from, const Track &to) {
         if (to.input.kind != Route::Bus)
             return false;
@@ -2866,11 +4019,12 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
 
     for (size_t i : order)
     {
-        MixTrack mt { channel(auxes[i]) };
+        const Track &aux { auxes[i] };
+        MixTrack mt { channel(aux) };
 
-        if (auxes[i].input.kind == Route::Bus)
+        if (aux.input.kind == Route::Bus)
         {
-            mt.inputBus = auxes[i].input.index;
+            mt.inputBus = aux.input.index;
             snap->buses |= 1u << mt.inputBus;
         }
 

@@ -31,6 +31,22 @@ namespace QuickHelp
 
     /// What to say about what's under the pointer now (empty if nothing).
     HelpText UnderPointer();
+
+    /**
+     * Its tooltip (Logic's help tag, Marco's MHelpTag): a name and its key, shown when the pointer
+     * rests on it a second. For the controls with a key.
+     */
+    void SetTip(CZ::AKNode *node, std::string name, std::string key);
+
+    /// A tooltip that changes (the tool buttons': the tool chosen).
+    void SetTipDynamic(CZ::AKNode *node, std::function<std::pair<std::string, std::string>()> tip);
+
+    /**
+     * Shows the tooltip of what the pointer is on once it rests there, hides it when it moves, a
+     * button is pressed or a key is. The windows call it every frame; @p pressed: a button or a
+     * key went down since the last call.
+     */
+    void UpdateTip(bool pressed);
 }
 
 }

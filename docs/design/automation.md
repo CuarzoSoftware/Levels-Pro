@@ -27,8 +27,8 @@ is then at least 86 pt tall, to make room for a new row in the track headers:
   the sends, and an item for each plug-in (and the instrument) that opens the menu of its
   parameters. Parameters with automation are marked with a dot (•). The menu bar can't nest menus
   that come and go with the plug-ins, which is why there are two menus. On the track's lane the menu
-  starts with **Display Off** (⇧⌘Y: the lane shows no automation, its regions look and edit as
-  without it, and the popup reads "Display Off") and **Cycle Through** (⌘Y).
+  starts with **Display Off** (⌃⇧Y: the lane shows no automation, its regions look and edit as
+  without it, and the popup reads "Display Off") and **Cycle Through** (⌃Y).
 - **On/Off**: with the pointer over the parameter of a lane with points, a blue button with the power
   glyph shows at its left. It turns the parameter's automation off: its curve and name turn gray, it
   doesn't play (the control is as it's set), and its points stay. While off, the button stays shown,
@@ -103,6 +103,11 @@ same colors. Its row is labeled "Automation" in the Mixer's label column.
 | Control-Shift-drag the line | Bends the segment into a curve (not on stepped parameters) |
 | Drag an empty spot | Selects the points in that range (Shift adds them) |
 | ⌫ or Delete | Deletes the selected points (before the selected regions) |
+
+Tools (see tracks-area.md): the **Pencil** draws points, the **Eraser** deletes them, **Automation
+Select** (U) selects without adding points, **Automation Curve** (W) bends a segment, and ⌥-click
+with it makes the segment a **step** (the value holds, then jumps; ⌃⌥⇧-click with the Pointer).
+Steps are saved as a 4th element of the point.
 
 Editing points on a track that's Off turns it to Read, as in Logic.
 
@@ -180,15 +185,15 @@ Automation Quick Access (a hardware controller learned for the active parameter)
 | Command | Key | Menu |
 | --- | --- | --- |
 | Show/Hide Automation | A | View, Mix, track menu |
-| Show Next Parameter with Automation (the selected track's lane) | ⌘Y | Mix |
-| Automation Display Off (the selected track's lane) | ⇧⌘Y | Mix |
+| Show Next Parameter with Automation (the selected track's lane) | ⌃Y | Mix |
+| Automation Display Off (the selected track's lane) | ⌃⇧Y | Mix |
 | Toggle Automation Lanes / Show Automation Lanes with Data (the selected track) | | Mix |
 | Autoselect Automation Parameter in Read Mode | | Mix |
 | Automation Settings… | | Mix |
 | Automation Mode › Off, Read, Touch, Latch, Write (the selected track) | | Mix |
 | Set All Tracks to › Off, Read, Touch, Latch | | Mix |
-| Delete Visible Automation on Selected Track | ⌥⌘⌫ | Mix |
-| Delete All Automation on Selected Track | ⇧⌥⌘⌫ | Mix |
+| Delete Visible Automation on Selected Track | ⌃⌥⌫ | Mix |
+| Delete All Automation on Selected Track | ⌃⌥⇧⌫ | Mix |
 
-Logic uses ⌃⌘⌫ and ⌃⇧⌘⌫ for the last two. Levels Pro's ⌘ already is the Control key, so its
+Logic uses ⌃⌫ and ⌃⇧⌫ for the last two. Levels Pro's ⌃ already is the Control key, so its
 Option is used instead.

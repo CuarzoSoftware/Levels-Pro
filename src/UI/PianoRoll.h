@@ -94,7 +94,7 @@ private:
  *
  * Click selects (Shift adds or takes away), dragging an empty place selects what the rectangle
  * touches. A note dragged moves (time and pitch, the selected ones along; Option copies them), its
- * edges change where it starts and ends. A double click or a ⌘ click on an empty place adds a
+ * edges change where it starts and ends. A double click or a ⌃ click on an empty place adds a
  * note (drag to set its length). Everything snaps to the grid unless Control is held.
  */
 class NoteGrid final : public Canvas
@@ -193,6 +193,13 @@ public:
 
     /// The MIDI regions shown (and their track): the selected ones, or the selected track's.
     const std::vector<uint64_t> &regions() const noexcept { return m_regions; }
+
+    /**
+     * @brief Link (Logic's Link button, Content): on, the Piano Roll shows what's selected in the
+     *        Tracks area; off, it keeps showing the regions it shows, whatever is selected.
+     */
+    void setLink(bool link) noexcept;
+    bool link() const noexcept { return m_link; }
     const Track *track() const noexcept;
 
     /// Where a region's content starts, in ticks from the project's start.
@@ -253,6 +260,9 @@ private:
     void applyKeysWidth() noexcept;
 
     std::vector<uint64_t> m_regions;
+    uint64_t m_trackId { 0 }; // The track of the regions shown
+    bool m_link { true };
+    int64_t m_caughtAt { -1 }; // Where the playhead was the last time (Catch: moved, it's followed)
     std::vector<std::pair<int64_t, Note>> m_clipboard; // Ticks from the first note copied
     int m_infoPitch { -1 };
     double m_infoTick { -1.0 };
@@ -262,6 +272,8 @@ private:
     CZ::AKSolidColor m_line { Theme::Divider, this };
     CZ::AKSolidColor m_bar { Theme::PaneBar, this };
     CZ::AKContainer m_barLeft { YGFlexDirectionRow, false, &m_bar };
+    Button m_linkButton { Button::Icon::Link, &m_barLeft };
+    Button m_catch { Button::Icon::Catch, &m_barLeft };
     Button m_tab { "Piano Roll", &m_bar };
     CZ::AKContainer m_barRight { YGFlexDirectionRow, false, &m_bar };
     CZ::AKText m_info { "", &m_barRight };

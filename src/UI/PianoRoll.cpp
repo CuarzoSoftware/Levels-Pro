@@ -661,7 +661,7 @@ NoteGrid::NoteGrid(PianoRoll &roll, AKNode *parent) noexcept : Canvas(parent), m
         if (m_roll.regions().empty())
             return { "Piano Roll", "Select a MIDI region to edit its notes, or double-click a software instrument track's lane to create one." };
 
-        return { "Piano Roll", "Double-click or ⌘-click to add a note (drag to set its length). Drag to select notes with a rectangle. "
+        return { "Piano Roll", "Double-click or ⌃-click to add a note (drag to set its length). Drag to select notes with a rectangle. "
                                "Control-scroll zooms; Option-scroll makes the rows taller." };
     });
 }
@@ -955,7 +955,7 @@ void NoteGrid::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (!hit.regionId)
     {
-        // A double click or a ⌘ click adds a note, then dragging sets its length
+        // A double click or a ⌃ click adds a note, then dragging sets its length
         if (twice || Ctrl())
         {
             const double tick { m_roll.xToTick(p.x()) };
@@ -1295,7 +1295,31 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     m_bar.layout().setFlexShrink(0.f);
     m_bar.layout().setPadding(YGEdgeHorizontal, 10.f);
     m_barLeft.layout().setFlex(1.f);
-    m_barLeft.setInputRegion(&NoInput);
+    m_barLeft.layout().setAlignItems(YGAlignCenter);
+    m_barLeft.layout().setGap(YGGutterColumn, 6.f);
+
+    // Link and Catch, as at the left of Logic's Piano Roll bar
+    for (Button *b : { &m_linkButton, &m_catch })
+    {
+        b->layout().setWidth(30.f);
+        b->layout().setHeight(20.f);
+        b->setColors(PaneBarButton, Accent);
+    }
+
+    m_linkButton.setColors(PaneBarButton, 0xFFC8A632); // Yellow: Content Link, like Logic's
+    m_linkButton.setOn(m_link);
+    m_linkButton.onClick.subscribe(this, [this]{ setLink(!m_link); });
+    m_catch.setOn(session.catchEditor);
+    m_catch.onClick.subscribe(this, [this]{ session.setCatch(true, !session.catchEditor); });
+    session.onCatchChanged.subscribe(this, [this]{
+        m_catch.setOn(session.catchEditor);
+        m_caughtAt = -1;
+        updatePlayhead();
+    });
+    QuickHelp::Set(&m_linkButton, "Link", "When on (yellow), the Piano Roll shows the MIDI regions selected in the Tracks area. Off, it keeps showing its regions whatever is selected.");
+    QuickHelp::SetTip(&m_linkButton, "Link", "");
+    QuickHelp::Set(&m_catch, "Catch", "When on, the Piano Roll follows the playhead: the page turns when it reaches the right end. Scrolling by hand while playing turns it off. (`)");
+    QuickHelp::SetTip(&m_catch, "Catch Playhead Position", "`");
     m_barRight.layout().setFlex(1.f);
     m_barRight.layout().setJustifyContent(YGJustifyFlexEnd);
     m_barRight.setInputRegion(&NoInput);
@@ -1330,6 +1354,7 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     m_playhead.layout().setHeightPercent(100.f);
 
     QuickHelp::Set(&m_tab, "Piano Roll", "Shows the notes of the selected MIDI regions on a grid of keys over time. (E shows or hides it)");
+    QuickHelp::SetTip(&m_tab, "Piano Roll", "E");
     m_tab.onClick.subscribe(this, [this]{ m_tab.setOn(true); });
 
     session.project.onChanged.subscribe(this, [this](uint32_t changes){
@@ -1347,9 +1372,20 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     updateBar();
 }
 
+void PianoRoll::setLink(bool link) noexcept
+{
+    if (m_link == link)
+        return;
+
+    m_link = link;
+    m_linkButton.setOn(link);
+    updateRegions();
+    redrawAll();
+}
+
 const Track *PianoRoll::track() const noexcept
 {
-    const Track *t { session.project.track(session.project.selectedTrackId()) };
+    const Track *t { session.project.track(m_link ? session.project.selectedTrackId() : m_trackId) };
     return t && t->instrumentTrack() ? t : nullptr;
 }
 
@@ -1494,6 +1530,27 @@ void PianoRoll::updateRegions() noexcept
 {
     Project &p { session.project };
     std::vector<uint64_t> ids;
+
+    // Not linked: the regions shown stay (those still there)
+    if (!m_link)
+    {
+        const Track *t { track() };
+
+        for (const uint64_t id : m_regions)
+            if (t && std::ranges::any_of(t->regions, [id](const Region &r){ return r.id == id && r.midi; }))
+                ids.push_back(id);
+
+        const bool changed { ids != m_regions };
+        m_regions = std::move(ids);
+        applyKeysWidth();
+
+        if (changed)
+            m_inspector.redraw();
+
+        return;
+    }
+
+    m_trackId = p.selectedTrackId();
 
     if (const Track *t { track() })
     {
@@ -1780,8 +1837,12 @@ void PianoRoll::updatePlayhead() noexcept
     const double width { double(m_right.worldRect().width()) };
     double x { tickToX(double(session.playhead()) / session.project.framesPerTick()) };
 
-    // While playing, the view turns the page when the playhead reaches its right end
-    if (session.playing() && width > 100.0 && (x > width - 24.0 || x < 0.0) && !m_regions.empty())
+    // Catch: while playing, the view turns the page when the playhead reaches its right end; moved
+    // out of view, the view goes to it
+    const int64_t at { session.playhead() };
+    const bool moved { std::exchange(m_caughtAt, at) != at };
+
+    if (session.catchEditor && (session.playing() || moved) && width > 100.0 && (x > width - 24.0 || x < 0.0) && !m_regions.empty())
     {
         setScroll(scrollX + x - 24.0, scrollY);
         return;
@@ -1840,6 +1901,10 @@ void PianoRoll::pointerScrollEvent(const CZPointerScrollEvent &e)
 
         return;
     }
+
+    // Scrolled along the timeline by hand while playing: the view stops following the playhead
+    if (session.playing() && (dx != 0.0 || (wheel && Canvas::Shift() && dy != 0.0)))
+        session.setCatch(true, false);
 
     if (wheel && Canvas::Shift() && !e.hasX)
     {

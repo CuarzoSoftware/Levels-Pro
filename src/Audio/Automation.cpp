@@ -59,7 +59,7 @@ float AutoValueAt(const std::vector<AutoPoint> &points, int64_t frame, bool step
 
     const AutoPoint &a { points[i] }, &b { points[i + 1] };
 
-    if (stepped || b.frame <= a.frame)
+    if (stepped || a.step || b.frame <= a.frame)
         return a.value;
 
     const float t { float(double(frame - a.frame) / double(b.frame - a.frame)) };

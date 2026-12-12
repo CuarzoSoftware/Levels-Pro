@@ -89,7 +89,7 @@ void ShowAutoParamMenu(Session &session, uint64_t trackId, const AutoTarget &cur
     std::vector<MenuItem> items;
     const bool off { trackLane && t->autoDisplayOff };
 
-    // The track's lane: no automation shown, or the next parameter that has some (⇧⌘Y, ⌘Y)
+    // The track's lane: no automation shown, or the next parameter that has some (⌃⇧Y, ⌃Y)
     if (trackLane)
     {
         Session *s { &session };
@@ -196,7 +196,7 @@ AutoRow::AutoRow(Session &session, uint64_t trackId, int sub, AKNode *parent) no
 
         if (r.param.contains(p.x(), p.y()))
             return { "Automation Parameter", "What the lane shows: volume, pan, mute, a send or a plug-in's parameter. Those with automation are marked with a dot. "
-                                             "Display Off (⇧⌘Y) shows none; Cycle Through (⌘Y) shows the next one with automation." };
+                                             "Display Off (⌃⇧Y) shows none; Cycle Through (⌃Y) shows the next one with automation." };
 
         if (r.value.contains(p.x(), p.y()))
             return { "Automation Value", "The parameter's value now. Drag it up or down to move the whole curve (or the control, if there's no automation)." };
@@ -779,11 +779,13 @@ void Workspace::drawAutomation(SkCanvas &c, const Track &track, const AutoTarget
         const float ax { xOf(a.frame) }, bx { xOf(b.frame) };
         const float ay { valueY(a.value, lane) }, by { valueY(b.value, lane) };
 
+        const bool step { stepped || a.step };
+
         if (bx < -16.f || ax > width + 16.f)
         {
-            line.lineTo(bx, stepped ? ay : by);
+            line.lineTo(bx, step ? ay : by);
 
-            if (stepped)
+            if (step)
                 line.lineTo(bx, by);
 
             continue;
@@ -795,7 +797,7 @@ void Workspace::drawAutomation(SkCanvas &c, const Track &track, const AutoTarget
         if (white)
             selectedSegments.moveTo(ax, ay);
 
-        if (stepped)
+        if (step)
         {
             seg.lineTo(bx, ay);
             seg.lineTo(bx, by);
@@ -1103,8 +1105,80 @@ bool Workspace::autoPress(const CZPointerButtonEvent &e, const SkPoint &p)
         project.onChanged.notify(Project::Automation | Project::Selection);
     } };
 
+    m_forceBend = false;
+    const AutoLane *current { track.lane(target) };
+    const bool hasPoints { current && !current->points.empty() };
+
+    // The Eraser: deletes the point clicked
+    if (m_tool == Tool::Eraser)
+    {
+        if (hit.point >= 0 && hasPoints && size_t(hit.point) < current->points.size())
+        {
+            project.pushUndo();
+            AutoLane *l { project.autoLane(trackId, target) };
+            l->points.erase(l->points.begin() + hit.point);
+            project.commitAutomation();
+            m_hoverPoint = -1;
+        }
+
+        return true;
+    }
+
+    // The Pencil: draws points where it goes (what was there goes)
+    if (m_tool == Tool::Pencil)
+    {
+        project.pushUndo();
+        AutoLane *l { project.autoLane(trackId, target) };
+        project.clearAutoSelection();
+        std::erase_if(l->points, [frame](const AutoPoint &pt){ return pt.frame == frame; });
+        l->points.push_back({ frame, value });
+        std::stable_sort(l->points.begin(), l->points.end(), [](const AutoPoint &a, const AutoPoint &b){ return a.frame < b.frame; });
+        m_drawLast = frame;
+        m_autoDrag = AutoDrag::Draw;
+        project.changed(Project::Automation);
+        grabPointer(true);
+        return true;
+    }
+
+    // The Automation Curve tool: a drag on the line bends it, Option-click makes it stepped (or back)
+    if (m_tool == Tool::AutoCurve)
+    {
+        // Anywhere over the segment (Logic's tool takes it without aiming at the line)
+        if (hit.segment < 0 || !hasPoints || size_t(hit.segment) + 1 >= current->points.size())
+            return true;
+
+        if (Alt())
+        {
+            project.pushUndo();
+            AutoLane *l { project.autoLane(trackId, target) };
+            l->points[size_t(hit.segment)].step = !l->points[size_t(hit.segment)].step;
+            project.commitAutomation();
+            return true;
+        }
+
+        m_forceBend = true;
+        m_autoGrab = hit.segment;
+        m_autoDrag = AutoDrag::PendingLine;
+        grabPointer(true);
+        return true;
+    }
+
+    // The Automation Select tool: selects, never adds (a click on the line selects its segment)
+    if (m_tool == Tool::AutoSelect && hasPoints && hit.point < 0 && hit.onLine && hit.segment >= 0 &&
+        size_t(hit.segment) + 1 < current->points.size())
+    {
+        if (!Shift())
+            project.clearAutoSelection();
+
+        AutoLane *l { project.autoLane(trackId, target) };
+        l->points[size_t(hit.segment)].selected = true;
+        l->points[size_t(hit.segment) + 1].selected = true;
+        project.onChanged.notify(Project::Automation | Project::Selection);
+        return true;
+    }
+
     // A double click: on a point deletes it, elsewhere adds one
-    if (twice)
+    if (twice && m_tool == Tool::Pointer)
     {
         project.pushUndo();
         AutoLane *l { project.autoLane(trackId, target) };
@@ -1144,6 +1218,9 @@ bool Workspace::autoPress(const CZPointerButtonEvent &e, const SkPoint &p)
 
     // An empty lane: a point where it was clicked, and one at the project's start with its value
     // (it holds until there), like Logic's
+    if ((!l || l->points.empty()) && m_tool == Tool::AutoSelect)
+        return true;
+
     if (!l || l->points.empty())
     {
         project.pushUndo();
@@ -1158,7 +1235,7 @@ bool Workspace::autoPress(const CZPointerButtonEvent &e, const SkPoint &p)
         return true;
     }
 
-    if (hit.onLine)
+    if (hit.onLine && m_tool == Tool::Pointer)
     {
         // On the line: a click adds a point there, a drag moves the segment (Control-Shift: bends it)
         m_autoGrab = hit.segment;
@@ -1314,7 +1391,7 @@ void Workspace::autoMove(const SkPoint &p)
         const size_t i { size_t(m_autoGrab) };
         m_autoOrigins = { { i, l->points[i].frame, l->points[i].value }, { i + 1, l->points[i + 1].frame, l->points[i + 1].value } };
         m_bendOrigin = l->points[i].curve;
-        m_autoDrag = Ctrl() && Shift() && !project.autoStepped(*track, m_autoTarget) ? AutoDrag::Bend : AutoDrag::Segment;
+        m_autoDrag = (m_forceBend || (Ctrl() && Shift())) && !project.autoStepped(*track, m_autoTarget) ? AutoDrag::Bend : AutoDrag::Segment;
         [[fallthrough]];
     }
     case AutoDrag::Segment:
@@ -1334,7 +1411,7 @@ void Workspace::autoMove(const SkPoint &p)
             // Dragged up, the middle of the segment goes up
             const AutoOrigin &a { m_autoOrigins[0] }, &b { m_autoOrigins[1] };
             const float sign { b.value >= a.value ? -1.f : 1.f };
-            l->points[a.index].curve = std::clamp(m_bendOrigin + sign * dv * 2.f, -1.f, 1.f);
+            l->points[a.index].curve = std::clamp(m_bendOrigin + sign * dv, -1.f, 1.f);
             m_autoGrab = int(a.index);
         }
         else
@@ -1364,6 +1441,24 @@ void Workspace::autoMove(const SkPoint &p)
             l->points[i].selected = (i < m_autoWasSelected.size() && m_autoWasSelected[i]) || (l->points[i].frame >= a && l->points[i].frame <= b);
 
         project.onChanged.notify(Project::Automation | Project::Selection);
+        return;
+    }
+    case AutoDrag::Draw:
+    {
+        // Each point drawn replaces what was between it and the last one
+        AutoLane *l { lane() };
+
+        if (!l)
+            return;
+
+        const int64_t frame { m_session.snapAutoFrame(std::max<int64_t>(0, m_session.xToFrame(p.x()))) };
+        const float value { quantize(*track, m_autoTarget, yValue(p.y(), m_autoLane)) };
+        const int64_t a { std::min(frame, m_drawLast) }, b { std::max(frame, m_drawLast) };
+        std::erase_if(l->points, [a, b, last = m_drawLast](const AutoPoint &pt){ return pt.frame >= a && pt.frame <= b && pt.frame != last; });
+        l->points.push_back({ frame, value });
+        std::stable_sort(l->points.begin(), l->points.end(), [](const AutoPoint &x, const AutoPoint &y){ return x.frame < y.frame; });
+        m_drawLast = frame;
+        project.changed(Project::Automation);
         return;
     }
     case AutoDrag::None:
@@ -1403,6 +1498,7 @@ void Workspace::autoRelease()
     case AutoDrag::Points:
     case AutoDrag::Segment:
     case AutoDrag::Bend:
+    case AutoDrag::Draw:
         project.commitAutomation();
         break;
     case AutoDrag::Range:

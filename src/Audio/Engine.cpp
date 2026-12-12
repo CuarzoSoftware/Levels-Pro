@@ -96,11 +96,11 @@ inline float AddGliding(float *dest, const float *src, int frames, float current
     return std::abs(current - target) < 1e-5f ? target : current;
 }
 
-void Targets(ChannelParams &p, bool stereo, bool silenced, float target[2]) noexcept
+void Targets(ChannelParams &p, bool stereo, bool silenced, float target[2], float vca = 1.f) noexcept
 {
     float l, r;
     PanGains(p.rtPanNow(), stereo, l, r);
-    const float g { silenced ? 0.f : p.rtGainNow() };
+    const float g { silenced ? 0.f : p.rtGainNow() * vca };
     target[0] = g * l;
     target[1] = g * r;
 
@@ -132,7 +132,7 @@ bool AnySolo(const MixSnapshot &snap) noexcept
 {
     for (const auto *list : { &snap.tracks, &snap.auxes })
         for (const auto &t : *list)
-            if (t.params->solo.load(std::memory_order_relaxed))
+            if (t.params->solo.load(std::memory_order_relaxed) || (t.vca && t.vca->solo.load(std::memory_order_relaxed)))
                 return true;
 
     return false;
@@ -152,10 +152,11 @@ bool Silenced(const MixTrack &t, bool anySolo) noexcept
 {
     const ChannelParams &p { *t.params };
 
-    if (p.rtMuteNow())
+    if (p.rtMuteNow() || (t.vca && t.vca->mute.load(std::memory_order_relaxed)))
         return true;
 
-    return anySolo && !p.solo.load(std::memory_order_relaxed) && !AnySolo(t.downstream) && !AnySolo(t.upstream);
+    const bool soloed { p.solo.load(std::memory_order_relaxed) || (t.vca && t.vca->solo.load(std::memory_order_relaxed)) };
+    return anySolo && !soloed && !AnySolo(t.downstream) && !AnySolo(t.upstream);
 }
 
 }
@@ -293,19 +294,19 @@ void Mixer::renderRegions(const MixTrack &track, const Stretch &s) noexcept
         {
             float g { r.gain };
 
-            // Short fades at both ends: a region never starts or ends with a click
+            // Its fades (at least short ones: a region never starts or ends with a click)
             if (k < r.fadeIn)
-                g *= float(k) / float(r.fadeIn);
+                g *= FadeGain(float(k) / float(r.fadeIn), r.inShape, r.inCurve);
 
             if (r.length - 1 - k < r.fadeOut)
-                g *= float(r.length - 1 - k) / float(r.fadeOut);
-
-            dl[t - pos] += sl[r.offset + k] * g;
+                g *= FadeGain(float(r.length - 1 - k) / float(r.fadeOut), r.outShape, r.outCurve);
             // Looped: the last repetition may be cut short
-            if (rEnd - 1 - t < r.fadeOut)
+            else if (rEnd - 1 - t < r.fadeOut)
                 g *= float(rEnd - 1 - t) / float(r.fadeOut);
 
-            dr[t - pos] += sr[r.offset + k] * g;
+            const int64_t i { r.offset + (r.reverse ? r.length - 1 - k : k) };
+            dl[t - pos] += sl[i] * g;
+            dr[t - pos] += sr[i] * g;
 
             if (++k == r.length)
                 k = 0;
@@ -403,9 +404,10 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
     ChannelParams &p { *track.params };
     automate(track, pos);
     const bool silenced { Silenced(track, anySolo) };
+    const float vca { track.vca ? track.vca->gain.load(std::memory_order_relaxed) : 1.f };
     float target[2];
-    Targets(p, track.stereo, silenced, target);
-    const float faderTarget { silenced ? 0.f : p.rtGainNow() };
+    Targets(p, track.stereo, silenced, target, vca);
+    const float faderTarget { silenced ? 0.f : p.rtGainNow() * vca };
 
     // Nothing to hear and nothing fading out (sends: a pre fader one may be heard with the fader
     // down). Instruments always play: their notes must start and stop when they should
@@ -874,10 +876,11 @@ void Mixer::idle(const MixSnapshot &snap, int64_t pos, int) noexcept
             ChannelParams &p { *track.params };
             float target[2];
             const bool silenced { Silenced(track, anySolo) };
-            Targets(p, track.stereo, silenced, target);
+            const float vca { track.vca ? track.vca->gain.load(std::memory_order_relaxed) : 1.f };
+            Targets(p, track.stereo, silenced, target, vca);
             p.rtGain[0] = target[0];
             p.rtGain[1] = target[1];
-            p.rtFader = silenced ? 0.f : p.rtGainNow();
+            p.rtFader = silenced ? 0.f : p.rtGainNow() * vca;
 
             for (const MixSend &send : track.sends)
                 send.params->rtGain = SendTarget(*send.params, silenced);

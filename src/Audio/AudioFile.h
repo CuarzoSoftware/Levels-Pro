@@ -28,6 +28,13 @@ struct AudioData
  */
 bool ReadAudioFile(const std::filesystem::path &path, AudioData &out, std::string &error);
 
+/**
+ * @brief How long an audio file is, without decoding it: its frames at its own @p sampleRate. WAV
+ *        and AIFF from their headers, anything else asked to `ffprobe` (if it's installed). Slow
+ *        enough (ffprobe) to be called off the main thread.
+ */
+bool ReadAudioFileLength(const std::filesystem::path &path, int &sampleRate, int64_t &frames);
+
 /** @brief Sample formats WriteWav() can write. */
 enum class WavFormat { PCM16, PCM24, Float32 };
 

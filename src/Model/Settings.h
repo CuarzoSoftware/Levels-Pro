@@ -28,6 +28,14 @@ struct Settings
     /* MIDI › Inputs */
     std::set<std::string> midiDisabled; ///< The MIDI sources not listened to (by name): all the others are
 
+    /* General › Editing: what the right mouse button does in the Tracks area (Logic's) */
+    enum class RightButton { Tool, ToolMenu, ShortcutMenu, ToolAndShortcutMenu };
+    RightButton rightButton { RightButton::ShortcutMenu };
+
+    /* General › Catch: when the Tracks area and the Piano Roll start following the playhead */
+    bool catchOnPlay { true };   ///< When playback starts
+    bool catchOnMove { true };   ///< When the playhead is moved
+
     /* Recording */
     enum class FileType { Aiff, Wave };
     FileType fileType { FileType::Wave };

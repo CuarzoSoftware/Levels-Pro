@@ -64,6 +64,10 @@ void Project::setAutoMode(uint64_t trackId, AutoMode mode) noexcept
 
     t->autoMode = mode;
     changed(Automation);
+
+    for (const uint64_t mate : linkedTracks(trackId, &Group::automation))
+        if (Track *o { track(mate) })
+            o->autoMode = mode;
 }
 
 void Project::setAllAutoModes(AutoMode mode) noexcept
@@ -338,7 +342,7 @@ void Project::moveAutomation(const std::vector<AutoMove> &moves, bool copy, int6
 
             for (const AutoPoint &pt : l.points)
                 if (pt.frame >= m.start && pt.frame < m.end)
-                    piece.points.push_back({ pt.frame, pt.value, pt.curve });
+                    piece.points.push_back({ pt.frame, pt.value, pt.curve, false, pt.step });
 
             if (piece.points.back().frame < m.end - 1)
                 piece.points.push_back({ m.end - 1, last });

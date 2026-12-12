@@ -34,7 +34,9 @@ static void SelectFromStrip(const AKNode *node, Session &session, uint64_t id)
             break;
         }
 
-    session.project.selectTrack(id);
+    // One of several selected: they stay so (a fader or a button then changes them all)
+    if (!session.project.trackSelected(id))
+        session.project.selectTrack(id);
 }
 
 using namespace Theme;
@@ -167,6 +169,10 @@ void StripLabel::pointerButtonEvent(const CZPointerButtonEvent &e)
     if (!e.pressed || m_id == 0 || m_renaming)
         return;
 
+    // Shift or ⌃: the strip picks the range, or this one in or out (see ChannelStrip)
+    if (e.button == BTN_LEFT && (Canvas::Shift() || Canvas::Ctrl()))
+        return;
+
     SelectFromStrip(this, m_session, m_id);
 
     if (e.button == BTN_RIGHT)
@@ -283,6 +289,9 @@ void SendSlots::setHovered(int row) noexcept
 
 void SendSlots::draw(SkCanvas &c, const SkSize &s)
 {
+    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
+        return; // A folder stack's main track: a VCA, no audio of its own
+
     const auto *list { sends() };
 
     if (!list) // Stereo Out has no sends: just the room, so the strips line up
@@ -395,6 +404,10 @@ void SendSlots::draw(SkCanvas &c, const SkSize &s)
 void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     Canvas::pointerButtonEvent(e);
+
+    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
+        return; // A folder stack's main track: a VCA, no audio of its own
+
     const auto *list { sends() };
 
     if (e.button != BTN_LEFT && e.button != BTN_RIGHT)
@@ -544,6 +557,9 @@ IOSlot::IOSlot(Session &session, uint64_t trackId, bool input, AKNode *parent) n
 
 void IOSlot::draw(SkCanvas &c, const SkSize &s)
 {
+    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
+        return; // A folder stack's main track: a VCA, no audio of its own
+
     Project &project { m_session.project };
     std::string text;
     bool none { false };
@@ -636,6 +652,10 @@ void IOSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     Canvas::pointerButtonEvent(e);
 
+    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
+        return; // A folder stack's main track: a VCA, no audio of its own
+
+
     if (!e.pressed || m_id == 0 || (e.button != BTN_LEFT && e.button != BTN_RIGHT))
         return;
 
@@ -723,6 +743,9 @@ void InsertSlots::sync() noexcept
 
 void InsertSlots::draw(SkCanvas &c, const SkSize &s)
 {
+    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
+        return; // A folder stack's main track: a VCA, no audio of its own
+
     const auto *slots { m_session.project.plugins(m_id) };
 
     if (!slots)
@@ -841,6 +864,10 @@ void InsertSlots::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     Canvas::pointerButtonEvent(e);
+
+    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
+        return; // A folder stack's main track: a VCA, no audio of its own
+
     const auto *slots { m_session.project.plugins(m_id) };
 
     if (!slots || !e.pressed || (e.button != BTN_LEFT && e.button != BTN_RIGHT))
@@ -915,6 +942,9 @@ AutoModeSlot::AutoModeSlot(Session &session, uint64_t trackId, AKNode *parent) n
 
 void AutoModeSlot::draw(SkCanvas &c, const SkSize &s)
 {
+    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
+        return; // A folder stack's main track: a VCA, no audio of its own
+
     const Track *t { m_id ? m_session.project.track(m_id) : nullptr };
 
     if (!t)
@@ -948,6 +978,10 @@ void AutoModeSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     Canvas::pointerButtonEvent(e);
 
+    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
+        return; // A folder stack's main track: a VCA, no audio of its own
+
+
     if (!e.pressed || m_id == 0 || (e.button != BTN_LEFT && e.button != BTN_RIGHT))
         return;
 
@@ -970,6 +1004,116 @@ void AutoModeSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
         m_session.showMenu(items, &e);
 }
 
+/* ------------------------------------------ GroupSlot ------------------------------------------ */
+
+GroupSlot::GroupSlot(Session &session, uint64_t trackId, AKNode *parent) noexcept :
+    Canvas(parent), m_session(session), m_id(trackId)
+{
+    layout().setHeight(Height);
+    layout().setFlexShrink(0.f);
+    layout().setMargin(YGEdgeBottom, 4.f);
+
+    if (m_id == 0)
+        setInputRegion(&NoInput);
+    else
+        QuickHelp::Set(this, "Group", "The Mixer groups the channel is in: changing it changes the others (what's linked is in the group's settings, "
+                                      "in the Inspector). Click to choose; Shift-click to put it in several. Hold G to change it alone.");
+}
+
+void GroupSlot::draw(SkCanvas &c, const SkSize &s)
+{
+    const Track *t { m_id ? m_session.project.track(m_id) : nullptr };
+
+    if (!t)
+        return;
+
+    const SkRect rect { SkRect::MakeWH(s.width(), s.height() - 1.f) };
+    DrawPlate(c, rect, IOSlotFill);
+    std::string text;
+
+    if (t->groups.size() == 1)
+    {
+        const Group *g { m_session.project.group(t->groups.front()) };
+        text = g && !g->name.empty() ? g->name : "Group " + std::to_string(t->groups.front());
+    }
+    else
+        for (const int id : t->groups)
+            text += (text.empty() ? "" : ", ") + std::to_string(id);
+
+    if (text.empty())
+        return;
+
+    const SkFont font { Font(9.5f, Weight::Medium) };
+    const bool active { m_session.project.groupsActive() };
+    DrawText(c, Elide(text, font, s.width() - 6.f), s.width() * 0.5f, CenterBaseline(font, 0.f, rect.height()), font, active ? Text : TextSecondary, Align::Center);
+}
+
+void GroupSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+
+    if (!e.pressed || m_id == 0 || (e.button != BTN_LEFT && e.button != BTN_RIGHT))
+        return;
+
+    const Track *t { m_session.project.track(m_id) };
+
+    if (!t)
+        return;
+
+    SelectFromStrip(this, m_session, m_id);
+    std::vector<MenuItem> items;
+    Session *s { &m_session };
+    const uint64_t id { m_id };
+    const bool shift { Canvas::Shift() };
+
+    items.push_back({ "No Group", [s, id]{ s->project.setTrackGroup(id, 0, false); }, true, t->groups.empty() });
+    items.push_back({});
+
+    int next { 1 };
+
+    for (const Group &g : m_session.project.groups())
+    {
+        const bool in { std::ranges::find(t->groups, g.id) != t->groups.end() };
+        // Shift: in several groups (toggles it); otherwise only in this one
+        items.push_back({ "Group " + std::to_string(g.id) + ": " + (g.name.empty() ? "(unnamed)" : g.name), [s, id, gid = g.id, in, shift]{
+            if (shift)
+                s->project.setTrackGroup(id, gid, !in);
+            else
+            {
+                s->project.setTrackGroup(id, 0, false);
+                s->project.setTrackGroup(id, gid, true);
+            }
+            s->showGroup(gid);
+        }, true, in });
+
+        if (g.id == next)
+            next++;
+    }
+
+    if (next <= 64)
+        items.push_back({ "Group " + std::to_string(next) + ": (new)", [s, id, shift]{
+            const int gid { s->project.addGroup() };
+
+            if (!gid)
+                return;
+
+            if (!shift)
+                s->project.setTrackGroup(id, 0, false);
+
+            s->project.setTrackGroup(id, gid, true);
+            s->showGroup(gid);
+        } });
+
+    items.push_back({});
+    items.push_back({ "Open Group Settings…", [s, gid = t->groups.empty() ? 0 : t->groups.front()]{ s->showGroup(gid); }, !t->groups.empty() });
+    items.push_back({ "Groups Active", [s]{ s->project.setGroupsActive(!s->project.groupsActive()); }, true, m_session.project.groupsActive() });
+
+    m_session.menuBelow = worldRect();
+
+    if (m_session.showMenu)
+        m_session.showMenu(items, &e);
+}
+
 /* ---------------------------------------- ChannelStrip ----------------------------------------- */
 
 ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, bool inInspector) noexcept :
@@ -981,7 +1125,7 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
     const bool master { trackId == 0 };
     layout().setFlexShrink(0.f);
 
-    for (Canvas *slot : std::initializer_list<Canvas*> { &m_inputSlot, &m_inserts, &m_sends, &m_outputSlot, &m_autoSlot })
+    for (Canvas *slot : std::initializer_list<Canvas*> { &m_inputSlot, &m_inserts, &m_sends, &m_outputSlot, &m_groupSlot, &m_autoSlot })
     {
         if (inInspector)
         {
@@ -1100,6 +1244,13 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
     QuickHelp::Set(&m_meter, "Level Meter", "The level of the left and right channels. Green is safe, yellow is loud.");
     QuickHelp::Set(&m_mute, "Mute", master ? "Silences the output." : "Silences the track. (M)");
     QuickHelp::Set(&m_solo, "Solo", "Plays only the soloed tracks. (S)");
+
+    // The keys act on the selected track (Stereo Out's mute has none)
+    if (!master)
+    {
+        QuickHelp::SetTip(&m_mute, "Mute", "M");
+        QuickHelp::SetTip(&m_solo, "Solo", "S");
+    }
     QuickHelp::Set(&m_record, "Record Enable", "Arms the track: Record records its input on it (on an instrument track, what you play on a MIDI keyboard). Option-click arms only this track.");
     QuickHelp::Set(&m_monitor, "Input Monitoring", "Lets you hear the track's input through this channel strip, whether or not it's armed. On an instrument track: MIDI keyboards play it even when it isn't selected.");
     QuickHelp::Set(&m_label, master ? "Stereo Out" : aux ? "Aux Name" : "Track Name",
@@ -1129,7 +1280,7 @@ float ChannelStrip::ContentHeight(Project &project) noexcept
     // (each with its margins). Keep in step with the constructor
     const float inserts { float(InsertSlots::Rows(project)) * (InsertSlots::RowHeight + InsertSlots::Gap) - InsertSlots::Gap };
     const float sends { float(SendSlots::Rows(project)) * (SendSlots::RowHeight + SendSlots::Gap) - SendSlots::Gap };
-    return 6.f + (IOSlot::Height + 4.f) + (inserts + 8.f) + (sends + 8.f) + (IOSlot::Height + 8.f) + (AutoModeSlot::Height + 4.f) + 24.f + (8.f + 38.f) +
+    return 6.f + (IOSlot::Height + 4.f) + (inserts + 8.f) + (sends + 8.f) + (IOSlot::Height + 8.f) + (GroupSlot::Height + 4.f) + (AutoModeSlot::Height + 4.f) + 24.f + (8.f + 38.f) +
            (8.f + 19.f) + (6.f + FaderHeight) + (8.f + 17.f) + (6.f + 17.f + 6.f) + 25.f;
 }
 
@@ -1139,6 +1290,7 @@ void ChannelStrip::sync() noexcept
     m_sends.sync();
     m_inputSlot.sync();
     m_outputSlot.sync();
+    m_groupSlot.sync();
     m_autoSlot.sync();
 
     Project &project { m_session.project };
@@ -1158,10 +1310,10 @@ void ChannelStrip::sync() noexcept
     if (!t)
         return;
 
-    const bool selected { project.selectedTrackId() == m_id };
+    const bool selected { project.trackSelected(m_id) };
     setColor(CZAdaptiveColor(selected && !m_inInspector ? StripSelected : Strip));
     m_icon.setColor(ColorsFull[t->color % ColorCount]);
-    m_icon.setKind(TrackIcon::KindOf(*t));
+    m_icon.setKind(project.stackMain(*t) ? TrackIcon::Kind::Stack : TrackIcon::KindOf(*t));
     m_pan.setValue(t->pan);
     m_fader.setValue(DbToFader(t->gainDb));
     m_gainBox.setText(FormatDb(t->gainDb), Text);
@@ -1182,6 +1334,7 @@ ChannelStrip::Rows ChannelStrip::rows() const noexcept
         .inserts = middle(m_inserts, InsertSlots::RowHeight - 1.f),
         .sends   = middle(m_sends, SendSlots::RowHeight - 1.f),
         .output  = middle(m_outputSlot, IOSlot::Height - 1.f),
+        .group   = middle(m_groupSlot, GroupSlot::Height - 1.f),
         .automation = middle(m_autoSlot, AutoModeSlot::Height - 1.f),
         .pan     = middle(m_panBox, float(m_panBox.worldRect().height())),
         .values  = middle(m_values, float(m_values.worldRect().height())),
@@ -1248,8 +1401,46 @@ void ChannelStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     AKSolidColor::pointerButtonEvent(e);
 
-    if (!e.pressed || m_id == 0)
+    if (!e.pressed)
+    {
+        if (e.button != BTN_LEFT || !m_pressed)
+            return;
+
+        m_pressed = false;
+
+        if (scene() && scene()->pointerGrab() == this)
+            scene()->setPointerGrab(nullptr);
+
+        // Last: moving it remakes the strips (this one too)
+        if (m_dragging)
+        {
+            m_dragging = false;
+            onReorder(AKApp::Get()->pointer().pos().x(), true);
+        }
+        else if (std::exchange(m_selectOnRelease, false))
+            m_session.project.selectTrack(m_id); // A click on one of several selected (not on a control): only it
+
         return;
+    }
+
+    if (m_id == 0)
+        return;
+
+    // On the strip itself (not a control): Shift selects the channels from the selected one to
+    // this one, ⌃ puts this one in or out of the selection
+    const AKNode *focus { scene() ? scene()->pointerFocus() : nullptr };
+
+    if (e.button == BTN_LEFT && !m_inInspector && (Canvas::Shift() || Canvas::Ctrl()) &&
+        (focus == this || focus == &m_icon || focus == &m_label || focus == &m_panBox || focus == &m_values ||
+         focus == &m_faderRow || focus == &m_buttons || focus == &m_recButtons))
+    {
+        if (Canvas::Shift())
+            m_session.project.selectTrackRange(m_id);
+        else
+            m_session.project.toggleTrackSelected(m_id);
+
+        return;
+    }
 
     SelectFromStrip(this, m_session, m_id);
 
@@ -1257,12 +1448,39 @@ void ChannelStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
     // name have menus of their own
     const AKNode *pressed { scene() ? scene()->pointerFocus() : nullptr };
 
+    // Taken by its name, icon or an empty spot: it can be dragged
+    if (e.button == BTN_LEFT && onReorder && scene() && (pressed == this || pressed == &m_icon || pressed == &m_label || pressed == &m_panBox ||
+                                                         pressed == &m_values || pressed == &m_faderRow || pressed == &m_buttons || pressed == &m_recButtons))
+    {
+        m_pressed = true;
+        m_dragging = false;
+        m_pressX = AKApp::Get()->pointer().pos().x();
+        m_selectOnRelease = m_session.project.selectedTrackIds().size() > 1;
+        scene()->setPointerGrab(this);
+    }
+
     for (const AKNode *n : std::initializer_list<const AKNode*> { &m_inputSlot, &m_inserts, &m_sends, &m_outputSlot, &m_label })
         if (pressed == n)
             return;
 
     if (e.button == BTN_RIGHT)
         m_session.ask("track-menu", &e);
+}
+
+void ChannelStrip::pointerMoveEvent(const CZPointerMoveEvent &e)
+{
+    AKSolidColor::pointerMoveEvent(e);
+
+    if (!m_pressed)
+        return;
+
+    const float x { AKApp::Get()->pointer().pos().x() };
+
+    if (!m_dragging && std::abs(x - m_pressX) < 4.f)
+        return;
+
+    m_dragging = true;
+    onReorder(x, false);
 }
 
 /* ----------------------------------------- MixerLabels ----------------------------------------- */
@@ -1282,7 +1500,7 @@ void MixerLabels::draw(SkCanvas &c, const SkSize &s)
     const SkFont font { Font(11.f) };
 
     for (const auto &[name, y] : { std::pair { "Input", rows.input }, { "Audio FX", rows.inserts }, { "Sends", rows.sends },
-                                   { "Output", rows.output }, { "Automation", rows.automation }, { "Pan", rows.pan }, { "dB", rows.values } })
+                                   { "Output", rows.output }, { "Group", rows.group }, { "Automation", rows.automation }, { "Pan", rows.pan }, { "dB", rows.values } })
         DrawText(c, name, right, CenterBaseline(font, y - top - 8.f, 16.f), font, LabelText, Align::Right);
 
     // The faders' scale: gains above and below 0 dB (no signs, like Logic's), a tick at each
@@ -1397,9 +1615,104 @@ void MixerView::rebuild() noexcept
     m_strips.clear();
 
     for (uint64_t id : ids)
+    {
         m_strips.emplace_back(std::make_unique<ChannelStrip>(m_session, id, &m_list));
+        m_strips.back()->onReorder = [this, id](float x, bool done){
+            if (done)
+                endReorder(id, x);
+            else
+                showReorder(id, x);
+        };
+    }
 
     applyScroll();
+}
+
+int MixerView::reorderGap(uint64_t trackId, float x, int &from, int &count) const noexcept
+{
+    // Among the strips of its kind (tracks, or auxes): the gap closest to @p x (a position in the window)
+    const Project &p { m_session.project };
+    const Track *t { p.track(trackId) };
+    const bool aux { t && t->aux() };
+    const auto &list { aux ? p.auxes() : p.tracks() };
+    const size_t first { aux ? p.tracks().size() : 0 };
+    from = -1;
+    count = int(list.size());
+    int gap { 0 };
+
+    for (int i = 0; i < count && first + size_t(i) < m_strips.size(); i++)
+    {
+        const SkIRect r { m_strips[first + size_t(i)]->worldRect() };
+
+        if (list[size_t(i)].id == trackId)
+            from = i;
+
+        if (x > float(r.x()) + float(r.width()) * 0.5f)
+            gap = i + 1;
+    }
+
+    return gap;
+}
+
+void MixerView::showReorder(uint64_t trackId, float x) noexcept
+{
+    int from, count;
+    const int gap { reorderGap(trackId, x, from, count) };
+    const Track *t { m_session.project.track(trackId) };
+
+    if (from < 0 || !t)
+        return;
+
+    const bool aux { t->aux() };
+    const size_t first { aux ? m_session.project.tracks().size() : 0 };
+    const SkIRect body { m_body.worldRect() }, clip { m_clip.worldRect() };
+    const SkIRect source { m_strips[first + size_t(from)]->worldRect() };
+
+    // Near the ends of the strips: they scroll
+    if (x < float(clip.x()) + 16.f)
+        m_scroll -= 12.0;
+    else if (x > float(clip.right()) - 16.f)
+        m_scroll += 12.0;
+
+    applyScroll();
+
+    if (!m_reorder.visible())
+        m_reorderGrab = x - float(source.x());
+
+    // The line: at the left of the strip it goes before (the right of the last one)
+    const bool stays { gap == from || gap == from + 1 };
+    float lineX { 0.f };
+
+    if (gap < count)
+        lineX = float(m_strips[first + size_t(gap)]->worldRect().x() - body.x());
+    else
+        lineX = float(m_strips[first + size_t(count - 1)]->worldRect().right() - body.x());
+
+    lineX = std::clamp(lineX, float(clip.x() - body.x()), float(clip.right() - body.x()) - 2.f);
+
+    ReorderOverlay::Look look;
+    look.vertical = true;
+    look.left = SkRect::MakeXYWH(float(source.x() - body.x()), 0.f, float(source.width()), float(body.height()));
+    look.left.intersect(SkRect::MakeXYWH(float(clip.x() - body.x()), 0.f, float(clip.width()), float(body.height())));
+    look.ghost = SkRect::MakeXYWH(x - float(body.x()) - m_reorderGrab, 6.f, float(source.width()), float(body.height()) - 12.f);
+    look.line = stays ? SkRect::MakeEmpty() : SkRect::MakeXYWH(lineX - 1.f, 0.f, 2.f, float(body.height()));
+    look.color = ColorsFull[t->color % ColorCount];
+    look.name = t->name;
+    m_reorder.show(look);
+}
+
+void MixerView::endReorder(uint64_t trackId, float x) noexcept
+{
+    m_reorder.hide();
+    int from, count;
+    const int gap { reorderGap(trackId, x, from, count) };
+
+    if (from < 0 || gap == from || gap == from + 1 || !m_session.later)
+        return;
+
+    // Out of the strip's own event (moving it remakes the strips)
+    const int to { gap > from ? gap - 1 : gap };
+    m_session.later([this, trackId, to]{ m_session.project.moveTrack(trackId, to); });
 }
 
 void MixerView::applyScroll() noexcept

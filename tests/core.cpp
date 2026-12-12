@@ -962,6 +962,299 @@ int main()
         CHECK(p.track(tid)->lane({ AutoTarget::Kind::Mute })->points[1].frame == 96000);
     }
 
+    /* Tracks moved among the tracks, auxes among the auxes */
+    {
+        Project p;
+        const uint64_t a { p.addTrack("A", Track::Kind::Instrument).id }, b { p.addTrack("B", Track::Kind::Instrument).id }, c { p.addTrack("C", Track::Kind::Instrument).id };
+        p.addSend(a, 0);
+        p.addSend(a, 1);
+        p.moveTrack(a, 2);
+        CHECK(p.tracks()[0].id == b && p.tracks()[1].id == c && p.tracks()[2].id == a);
+        CHECK(p.auxes().size() == 2);
+        const uint64_t aux { p.auxes()[0].id };
+        p.moveTrack(aux, 1);
+        CHECK(p.auxes()[1].id == aux && p.tracks().size() == 3);
+        p.undo();
+        CHECK(p.auxes()[0].id == aux);
+    }
+
+    /* Region parameters: quantize, MIDI playback, mute, delay, fades */
+    {
+        const QuantizeGrid &sixteenth { QuantizeGrids[5] };
+        CHECK(Project::QuantizeTick(250, sixteenth, 50, 100, 0) == 240);
+        CHECK(Project::QuantizeTick(250, sixteenth, 50, 50, 0) == 245);
+        CHECK(Project::QuantizeTick(250, sixteenth, 50, 100, 20) == 250);  // Near enough: stays
+        CHECK(Project::QuantizeTick(300, sixteenth, 50, 100, -20) == 300); // Too far: stays
+        CHECK(Project::QuantizeTick(250, sixteenth, 75, 100, 0) == 240 + 120); // Swing: the second 16th later
+
+        Project p;
+        const uint64_t keys { p.addTrack("Keys", Track::Kind::Instrument).id };
+        const uint64_t rid { p.addMidiRegion(keys, 0, p.ticksToFrames(Ppq * 4), { { 10, 100, 60, 100 }, { 250, 100, 60, 40 }, { 480, 100, 127, 100 } }) };
+        p.editRegions({ rid }, [](Track &, Region &r){ r.quantize = 5; r.transpose = 2; r.velocity = 10; });
+        std::vector<Note> played { p.playedNotes(*p.track(keys), *p.findRegion(rid)) };
+        CHECK(played.size() == 2); // 127 + 2 is out of range
+        CHECK(played[0].start == 0 && played[0].pitch == 62 && played[0].velocity == 110);
+        CHECK(played[1].start == 240 && played[1].velocity == 50);
+
+        // Fixed dynamics, legato
+        p.editRegions({ rid }, [](Track &, Region &r){ r.transpose = 0; r.velocity = 0; r.dynamics = 0; r.gate = int(std::size(GateValues)) - 1; });
+        played = p.playedNotes(*p.track(keys), *p.findRegion(rid));
+        CHECK(played.size() == 3 && played[0].velocity == 64 && played[0].length == 240 && played[1].length == 240);
+        p.undo();
+        CHECK(p.findRegion(rid)->transpose == 2);
+
+        // The groove track's timing: the hits of another track
+        const uint64_t drums { p.addTrack("Drums", Track::Kind::Instrument).id };
+        p.addMidiRegion(drums, 0, p.ticksToFrames(Ppq * 4), { { 20, 60, 36, 100 }, { 255, 60, 38, 100 } });
+        p.setGrooveTrack(drums);
+        p.setMatchGroove(keys, true);
+        CHECK(p.track(drums)->groove && p.track(keys)->matchGroove);
+        played = p.playedNotes(*p.track(keys), *p.findRegion(rid));
+        CHECK(played[0].start == 20 && played[1].start == 255);
+        p.setGrooveTrack(0);
+        CHECK(!p.track(drums)->groove);
+
+        // Muted: not played. Delayed: later
+        p.editRegions({ rid }, [](Track &, Region &r){ r.muted = true; });
+        CHECK(p.makeSnapshot()->tracks[0].midi.empty());
+        p.editRegions({ rid }, [](Track &, Region &r){ r.muted = false; r.delay = Ppq; });
+        CHECK(p.makeSnapshot()->tracks[0].midi[0].position == p.ticksToFrames(Ppq));
+
+        CHECK(p.findRegion(rid)->delay == Ppq && p.findRegion(rid)->quantize == 5);
+
+        // Audio: fades, reverse, a crossfade with the next region
+        const uint64_t a { p.addTrack("Audio").id };
+        auto src { Source::FromSamples({ std::vector<float>(48000, 0.5f) }, 48000, "flat") };
+        const uint64_t r1 { p.addRegion(a, src, 0) };
+        p.splitRegions({ r1 }, { 24000 });
+        CHECK(p.track(a)->regions.size() == 2 && p.track(a)->regions[1].offset == 24000);
+        const uint64_t r2 { p.track(a)->regions[1].id };
+        p.editRegions({ r1 }, [](Track &, Region &r){ r.fadeOut = 4800; r.fadeOutType = FadeType::EqualPower; });
+        {
+            auto snap { p.makeSnapshot() };
+            const MixTrack &mt { snap->tracks.back() };
+            CHECK(mt.regions.size() == 2);
+            CHECK(mt.regions[0].length == 24000 + 2400 && mt.regions[0].outShape == MixRegion::Shape::EqualPower);
+            CHECK(mt.regions[1].position == 24000 - 2400 && mt.regions[1].fadeIn == 4800);
+        }
+
+        // Joined: one piece of the file again (a fade would be mixed into a new file)
+        p.editRegions({ r1 }, [](Track &, Region &r){ r.fadeOut = 0; r.fadeOutType = FadeType::Out; });
+        std::string error;
+        CHECK(p.joinRegions({ r1, r2 }, error) == 1);
+        CHECK(p.track(a)->regions.size() == 1 && p.track(a)->regions[0].length == 48000 && p.track(a)->regions[0].source == src);
+
+        // Reversed, split: the first piece plays the end of what it played
+        p.editRegions({ p.track(a)->regions[0].id }, [](Track &, Region &r){ r.reverse = true; r.fadeOut = 0; r.fadeOutType = FadeType::Out; });
+        p.splitRegions({ p.track(a)->regions[0].id }, { 12000 });
+        CHECK(p.track(a)->regions[0].offset == 36000 && p.track(a)->regions[1].offset == 0);
+
+        // MIDI regions joined: their notes where they played
+        const uint64_t m2 { p.addMidiRegion(keys, p.ticksToFrames(Ppq * 4), p.ticksToFrames(Ppq * 4), { { 0, 100, 64, 100 } }) };
+        CHECK(p.joinRegions({ rid, m2 }, error) == 1);
+        const Region &mj { p.track(keys)->regions[0] };
+        CHECK(p.track(keys)->regions.size() == 1 && mj.notes.size() == 4 && mj.notes.back().start == Ppq * 4);
+
+        // Rotated: what goes past the end comes back at the start
+        p.rotateRegions({ mj.id }, Ppq * 4);
+        CHECK(p.track(keys)->regions[0].notes.front().start == 0 && p.track(keys)->regions[0].notes.front().pitch == 64);
+    }
+
+    /* Mixer groups: linked changes, relative volume and pan, Editing, the clutch, saved */
+    {
+        Project p;
+        const uint64_t a { p.addTrack("A", Track::Kind::Instrument).id }, b { p.addTrack("B", Track::Kind::Instrument).id }, c { p.addTrack("C", Track::Kind::Instrument).id };
+        const int g { p.addGroup() };
+        CHECK(g == 1 && p.group(1));
+        p.setTrackGroup(a, g, true);
+        p.setTrackGroup(b, g, true);
+        p.setTrackGain(b, -6.f);   // Linked: A moves by as much
+        CHECK(std::abs(p.track(a)->gainDb + 6.f) < 1e-4f && std::abs(p.track(b)->gainDb + 6.f) < 1e-4f);
+        p.setTrackGain(a, -3.f);
+        CHECK(std::abs(p.track(b)->gainDb + 3.f) < 1e-4f && p.track(c)->gainDb == 0.f);
+        p.setTrackMute(a, true);
+        CHECK(p.track(b)->mute && !p.track(c)->mute);
+        p.setTrackPan(a, 0.5f);    // Pan isn't linked by default
+        CHECK(p.track(b)->pan == 0.f);
+
+        Group settings { *p.group(g) };
+        settings.pan = true;
+        settings.name = "Drums";
+        p.setGroupSettings(settings);
+        p.setTrackPan(a, 0.25f);
+        CHECK(std::abs(p.track(b)->pan + 0.25f) < 1e-4f);
+
+        p.groupClutch = true;
+        p.setTrackMute(a, false);
+        CHECK(p.track(b)->mute);
+        p.groupClutch = false;
+        p.setGroupsActive(false);
+        p.setTrackMute(b, false);
+        CHECK(!p.track(a)->mute);
+        p.setGroupsActive(true);
+
+        // Editing (Selection): a region selects the others' in the same range
+        const uint64_t ra { p.addMidiRegion(a, 1000, 2000, {}) }, rb { p.addMidiRegion(b, 1500, 1000, {}) };
+        p.addMidiRegion(b, 5000, 1000, {});
+        const uint64_t rc { p.addMidiRegion(c, 1000, 2000, {}) };
+        p.selectRegion(ra, false);
+        CHECK(p.findRegion(rb)->selected && !p.findRegion(rc)->selected && p.selectedRegionIds().size() == 2);
+
+        CHECK(p.save(dir / "groups.levels", error));
+        ProjectState back;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "groups.levels", back, error, warnings));
+        CHECK(back.groups.size() == 1 && back.groups[0].name == "Drums" && back.groups[0].pan);
+        CHECK(back.tracks[0].groups == std::vector<int> { 1 } && back.tracks[2].groups.empty());
+
+        p.deleteGroup(g);
+        CHECK(p.groups().empty() && p.track(a)->groups.empty());
+        p.undo();
+        CHECK(p.groups().size() == 1 && p.track(a)->groups.size() == 1);
+    }
+
+    /* Several tracks selected: a change of one changes them all (volume and pan by as much) */
+    {
+        Project p;
+        const uint64_t a { p.addTrack("A").id }, b { p.addTrack("B").id }, c { p.addTrack("C").id };
+        p.setTrackGain(b, -10.f);
+        p.selectTrack(a);
+        p.toggleTrackSelected(b);
+        p.setTrackMute(a, true);
+        CHECK(p.track(b)->mute && !p.track(c)->mute);
+        p.setTrackSolo(b, true);
+        CHECK(p.track(a)->solo && !p.track(c)->solo);
+        p.setTrackGain(a, -6.f);   // A down 6 dB (half its level): B too, from where it was
+        CHECK(std::abs(p.track(b)->gainDb + 16.f) < 1e-4f && p.track(c)->gainDb == 0.f);
+        p.setTrackPan(b, -0.5f);
+        CHECK(std::abs(p.track(a)->pan + 0.5f) < 1e-4f && p.track(c)->pan == 0.f);
+        p.setTrackMute(c, true);   // Not selected: alone
+        CHECK(p.track(a)->mute && p.track(c)->mute);
+        p.selectTrack(c);          // One selected again: alone
+        p.selectTrackRange(a);     // Shift-click: C back to A, C still the selected one
+        CHECK(p.selectedTrackIds() == (std::vector<uint64_t> { a, b, c }) && p.selectedTrackId() == c);
+        p.toggleTrackSelected(b);  // ⌃-click: just B out
+        CHECK(p.selectedTrackIds() == (std::vector<uint64_t> { a, c }));
+        p.selectTrackRange(b);     // From C again: B and C
+        CHECK(p.selectedTrackIds() == (std::vector<uint64_t> { b, c }));
+        p.selectTrack(c);
+        p.setTrackMute(a, false);
+        CHECK(!p.track(a)->mute && p.track(b)->mute);
+    }
+
+    /* Track stacks: folder (a VCA) and summing (an aux), open and closed, moved, flattened, saved */
+    {
+        Project p;
+        const uint64_t a { p.addTrack("A").id }, b { p.addTrack("B").id }, c { p.addTrack("C").id }, d { p.addTrack("D").id };
+        p.selectTrack(a);
+        p.toggleTrackSelected(c);
+        CHECK(p.selectedTrackIds() == (std::vector<uint64_t> { a, c }));
+
+        // A and C gathered under a folder, B after them
+        const uint64_t f { p.createStack(p.selectedTrackIds(), false) };
+        CHECK(f && p.track(f)->folder() && p.selectedTrackId() == f);
+        CHECK(p.tracks()[0].id == f && p.tracks()[1].id == a && p.tracks()[2].id == c && p.tracks()[3].id == b);
+        CHECK(p.subtracks(f) == (std::vector<uint64_t> { a, c }));
+
+        auto snap { p.makeSnapshot() };
+        CHECK(snap->tracks.size() == 4 && snap->tracks[0].vca == p.track(f)->params && !snap->tracks[2].vca);
+
+        // Closed: no room for its subtracks
+        p.setStackOpen(f, false);
+        CHECK(p.laneHeight(*p.track(a)) == 0.f && p.trackIndexAt(p.trackTop(1) + 1.0) == 3);
+        p.setStackOpen(f, true);
+
+        // A new track with a subtrack selected joins the stack
+        p.selectTrack(c);
+        const uint64_t e { p.addTrack("E").id };
+        CHECK(p.track(e)->stack == f && p.trackIndex(e) == 3);
+
+        // Moved out: it leaves; moved between subtracks: it joins
+        p.moveTrack(e, 5);
+        CHECK(p.track(e)->stack == 0);
+        p.moveTrack(d, 2);
+        CHECK(p.track(d)->stack == f);
+
+        // Summing: B's output goes to the main track's bus, an aux among the tracks
+        const uint64_t sum { p.createStack({ b }, true) };
+        const Track &st { *p.track(sum) };
+        CHECK(st.aux() && p.summingStack(st) && st.input.kind == Route::Bus && p.track(b)->output == st.input);
+        CHECK(p.busReceiver(st.input.index) == &st);
+        snap = p.makeSnapshot();
+        CHECK(std::ranges::any_of(snap->auxes, [&st](const MixTrack &m){ return m.id == st.id && m.inputBus == st.input.index; }));
+        CHECK(std::ranges::none_of(snap->tracks, [sum, f](const MixTrack &m){ return m.id == sum || m.id == f; }));
+
+        // Saved and read back
+        CHECK(p.save(dir / "stacks.levels", error));
+        ProjectState back;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "stacks.levels", back, error, warnings));
+        CHECK(back.tracks.size() == 7 && back.tracks[0].kind == Track::Kind::Folder && back.tracks[1].stack == back.tracks[0].id);
+        const auto sumAt { std::ranges::find_if(back.tracks, [](const Track &t){ return t.kind == Track::Kind::Aux; }) };
+        CHECK(sumAt != back.tracks.end() && (sumAt + 1)->stack == sumAt->id && (sumAt + 1)->output == sumAt->input);
+
+        // Flattened: B back to Stereo Out, the main track gone
+        p.flattenStack(sum);
+        CHECK(!p.track(sum) && p.track(b)->stack == 0 && p.track(b)->output.kind == Route::Master);
+
+        // Several moved together: in their order, into the stack they're dropped in, and out again
+        {
+            Project q;
+            const uint64_t t1 { q.addTrack("1").id }, t2 { q.addTrack("2").id }, t3 { q.addTrack("3").id }, t4 { q.addTrack("4").id }, t5 { q.addTrack("5").id };
+            const uint64_t sm { q.createStack({ t1, t2 }, true) };    // Sum, 1, 2, 3, 4, 5
+            q.moveTracks({ t5, t3 }, 2);                              // Sum, 1, 3, 5, 2, 4
+            CHECK(q.tracks()[2].id == t3 && q.tracks()[3].id == t5 && q.tracks()[4].id == t2);
+            CHECK(q.track(t3)->stack == sm && q.track(t5)->stack == sm && q.track(t5)->output == q.track(sm)->input);
+            q.moveTracks({ t3, t5 }, 6);                              // Sum, 1, 2, 4, 3, 5
+            CHECK(q.tracks()[4].id == t3 && q.tracks()[5].id == t5 && q.track(t3)->stack == 0 && q.track(t5)->output.kind == Route::Master);
+            q.moveTracks({ sm }, 6);                                  // 4, 3, 5, Sum, 1, 2
+            CHECK(q.tracks()[3].id == sm && q.tracks()[4].id == t1 && q.tracks()[5].id == t2 && q.track(t2)->stack == sm && q.tracks()[0].id == t4);
+            q.undo();
+            CHECK(q.tracks()[0].id == sm);
+        }
+
+        // Deleting a main track deletes its stack; undo brings it back
+        const size_t count { p.tracks().size() };
+        p.removeTrack(f);
+        CHECK(p.tracks().size() == count - 4);
+        p.undo();
+        CHECK(p.tracks().size() == count && p.track(a)->stack == f);
+    }
+
+    /* Tracks duplicated: settings, or settings and content */
+    {
+        Project p;
+        const uint64_t a { p.addTrack("Bass", Track::Kind::Instrument).id };
+        p.addTrack("Bass 2");
+        p.addSend(a, 0);
+        p.addMidiRegion(a, 0, 1000, { { 0, 100, 60, 100 } });
+        p.autoLane(a, { AutoTarget::Kind::Volume })->points = { { 0, 0.5f }, { 500, 0.8f } };
+        p.autoLane(a, { AutoTarget::Kind::Send, p.track(a)->sends[0].id })->points = { { 0, 0.3f } };
+        p.commitAutomation();
+        p.selectTrack(a);
+
+        const uint64_t d { p.duplicateTrack(a, false) };
+        const Track &dt { *p.track(d) };
+        CHECK(p.tracks()[1].id == d && p.selectedTrackId() == d);
+        CHECK(dt.name == "Bass 3" && dt.kind == Track::Kind::Instrument);
+        CHECK(dt.regions.empty() && dt.automation.empty());
+        CHECK(dt.sends.size() == 1 && dt.sends[0].id != p.track(a)->sends[0].id && dt.sends[0].bus == p.track(a)->sends[0].bus);
+        CHECK(dt.params != p.track(a)->params);
+
+        const uint64_t c { p.duplicateTrack(a, true) };
+        const Track &ct { *p.track(c) };
+        CHECK(p.tracks()[1].id == c && ct.name == "Bass 4");
+        CHECK(ct.regions.size() == 1 && ct.regions[0].id != p.track(a)->regions[0].id);
+        CHECK(ct.lane({ AutoTarget::Kind::Volume }) && ct.lane({ AutoTarget::Kind::Volume })->points.size() == 2);
+        CHECK(ct.lane({ AutoTarget::Kind::Send, ct.sends[0].id }));
+        CHECK(!ct.lane({ AutoTarget::Kind::Send, p.track(a)->sends[0].id }));
+        CHECK(p.duplicateTrack(p.auxes()[0].id, false) == 0);
+
+        p.undo();
+        p.undo();
+        CHECK(p.tracks().size() == 2);
+    }
+
     /* Track automation moved (and copied) with regions */
     {
         Project p;
@@ -1039,6 +1332,13 @@ int main()
             AudioData back;
             CHECK(ReadAudioFile(dir / "a.aif", back, error));
             CHECK(back.sampleRate == 48000 && back.channels.size() == 2 && back.frames() == int64_t(l.size()));
+
+            // Its length, from the header only (what a drag over the window shows); a WAVE's too
+            int rate;
+            int64_t frames;
+            CHECK(ReadAudioFileLength(dir / "a.aif", rate, frames) && rate == 48000 && frames == int64_t(l.size()));
+            CHECK(WriteWav(dir / "a.wav", ch, 2, int64_t(l.size()), 44100, format, error));
+            CHECK(ReadAudioFileLength(dir / "a.wav", rate, frames) && rate == 44100 && frames == int64_t(l.size()));
             float worst { 0 };
 
             for (size_t i = 0; i < l.size() && back.frames() == int64_t(l.size()); i++)
@@ -1293,6 +1593,147 @@ int main()
         CHECK(back.recordingDelay == -12 && !back.softwareMonitoring && back.focusedMonitoring);
         CHECK(back.fileType == Settings::FileType::Aiff && back.bitDepth == WavFormat::Float32);
         CHECK(back.countIn && back.countInBars == 2 && back.metronome);
+    }
+
+    /* Project Settings: the key, Project End, and the sample rate (converting the project) */
+    {
+        const auto tone { Sine(440, 48000, 1.0) };
+        const float *ch[1] { tone.data() };
+        CHECK(WriteWav(dir / "rate.wav", ch, 1, int64_t(tone.size()), 48000, WavFormat::Float32, error));
+        auto src { Source::Load(dir / "rate.wav", 48000, error) };
+        CHECK(src && src->frames == 48000);
+
+        Project p;
+        const uint64_t a { p.addTrack("Audio").id };
+        const uint64_t rid { p.addRegion(a, src, 96000) };
+        p.editRegions({ rid }, [](Track &, Region &r){ r.fadeIn = 4800; });
+        p.autoLane(a, { AutoTarget::Kind::Volume })->points = { { 48000, 0.5f }, { 96000, 0.8f } };
+        p.setCycle(true, 48000, 144000);
+
+        // Key: an undo step, in the file
+        p.setKey(6, true);
+        CHECK(p.state().keyRoot == 6 && p.state().keyMinor);
+        CHECK(Project::KeyName(6, true) == "F♯ minor" && Project::KeyName(0, false, true) == "Cmaj");
+        p.undo();
+        CHECK(p.state().keyRoot == 0 && !p.state().keyMinor);
+        p.redo();
+
+        // Project End: 128 bars by default, never before the last region
+        CHECK(p.projectEndBars() == Project::MinEndBars);
+        p.setProjectEnd(200);
+        CHECK(p.projectEndBars() == 200);
+        p.setProjectEnd(1);
+        CHECK(p.projectEndBars() == int(std::ceil(double(144000) / p.framesPerBar())));
+        p.setProjectEnd(200);
+
+        CHECK(p.save(dir / "props.levels", error));
+        ProjectState state;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "props.levels", state, error, warnings));
+        CHECK(state.keyRoot == 6 && state.keyMinor && state.endBars == 200);
+
+        // 48 kHz to 44.1 kHz: everything keeps its time, the audio is resampled
+        p.setSampleRate(44100);
+        const Region *r { &p.track(a)->regions[0] };
+        CHECK(p.sampleRate() == 44100);
+        CHECK(r->position == 88200 && r->length == 44100 && r->fadeIn == 4410);
+        CHECK(r->source->sampleRate == 44100 && std::abs(r->source->frames - 44100) <= 1);
+        CHECK(p.track(a)->automation[0].points[0].frame == 44100 && p.track(a)->automation[0].points[1].frame == 88200);
+        CHECK(p.state().cycleStart == 44100 && p.state().cycleEnd == 132300);
+        CHECK(p.projectEndBars() == 200);
+
+        // Undone: back at 48 kHz, the cycle too
+        p.undo();
+        r = &p.track(a)->regions[0];
+        CHECK(p.sampleRate() == 48000 && r->position == 96000 && r->source->sampleRate == 48000);
+        CHECK(p.state().cycleStart == 48000 && p.state().cycleEnd == 144000);
+    }
+
+
+    /* Undo History: steps named after what they changed, undone and redone to a step; Note Pad and
+       screensets: in the file, untouched by undo */
+    {
+        const auto tone { Sine(440, 48000, 0.5) };
+        const float *ch[1] { tone.data() };
+        CHECK(WriteWav(dir / "hist.wav", ch, 1, int64_t(tone.size()), 48000, WavFormat::Float32, error));
+        auto src { Source::Load(dir / "hist.wav", 48000, error) };
+        CHECK(src != nullptr);
+
+        Project p;
+        const uint64_t a { p.addTrack("Audio").id };                   // Create Track
+        const uint64_t rid { p.addRegion(a, src, 0) };                 // Create Region
+        p.editRegions({ rid }, [](Track &, Region &r){ r.position = 48000; }); // Move Region
+        p.renameRegion(rid, "Take");                                    // Rename Region
+        p.setKey(2, false);                                             // Key Signature Change
+        p.deleteRegions({ rid });                                       // Delete Region
+
+        auto steps { p.undoHistory() };
+        CHECK(steps.size() == 6);
+
+        if (steps.size() == 6)
+        {
+            CHECK(steps[0].name == "Create Track");
+            CHECK(steps[1].name == "Create Region");
+            CHECK(steps[2].name == "Move Region");
+            CHECK(steps[3].name == "Rename Region");
+            CHECK(steps[4].name == "Key Signature Change");
+            CHECK(steps[5].name == "Delete Region");
+        }
+
+        CHECK(p.undoName() == "Delete Region" && p.redoName().empty());
+
+        // Back to the step after the move: the region is there, not renamed, the key still C
+        const std::string notes { "Verse: double the bass" };
+        p.setNotes(notes);
+        p.setTrackNotes(a, "Mic: SM7B");
+        p.screensets()[2] = { .name = "Mixing", .pane = Screenset::Pane::Mixer, .paneHeight = 300.f };
+        p.setScreenset(2);
+        p.undoTo(3);
+        CHECK(p.undoneTo() == 3 && p.canRedo());
+        const Region *r { p.findRegion(rid) };
+        CHECK(r && r->position == 48000 && r->name != "Take" && p.state().keyRoot == 0);
+        steps = p.undoHistory();
+        CHECK(steps.size() == 6 && steps[2].done && !steps[3].done && steps[5].name == "Delete Region");
+        CHECK(p.redoName() == "Rename Region");
+
+        // The notes and the screensets didn't go back with it
+        CHECK(p.state().notes == notes && p.track(a)->notes == "Mic: SM7B");
+        CHECK(p.screenset() == 2 && p.screensets().contains(2));
+
+        // Redone to the end, and back to the very start
+        p.undoTo(6);
+        CHECK(p.findRegion(rid) == nullptr && p.state().keyRoot == 2 && !p.canRedo());
+        p.undoTo(0);
+        CHECK(p.tracks().empty() || p.track(a) == nullptr);
+        p.undoTo(6);
+        CHECK(p.track(a) && p.track(a)->notes == "Mic: SM7B");
+
+        // A new step after undoing drops what could be redone
+        p.undoTo(4);
+        p.setKey(5, true);
+        CHECK(!p.canRedo() && p.undoHistory().size() == 5 && p.undoHistory().back().name == "Key Signature Change");
+
+        // In the file
+        CHECK(p.save(dir / "notes.levels", error));
+        CHECK(p.savedScreensets() == p.screensets());
+        ProjectState state;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "notes.levels", state, error, warnings));
+        CHECK(state.notes == notes && !state.tracks.empty() && state.tracks[0].notes == "Mic: SM7B");
+        CHECK(state.screenset == 2 && state.screensets.size() == 1 && state.screensets[2].name == "Mixing" &&
+              state.screensets[2].pane == Screenset::Pane::Mixer && state.screensets[2].paneHeight == 300.f);
+
+        // Delete Undo History: nothing to undo or redo
+        p.clearUndoHistory();
+        CHECK(!p.canUndo() && !p.canRedo() && p.undoHistory().empty());
+
+        // Names found by comparing states
+        ProjectState x, y;
+        x.tempo = 120.0;
+        y.tempo = 96.0;
+        CHECK(Project::DescribeChange(x, y) == "Tempo Change");
+        y = x;
+        CHECK(Project::DescribeChange(x, y) == "Edit");
     }
 
     fs::remove_all(dir);

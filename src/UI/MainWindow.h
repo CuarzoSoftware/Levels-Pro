@@ -13,7 +13,11 @@
 #include <UI/PluginWindows.h>
 #include <UI/Session.h>
 #include <UI/SettingsWindow.h>
+#include <UI/ProjectSettings.h>
+#include <UI/UndoHistory.h>
+#include <UI/NotePad.h>
 #include <UI/TracksArea.h>
+#include <UI/Tools.h>
 #include <UI/Worker.h>
 #include <CZ/AK/Nodes/AKWindowButtonGroup.h>
 #include <CZ/Marco/Roles/MDialog.h>
@@ -78,8 +82,9 @@ public:
     void addRecent(const std::filesystem::path &path);
 
     /// Adds audio files as regions, one after another, on the track @p trackId (0: a new track for
-    /// each file) starting at @p frame.
-    void importFiles(const std::vector<std::filesystem::path> &files, uint64_t trackId, int64_t frame);
+    /// each file) starting at @p frame. @p atEnd: new tracks go below the last one (dropped files,
+    /// where their preview showed them), else after the selected one.
+    void importFiles(const std::vector<std::filesystem::path> &files, uint64_t trackId, int64_t frame, bool atEnd = false);
     /// Standard MIDI Files (those of @p files, all with @p all) as new instrument tracks at @p frame. The rest are left in @p files.
     void importMidiFiles(std::vector<std::filesystem::path> &files, int64_t frame, bool all = false);
 
@@ -88,11 +93,13 @@ public:
 
 protected:
     void keyboardKeyEvent(const CZ::CZKeyboardKeyEvent &e) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
 
 private:
+    bool m_tipPressed { false }; ///< A button or a key went down since the last frame (the tooltip hides)
     struct Command
     {
-        std::string title, shortcut;      ///< As shown in menus ("⌘S")
+        std::string title, shortcut;      ///< As shown in menus ("⌃S")
         uint32_t key { 0 };                 ///< Key code (0: none)
         bool ctrl { false }, shift { false }, alt { false };
         std::function<void()> run;
@@ -109,6 +116,19 @@ private:
     void updateMenuBar();
     void showMenu(const std::vector<std::string> &ids, const CZ::CZInputEvent *event);
 
+    /// Commands as menu items (their titles, enabled or not).
+    std::vector<MenuItem> commandItems(const std::vector<std::string> &ids);
+
+    /// The shortcut menu of a region (@p region) or of the workspace (session.workspaceTarget's track).
+    std::vector<std::string> contextMenu(bool region);
+
+    /// The Tool menu of a tool: at the pointer, or below the button that asks for it. A key chooses
+    /// a tool while it's open (T: the Pointer).
+    void showToolMenu(ToolSlot slot, const CZ::CZInputEvent *event);
+    std::vector<MenuItem> toolItems(ToolSlot slot);
+    void showToolKeys(ToolSlot slot); ///< The next menu shown takes the tools' keys, for @p slot
+    std::function<bool(uint32_t code, bool shift)> m_menuKeys; ///< For the next menu shown
+
     /// A menu of anything (MenuItem, Session.h). At the pointer, or below session.menuBelow (then cleared).
     void showItems(const std::vector<MenuItem> &items, const CZ::CZInputEvent *event);
 
@@ -124,6 +144,23 @@ private:
     void setMixerShown(bool shown);
     void setEditorShown(bool shown);
     void setPanels(bool library, bool inspector, bool quickHelp, bool toolbar);
+    void setNotePadShown(bool shown);
+    bool m_notePadShown { false };
+    void openUndoHistory();
+
+    /*
+     * Screensets (Logic's): layouts of the window, saved with the project and recalled with the
+     * number keys. A change to the layout goes into the screenset shown, unless it's locked.
+     */
+    Screenset currentLayout() const;
+    void storeScreenset();                     ///< The layout as it is, into the screenset shown
+    void recallScreenset(int number);          ///< A new number: a new screenset, as the layout is
+    void applyScreenset(const Screenset &set);
+    void showCurrentScreenset();               ///< After a project was opened
+    void askScreensetName(const std::string &title, const std::string &name, std::function<void(const std::string&)> then);
+    static std::string ScreensetName(int number) { return "Screenset " + std::to_string(number); }
+    bool m_applyingScreenset { false };
+    std::shared_ptr<CZ::HNClientAPI::HNMenu> m_screensetMenu; // Its title: the screenset shown
     void updateToolbar();
     bool m_libraryShown { false }, m_inspectorShown { false }, m_quickHelpShown { false }, m_toolbarShown { false };
     void alert(const std::string &title, const std::string &message);
@@ -134,6 +171,7 @@ private:
     void toggleMusicalTyping();
     void record();
     void openSettings(SettingsView::Pane pane);
+    void openProjectSettings(ProjectSettingsView::Pane pane);
 
     /// The command a key press is the shortcut of, if any, run.
     void shortcut(const CZ::CZKeyboardKeyEvent &e);
@@ -158,6 +196,31 @@ private:
     void bounce();
     void close();
     void handleDrop(CZ::MDNDOffer &offer, const SkPoint &pos);
+
+    /*
+     * Files dragged over the window: read when they come in, measured off the main thread (MIDI
+     * files: their tracks), and shown where they would land as the pointer moves (Logic's outline
+     * of the regions to come).
+     */
+    struct DropFile
+    {
+        std::filesystem::path path;
+        bool midi { false }, known { false };
+        std::vector<std::string> names; ///< A region each (a MIDI file: each of its tracks with notes)
+        std::vector<int64_t> lengths;   ///< Audio: frames at the project's rate. MIDI: ticks, whole bars
+        double tempo { 120.0 };         ///< MIDI: the file's (a project without regions takes it)
+    };
+
+    void dragEntered(CZ::MDNDOffer &offer);
+    void updateDropPreview(const SkPoint &pos);
+    void endDropPreview();
+
+    /// Where files dropped at @p pos go: the track (-1: none) and the frame.
+    void dropTarget(const SkPoint &pos, int &trackIndex, int64_t &frame);
+    std::vector<DropFile> m_dropFiles;
+    uint32_t m_dropSerial { 0 };
+    SkPoint m_dropPos;
+    Worker m_dropProbe;
 
     /* Plug-ins */
     void scanPlugins();
@@ -188,11 +251,13 @@ private:
     Splitter m_splitter { &m_content };
     MixerView m_mixer { session, &m_content };
     PianoRoll m_pianoRoll { session, &m_content };
+    CZ::AKSolidColor m_notePadLine { Theme::Divider, &m_main };
+    NotePadView m_notePad { session, &m_main };
     CZ::AKContainer m_menuAnchor { YGFlexDirectionRow, false, this };
 
     std::map<std::string, Command> m_commands;
     std::vector<std::string> m_commandOrder;
-    CZ::MMenu m_menu;
+    ToolMenu m_menu; ///< Every menu the window shows (a ToolMenu: the Tool menu's keys)
     MenuGuard m_menuGuard { m_menu };
     std::unique_ptr<CZ::MDialog> m_dialog;
     FileDialog m_fileDialog;
@@ -207,6 +272,8 @@ private:
     std::map<uint64_t, std::unique_ptr<PluginWindow>> m_instrumentWindows; ///< By track
     std::unique_ptr<NewTrackDialog> m_newTrack;
     std::unique_ptr<SettingsWindow> m_settings;
+    std::unique_ptr<ProjectSettingsWindow> m_projectSettings;
+    std::unique_ptr<UndoHistoryWindow> m_undoHistory;
     std::unique_ptr<MusicalTyping> m_typing;
     std::string m_status; ///< What the worker is doing, shown in the title
     float m_splitStartHeight { 0.f };

@@ -271,6 +271,47 @@ static void DrawIcon(SkCanvas &c, Button::Icon icon, float cx, float cy, SkColor
         c.drawRect(SkRect::MakeXYWH(box.left() + 1.f, box.top() + 3.f, box.width() - 2.f, 2.5f), fill);
         break;
     }
+    case Button::Icon::Catch:
+    {
+        // Logic's Catch: the playhead (a line with its head) and an arrow pulling the view along
+        SkPaint thin { stroke };
+        thin.setStrokeWidth(1.5f);
+        c.drawLine(cx - 3.f, cy - 6.f, cx - 3.f, cy + 7.f, thin);
+        SkPathBuilder head;
+        head.moveTo(cx - 7.f, cy - 7.5f); head.lineTo(cx + 1.f, cy - 7.5f); head.lineTo(cx - 3.f, cy - 3.f); head.close();
+        c.drawPath(head.detach(), fill);
+        c.drawLine(cx + 0.5f, cy + 2.f, cx + 7.f, cy + 2.f, thin);
+        c.drawLine(cx + 4.5f, cy - 0.5f, cx + 7.f, cy + 2.f, thin);
+        c.drawLine(cx + 4.5f, cy + 4.5f, cx + 7.f, cy + 2.f, thin);
+        break;
+    }
+    case Button::Icon::Link:
+    {
+        // A chain: two rounded links crossing
+        SkPaint thin { stroke };
+        thin.setStrokeWidth(1.5f);
+        c.save();
+        c.rotate(-45.f, cx, cy);
+        c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(cx - 8.f, cy - 2.75f, 9.5f, 5.5f), 2.75f, 2.75f), thin);
+        c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(cx - 1.5f, cy - 2.75f, 9.5f, 5.5f), 2.75f, 2.75f), thin);
+        c.restore();
+        break;
+    }
+    case Button::Icon::NotePad:
+    {
+        // A page with lines, its corner folded
+        SkPaint thin { stroke };
+        thin.setStrokeWidth(1.4f);
+        SkPathBuilder page;
+        page.moveTo(cx - 6.f, cy - 7.5f); page.lineTo(cx + 2.5f, cy - 7.5f); page.lineTo(cx + 6.f, cy - 4.f);
+        page.lineTo(cx + 6.f, cy + 7.5f); page.lineTo(cx - 6.f, cy + 7.5f); page.close();
+        c.drawPath(page.detach(), thin);
+
+        for (int i = 0; i < 3; i++)
+            c.drawLine(cx - 3.5f, cy - 2.f + float(i) * 3.f, cx + 3.5f, cy - 2.f + float(i) * 3.f, thin);
+
+        break;
+    }
     case Button::Icon::None:
         break;
     }
@@ -793,6 +834,9 @@ void TrackIcon::setKind(Kind kind) noexcept
 
 TrackIcon::Kind TrackIcon::KindOf(const Track &t) noexcept
 {
+    if (t.folder())
+        return Kind::Stack; // A summing stack's main track too (an aux: its views know it)
+
     if (!t.instrumentTrack())
         return Kind::Audio;
 
@@ -826,6 +870,28 @@ void TrackIcon::draw(SkCanvas &c, const SkSize &s)
         for (int i = 0; i < White - 1; i++)
             if (BlackAfter[i % 7])
                 c.drawRect(SkRect::MakeXYWH(keys.left() + float(i + 1) * w - w * 0.32f, keys.top(), w * 0.64f, keys.height() * 0.58f), dark);
+
+        return;
+    }
+
+    if (m_kind == Kind::Stack)
+    {
+        // Three layers, one over the other
+        const float w { std::min(s.width() * 0.56f, s.height() * 1.1f) }, h { w * 0.22f }, cx { s.width() * 0.5f };
+        SkPaint edge;
+        edge.setAntiAlias(true);
+        edge.setColor(0xFF2B3440);
+        edge.setStyle(SkPaint::kStroke_Style);
+        edge.setStrokeWidth(1.2f);
+
+        for (int i = 2; i >= 0; i--)
+        {
+            const float top { s.height() * 0.24f + float(i) * h * 0.9f };
+            const SkRect layer { SkRect::MakeLTRB(cx - w * 0.5f, top, cx + w * 0.5f, top + h * 1.4f) };
+            p.setColor(Mix(0xFFFFFFFF, m_color, 0.25f + 0.2f * float(i)));
+            c.drawRRect(SkRRect::MakeRectXY(layer, 2.f, 2.f), p);
+            c.drawRRect(SkRRect::MakeRectXY(layer, 2.f, 2.f), edge);
+        }
 
         return;
     }
@@ -910,6 +976,111 @@ void EdgeGrip::pointerMoveEvent(const CZPointerMoveEvent &e)
 
     if (m_dragging && onDrag)
         onDrag(axisPos() - m_start);
+}
+
+
+/* ---------------------------------------- ReorderOverlay --------------------------------------- */
+
+ReorderOverlay::ReorderOverlay(AKNode *parent) noexcept : Canvas(parent)
+{
+    static const SkRegion NoInput;
+    layout().setPositionType(YGPositionTypeAbsolute);
+    layout().setPosition(YGEdgeLeft, 0.f);
+    layout().setPosition(YGEdgeTop, 0.f);
+    layout().setWidthPercent(100.f);
+    layout().setHeightPercent(100.f);
+    setInputRegion(&NoInput);
+    setVisible(false);
+}
+
+void ReorderOverlay::show(const Look &look) noexcept
+{
+    m_look = look;
+    setVisible(true);
+    redraw();
+}
+
+void ReorderOverlay::hide() noexcept
+{
+    setVisible(false);
+}
+
+void ReorderOverlay::draw(SkCanvas &c, const SkSize &)
+{
+    using namespace Theme;
+    const Look &l { m_look };
+
+    if (!l.left.isEmpty())
+        FillRect(c, l.left, 0x66000000);
+
+    for (const SkRect &r : l.alsoLeft)
+        FillRect(c, r, 0x66000000);
+
+    if (!l.ghost.isEmpty())
+    {
+        // Several: copies behind it, a little lower and to the right
+        for (int k = std::min(l.count, 3) - 1; k >= 1; k--)
+        {
+            const SkRect back { l.ghost.makeOffset(float(k) * 4.f, float(k) * 4.f) };
+            FillRRect(c, back, 4.f, 0xD03C3C3C);
+        }
+
+        // A translucent copy, lifted (a shadow under it)
+        FillRRect(c, l.ghost.makeOffset(0.f, 3.f), 4.f, 0x40000000);
+        FillRRect(c, l.ghost, 4.f, 0xF0484848);
+
+        SkPaint edge;
+        edge.setAntiAlias(true);
+        edge.setStyle(SkPaint::kStroke_Style);
+        edge.setStrokeWidth(1.f);
+        edge.setColor(0x60FFFFFF);
+        c.drawRRect(SkRRect::MakeRectXY(l.ghost.makeInset(0.5f, 0.5f), 4.f, 4.f), edge);
+
+        const SkFont font { Font(12.f, Weight::Medium) }, small { Font(11.f) };
+
+        if (l.vertical)
+        {
+            FillRect(c, SkRect::MakeXYWH(l.ghost.left() + 1.f, l.ghost.top() + 1.f, l.ghost.width() - 2.f, 4.f), l.color);
+            const SkRect label { SkRect::MakeLTRB(l.ghost.left() + 4.f, l.ghost.bottom() - 26.f, l.ghost.right() - 4.f, l.ghost.bottom() - 4.f) };
+            FillRRect(c, label, 3.f, l.color);
+            DrawText(c, Elide(l.name, small, label.width() - 6.f), label.centerX(), CenterBaseline(small, label.top(), label.height()), small, 0xFF101010, Align::Center);
+        }
+        else
+        {
+            FillRect(c, SkRect::MakeXYWH(l.ghost.left() + 1.f, l.ghost.top() + 1.f, 4.f, l.ghost.height() - 2.f), l.color);
+            const float y { CenterBaseline(font, l.ghost.top(), std::min(l.ghost.height(), 34.f)) };
+            DrawText(c, l.number, l.ghost.left() + 16.f, y, small, TextSecondary, Align::Center);
+
+            // Several: how many, in a badge at its right
+            float right { l.ghost.width() - 44.f };
+
+            if (l.count > 1)
+            {
+                const std::string badge { std::to_string(l.count) + " tracks" };
+                const float w { TextWidth(badge, small) + 12.f };
+                const SkRect b { SkRect::MakeXYWH(l.ghost.right() - w - 8.f, y - 12.f, w, 16.f) };
+                FillRRect(c, b, 8.f, 0xFF2F6FD6);
+                DrawText(c, badge, b.centerX(), CenterBaseline(small, b.top(), b.height()), small, 0xFFFFFFFF, Align::Center);
+                right -= w + 8.f;
+            }
+
+            DrawText(c, Elide(l.name, font, right), l.ghost.left() + 34.f, y, font, Text);
+        }
+    }
+
+    if (!l.line.isEmpty())
+    {
+        // Logic's: a white line, a dot at its start
+        FillRect(c, l.line, 0xFFF2F2F2);
+        SkPaint dot;
+        dot.setAntiAlias(true);
+        dot.setColor(0xFFF2F2F2);
+
+        if (l.vertical)
+            c.drawCircle(l.line.centerX(), l.line.top() + 3.f, 3.5f, dot);
+        else
+            c.drawCircle(l.line.left() + 3.f, l.line.centerY(), 3.5f, dot);
+    }
 }
 
 }

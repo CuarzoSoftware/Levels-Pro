@@ -47,6 +47,13 @@ void Settings::load()
         if (!name.string().empty())
             midiDisabled.insert(name.string());
 
+    const Json &general { root["general"] };
+    const std::string right { general["rightMouseButton"].string() };
+    rightButton = right == "tool" ? RightButton::Tool : right == "toolMenu" ? RightButton::ToolMenu :
+                  right == "toolAndShortcutMenu" ? RightButton::ToolAndShortcutMenu : RightButton::ShortcutMenu;
+    catchOnPlay = general["catchOnPlay"].boolean(catchOnPlay);
+    catchOnMove = general["catchOnMove"].boolean(catchOnMove);
+
     const Json &rec { root["recording"] };
     fileType = rec["fileType"].string() == "aiff" ? FileType::Aiff : FileType::Wave;
     const std::string depth { rec["bitDepth"].string("24") };
@@ -95,6 +102,13 @@ bool Settings::save() const
 
     midi.set("disabledInputs", std::move(disabled));
     root.set("midi", std::move(midi));
+
+    Json general { Json::Object() };
+    general.set("rightMouseButton", rightButton == RightButton::Tool ? "tool" : rightButton == RightButton::ToolMenu ? "toolMenu" :
+                                    rightButton == RightButton::ToolAndShortcutMenu ? "toolAndShortcutMenu" : "shortcutMenu");
+    general.set("catchOnPlay", catchOnPlay);
+    general.set("catchOnMove", catchOnMove);
+    root.set("general", std::move(general));
 
     Json rec { Json::Object() };
     rec.set("fileType", fileType == FileType::Aiff ? "aiff" : "wave");

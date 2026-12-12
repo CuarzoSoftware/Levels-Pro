@@ -95,7 +95,7 @@ private:
     float m_rangeGrab { 0.f };         // Where the range was grabbed, in white keys from its start
 };
 
-/// The Musical Typing window (⌘K).
+/// The Musical Typing window (⌃K).
 class MusicalTyping final : public ToolWindow
 {
 public:
@@ -107,7 +107,7 @@ public:
     /// Lets go of everything it plays (a window lost the keyboard: the releases won't come).
     void releaseAll() noexcept { m_view.releaseAll(); }
 
-    /// The keys it doesn't play while it has the keyboard (Space, R, ⌘ shortcuts…): the app's commands.
+    /// The keys it doesn't play while it has the keyboard (Space, R, ⌃ shortcuts…): the app's commands.
     std::function<void(const CZ::CZKeyboardKeyEvent&)> onOtherKey;
 
 protected:

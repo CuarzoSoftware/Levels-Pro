@@ -6,6 +6,7 @@
 #include <Audio/MidiInput.h>
 #include <Audio/Source.h>
 #include <Plugins/ClapHost.h>
+#include <algorithm>
 #include <atomic>
 #include <bitset>
 #include <cmath>
@@ -229,7 +230,29 @@ struct MixRegion
     int64_t end { 0 };        ///< Where it stops sounding: position + length, or later if it's looped (it repeats until there)
     float gain { 1.f };
     int64_t fadeIn { 0 }, fadeOut { 0 };
+
+    /// The shape of a fade: a curve (@p curve -1 … 1: concave … convex), or a crossfade's.
+    enum class Shape : uint8_t { Curve, Linear, EqualPower, SCurve };
+    Shape inShape { Shape::Curve }, outShape { Shape::Curve };
+    float inCurve { 0.f }, outCurve { 0.f };
+    bool reverse { false }; ///< Plays its content backwards
 };
+
+/// The gain of a fade @p x of the way in (0 … 1).
+inline float FadeGain(float x, MixRegion::Shape shape, float curve) noexcept
+{
+    x = std::clamp(x, 0.f, 1.f);
+
+    switch (shape)
+    {
+    case MixRegion::Shape::Linear:     return x;
+    case MixRegion::Shape::EqualPower: return std::sin(x * 1.5707963f);
+    case MixRegion::Shape::SCurve:     return 0.5f - 0.5f * std::cos(x * 3.1415927f);
+    case MixRegion::Shape::Curve:      break;
+    }
+
+    return curve == 0.f ? x : std::pow(x, std::exp2(-2.f * curve));
+}
 
 /// A note as the audio thread sees it: frames from the start of its region's content.
 struct MixNote
@@ -259,6 +282,9 @@ struct MixTrack
     bool stereo { false };          ///< Its format. Mono sums its input to one channel; pan is a balance on stereo ones
     std::vector<std::shared_ptr<PluginInstance>> plugins; ///< Its inserts, in order, before the fader
     int inputBus { -1 };            ///< Auxes: the bus they play
+    /// In a folder stack: its main track's controls (a VCA): its fader scales this one's, its mute
+    /// and solo count as this one's.
+    std::shared_ptr<ChannelParams> vca;
 
     /**
      * Plug-in delay compensation. Tracks play their regions and notes @p lead frames early: the

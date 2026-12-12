@@ -55,6 +55,7 @@ struct AutoPoint
     float value { 0.f };  ///< Normalized (0 … 1)
     float curve { 0.f };  ///< How the segment to the next point bends (-1 … 1, 0: a line)
     bool selected { false };
+    bool step { false };  ///< The segment to the next point holds this value, then jumps (the Automation Curve tool, Option-click)
 };
 
 /**

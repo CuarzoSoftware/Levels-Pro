@@ -19,7 +19,7 @@ namespace LV
 class Button final : public Canvas
 {
 public:
-    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Editors, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar, Record, Metronome, CountIn, Automation };
+    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Editors, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar, Record, Metronome, CountIn, Automation, Catch, Link, NotePad };
 
     Button(const std::string &label, CZ::AKNode *parent = nullptr) noexcept;
     Button(Icon icon, CZ::AKNode *parent = nullptr) noexcept;
@@ -208,7 +208,7 @@ struct Track;
 class TrackIcon final : public Canvas
 {
 public:
-    enum class Kind { Audio, Keyboard, Drums };
+    enum class Kind { Audio, Keyboard, Drums, Stack };
     explicit TrackIcon(CZ::AKNode *parent = nullptr) noexcept;
     void setColor(SkColor color) noexcept;
     void setKind(Kind kind) noexcept;
@@ -220,6 +220,41 @@ protected:
 private:
     SkColor m_color { Theme::ColorsFull[0] };
     Kind m_kind { Kind::Audio };
+};
+
+/**
+ * @brief What a track (or a channel strip) being dragged to a new place looks like, drawn over its
+ *        area: the place it left darkened, a translucent copy following the pointer (its color on
+ *        its edge, its number and name), and a line where it will go.
+ *
+ * Doesn't take input. Its owner places it over the area (absolute, the area's size) and sets what
+ * to draw in its own coordinates; empty rects aren't drawn.
+ */
+class ReorderOverlay final : public Canvas
+{
+public:
+    explicit ReorderOverlay(CZ::AKNode *parent = nullptr) noexcept;
+
+    struct Look
+    {
+        SkRect left;   ///< The place it left
+        std::vector<SkRect> alsoLeft; ///< Several dragged: the places the others left
+        int count { 1 }; ///< How many are dragged (more than one: a stack of copies, "N tracks")
+        SkRect ghost;  ///< Its copy, under the pointer
+        SkRect line;   ///< Where it goes
+        SkColor color { Theme::ColorsFull[0] };
+        std::string number, name;
+        bool vertical { false }; ///< A channel strip: color on top, name at the bottom
+    };
+
+    void show(const Look &look) noexcept;
+    void hide() noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+
+private:
+    Look m_look;
 };
 
 /// Where a level in dBFS falls on a meter (0: its bottom, -60 dB or less; 1: its top, 0 dB).

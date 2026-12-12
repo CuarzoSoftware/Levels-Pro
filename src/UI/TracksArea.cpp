@@ -4,7 +4,9 @@
 #include <CZ/Marco/MApp.h>
 #include <CZ/AK/AKTheme.h>
 #include <UI/TracksArea.h>
+#include <UI/Tools.h>
 #include <CZ/AK/AKApp.h>
+#include <CZ/AK/AKScene.h>
 #include <CZ/Core/CZMouseSettings.h>
 #include <CZ/Core/CZTime.h>
 #include <CZ/Core/Events/CZLayoutEvent.h>
@@ -65,6 +67,97 @@ void ResizeGrip::pointerMoveEvent(const CZPointerMoveEvent &e)
 
     if (m_dragging && onDrag)
         onDrag(AKApp::Get()->pointer().pos().y() - m_startY);
+}
+
+/* ------------------------------------------ StackArrow ----------------------------------------- */
+
+StackArrow::StackArrow(Session &session, uint64_t trackId, AKNode *parent) noexcept :
+    Canvas(parent), m_session(session), m_id(trackId)
+{
+    layout().setFlexShrink(0.f);
+    layout().setHeightPercent(100.f);
+    layout().setWidth(0.f);
+    QuickHelp::SetDynamic(this, [this]() -> HelpText {
+        const Track *t { m_session.project.track(m_id) };
+
+        if (!t || !m_session.project.stackMain(*t))
+            return { "Subtrack", "A track of the track stack above it." };
+
+        return { t->folder() ? "Folder Stack" : "Summing Stack",
+                 "Click to show or hide the stack's subtracks. Option-click: every stack's." };
+    });
+    sync();
+}
+
+void StackArrow::sync() noexcept
+{
+    const Project &p { m_session.project };
+    const Track *t { p.track(m_id) };
+    const float width { !t ? 0.f : p.stackMain(*t) ? 16.f : t->stack ? 26.f : 0.f };
+
+    if (layout().width().value != width)
+        layout().setWidth(width);
+
+    setInputRegion(t && p.stackMain(*t) ? nullptr : &NoInput);
+    redraw();
+}
+
+void StackArrow::draw(SkCanvas &c, const SkSize &s)
+{
+    const Track *t { m_session.project.track(m_id) };
+
+    if (!t)
+        return;
+
+    // A subtrack: a thin line in its stack's color, where the arrow would be
+    if (!m_session.project.stackMain(*t))
+    {
+        if (const Track *main { m_session.project.track(t->stack) })
+            FillRect(c, SkRect::MakeXYWH(7.f, 0.f, 2.f, s.height()), SkColorSetA(ColorsFull[main->color % ColorCount], 0xA0));
+        return;
+    }
+
+    const float cx { s.width() * 0.5f + 1.f }, cy { s.height() * 0.5f };
+    SkPathBuilder tri;
+
+    if (t->stackOpen)
+    {
+        tri.moveTo(cx - 4.5f, cy - 2.5f);
+        tri.lineTo(cx + 4.5f, cy - 2.5f);
+        tri.lineTo(cx, cy + 3.5f);
+    }
+    else
+    {
+        tri.moveTo(cx - 2.5f, cy - 4.5f);
+        tri.lineTo(cx + 3.5f, cy);
+        tri.lineTo(cx - 2.5f, cy + 4.5f);
+    }
+
+    tri.close();
+    SkPaint p;
+    p.setAntiAlias(true);
+    p.setColor(TextSecondary);
+    c.drawPath(tri.detach(), p);
+}
+
+void StackArrow::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+
+    if (!e.pressed || e.button != BTN_LEFT)
+        return;
+
+    const Track *t { m_session.project.track(m_id) };
+
+    if (!t || !m_session.project.stackMain(*t))
+        return;
+
+    const bool open { !t->stackOpen };
+    const uint64_t id { m_id };
+    const bool all { Canvas::Alt() };
+    Session *s { &m_session };
+    // Later: the headers are rebuilt (this one too)
+    m_session.later([s, id, open, all]{ s->project.setStackOpen(id, open, all); });
 }
 
 /* ----------------------------------------- TrackHeader ----------------------------------------- */
@@ -147,6 +240,8 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     QuickHelp::Set(&m_name, "Track Name", "Double-click to rename the track (or Shift-Return).");
     QuickHelp::Set(&m_mute, "Mute", "Silences the track. (M)");
     QuickHelp::Set(&m_solo, "Solo", "Plays only the soloed tracks. (S)");
+    QuickHelp::SetTip(&m_mute, "Mute", "M");
+    QuickHelp::SetTip(&m_solo, "Solo", "S");
     QuickHelp::Set(&m_record, "Record Enable", "Arms the track: Record records its input on it (on an instrument track, what you play on a MIDI keyboard). It blinks while armed and stays red while recording. "
                                                "With no track armed, the selected one records (its R shows a red letter). Option-click arms only this track.");
     QuickHelp::Set(&m_monitor, "Input Monitoring", "Lets you hear the track's input through its channel strip (with its plug-ins), whether or not it's armed. On an instrument track: MIDI keyboards play it even when it isn't selected.");
@@ -212,14 +307,17 @@ void TrackHeader::sync() noexcept
     if (!t)
         return;
 
-    const bool selected { m_session.project.selectedTrackId() == m_id };
-    layout().setHeight(m_session.project.laneHeight(*t));
+    const bool selected { m_session.project.trackSelected(m_id) };
+    const float height { m_session.project.laneHeight(*t) };
+    layout().setHeight(height);
+    setVisible(height > 0.f); // A subtrack of a closed stack
+    m_stackArrow.sync();
     m_autoRow.setVisible(m_session.project.autoView());
     m_autoRow.redraw();
     setColor(CZAdaptiveColor(selected ? HeaderSelected : Header));
     m_number.setText(std::to_string(m_session.project.trackIndex(m_id) + 1));
     m_icon.setColor(ColorsFull[t->color % ColorCount]);
-    m_icon.setKind(TrackIcon::KindOf(*t));
+    m_icon.setKind(m_session.project.stackMain(*t) ? TrackIcon::Kind::Stack : TrackIcon::KindOf(*t));
 
     if (!m_renaming)
         m_name.setText(t->name);
@@ -320,9 +418,46 @@ void TrackHeader::pointerButtonEvent(const CZPointerButtonEvent &e)
     AKSolidColor::pointerButtonEvent(e);
 
     if (!e.pressed)
-        return;
+    {
+        if (e.button != BTN_LEFT || !m_pressed)
+            return;
 
-    m_session.project.selectTrack(m_id);
+        m_pressed = false;
+
+        if (scene() && scene()->pointerGrab() == this)
+            scene()->setPointerGrab(nullptr);
+
+        // Last: moving it rebuilds the headers (this one too)
+        if (m_dragging)
+        {
+            m_dragging = false;
+            onReorder(AKApp::Get()->pointer().pos().y(), true);
+        }
+        else if (std::exchange(m_selectOnRelease, false))
+            m_session.project.selectTrack(m_id); // A click (not a drag) on one of several selected: only it
+
+        return;
+    }
+
+    // Shift: the tracks from the selected one to this one; ⌃: this one in or out of the selection
+    if (e.button == BTN_LEFT && Canvas::Shift())
+    {
+        m_session.project.selectTrackRange(m_id);
+        return;
+    }
+
+    if (e.button == BTN_LEFT && Canvas::Ctrl())
+    {
+        m_session.project.toggleTrackSelected(m_id);
+        return;
+    }
+
+    // One of several selected: they stay selected, to be dragged together (a click selects only it)
+    const bool several { m_session.project.trackSelected(m_id) && m_session.project.selectedTrackIds().size() > 1 };
+    m_selectOnRelease = false;
+
+    if (!several)
+        m_session.project.selectTrack(m_id);
 
     if (e.button == BTN_RIGHT)
     {
@@ -349,6 +484,36 @@ void TrackHeader::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (m_renaming && !SkRect::Make(m_nameEdit.worldRect()).contains(p.x(), p.y()))
         endRename(true);
+
+    // Taken by its name, icon, number or an empty spot (not a control): it can be dragged
+    const AKNode *pressed { scene() ? scene()->pointerFocus() : nullptr };
+    const bool free { pressed == this || pressed == &m_icon || pressed == &m_numberBox || pressed == &m_number || pressed == &m_name ||
+                      pressed == &m_column || pressed == &m_controls };
+
+    if (free && !m_renaming && onReorder && scene())
+    {
+        m_pressed = true;
+        m_dragging = false;
+        m_pressY = p.y();
+        m_selectOnRelease = several && e.button == BTN_LEFT;
+        scene()->setPointerGrab(this);
+    }
+}
+
+void TrackHeader::pointerMoveEvent(const CZPointerMoveEvent &e)
+{
+    AKSolidColor::pointerMoveEvent(e);
+
+    if (!m_pressed)
+        return;
+
+    const float y { AKApp::Get()->pointer().pos().y() };
+
+    if (!m_dragging && std::abs(y - m_pressY) < 4.f)
+        return;
+
+    m_dragging = true;
+    onReorder(y, false);
 }
 
 /* -------------------------------------------- Ruler -------------------------------------------- */
@@ -357,7 +522,7 @@ Ruler::Ruler(Session &session, AKNode *parent) noexcept : Canvas(parent), m_sess
 {
     QuickHelp::SetDynamic(this, [this]() -> HelpText {
         if (pointerPos().y() < RulerUpperHeight)
-            return { "Cycle Area", "Click to turn the cycle on or off. Drag to set the range that repeats, or drag its ends to change it. (C, ⌘U sets it to the selected regions)" };
+            return { "Cycle Area", "Click to turn the cycle on or off. Drag to set the range that repeats, or drag its ends to change it. (C, ⌃U sets it to the selected regions)" };
 
         return { "Ruler", "Bars and beats. Click or drag to move the playhead." };
     });
@@ -532,7 +697,7 @@ void Ruler::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 // The Loop pointer: a thin circular arrow, turning clockwise, open at the top right. White over a
 // dark outline, like the other pointers.
-[[maybe_unused]] static void DrawLoopPointer(SkCanvas &c, float size)
+static void DrawLoopPointer(SkCanvas &c, float size)
 {
     const SkPoint center { size * 0.5f, size * 0.5f };
     const float radius { size * 0.29f };
@@ -672,12 +837,14 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
     const float x0 { float(std::max(x0d, -8.0)) }, x1 { float(std::min(x1d, double(width) + 8.0)) };
     const SkRect rect { SkRect::MakeLTRB(x0, laneY + 1.f, std::max(x1, x0 + 2.f), laneY + laneHeight - 2.f) };
     const SkRRect rr { SkRRect::MakeRectXY(rect, 4.f, 4.f) };
-    const SkColor base { ColorsRegion[track.color % ColorCount] }, pale { Pale(base) };
-    const bool muted { track.mute };
+    const SkColor base { ColorsRegion[(r.color >= 0 ? r.color : track.color) % ColorCount] }, pale { Pale(base) };
+    const bool muted { track.mute || r.muted };
 
     SkPaint fill;
     fill.setAntiAlias(true);
-    fill.setColor(muted ? Mix(0xFF4A4A4A, base, 0.6f) : base);
+    // A muted region is gray (its track muted: grayish)
+    const SkColor mutedColor { r.muted ? 0xFF5A5A5A : Mix(0xFF4A4A4A, base, 0.6f) };
+    fill.setColor(muted ? mutedColor : base);
 
     // A repetition of a looped region: darker, and without a name
     if (repetition)
@@ -696,7 +863,7 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
 
     if (autoShown)
         FillRect(c, SkRect::MakeLTRB(rect.left(), rect.top(), rect.right(), rect.top() + RegionNameStrip),
-                 repetition ? Mix(base, Theme::Workspace, 0.5f) : muted ? Mix(0xFF4A4A4A, base, 0.6f) : base);
+                 repetition ? Mix(base, Theme::Workspace, 0.5f) : muted ? mutedColor : base);
 
     if (r.selected && !repetition)
         FillRect(c, SkRect::MakeLTRB(rect.left(), rect.top(), rect.right(), rect.top() + RegionNameStrip), pale);
@@ -719,8 +886,15 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
         {
             // Frames of the source under this column
             const double f0 { (double(px) - x0d) * framesPerPx + double(r.offset) };
-            const int64_t s { std::max(r.offset, int64_t(f0)) };
-            const int64_t e { std::min(r.offset + r.length, std::max(s + 1, int64_t(f0 + framesPerPx))) };
+            int64_t s { std::max(r.offset, int64_t(f0)) };
+            int64_t e { std::min(r.offset + r.length, std::max(s + 1, int64_t(f0 + framesPerPx))) };
+
+            // Played backwards: the mirror of it
+            if (r.reverse)
+            {
+                const int64_t end { r.offset + r.length };
+                std::tie(s, e) = std::make_pair(end - (e - r.offset), end - (s - r.offset));
+            }
 
             if (s >= e)
                 continue;
@@ -750,12 +924,16 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
         }
     }
 
-    // Name
+    if (content && !repetition)
+        drawFades(c, r, rect, x0d, x1d);
+
+    // Name (a muted region's after a dot, as in Logic)
     if (!repetition && rect.width() > 24.f)
     {
         const SkFont font { Font(10.5f, Weight::Medium) };
         const float tx { std::max(rect.left(), 0.f) + 5.f };
-        DrawText(c, Elide(r.name, font, rect.right() - tx - 4.f), tx, CenterBaseline(font, rect.top(), RegionNameStrip),
+        const std::string name { r.muted ? "• " + r.name : r.name };
+        DrawText(c, Elide(name, font, rect.right() - tx - 4.f), tx, CenterBaseline(font, rect.top(), RegionNameStrip),
                  font, r.selected ? 0xFF10202E : 0xFFFFFCF2);
     }
 
@@ -819,6 +997,70 @@ void Workspace::drawNotes(SkCanvas &c, const Region &r, double x0, double x1, fl
         const float y { bottom - (float(n.pitch - lo) + 0.5f) * row };
         const SkRect rect { SkRect::MakeLTRB(float(std::max(nx0, -4.0)), y - thick * 0.5f, float(std::max(nx1, nx0 + 1.5)), y + thick * 0.5f) };
         c.drawRRect(SkRRect::MakeRectXY(rect, thick * 0.3f, thick * 0.3f), paint);
+    }
+}
+
+void Workspace::setDropPreview(std::vector<DropRegion> regions) noexcept
+{
+    if (regions.empty() && m_dropPreview.empty())
+        return;
+
+    m_dropPreview = std::move(regions);
+    redraw();
+}
+
+void Workspace::drawDropPreview(SkCanvas &c, float width)
+{
+    if (m_dropPreview.empty())
+        return;
+
+    const Project &p { m_session.project };
+    const int count { int(p.tracks().size()) };
+    const float newHeight { p.autoView() ? std::max(DefaultTrackHeight, AutoLaneMinHeight) : DefaultTrackHeight };
+    const SkFont font { Font(11.f, Weight::Medium) };
+    int newRows { 0 };
+
+    for (const DropRegion &d : m_dropPreview)
+        newRows = std::max(newRows, d.track - count + 1);
+
+    // The new tracks: their lanes, faintly
+    for (int k = 0; k < newRows; k++)
+    {
+        const float y { float(p.trackTop(count) - m_session.scrollY) + float(k) * newHeight };
+        FillRect(c, SkRect::MakeLTRB(0.f, y, width, y + newHeight), 0x18FFFFFF);
+        FillRect(c, SkRect::MakeLTRB(0.f, y + newHeight - 1.f, width, y + newHeight), 0x30FFFFFF);
+    }
+
+    for (const DropRegion &d : m_dropPreview)
+    {
+        const bool onTrack { d.track < count };
+        const float laneY { onTrack ? float(p.trackTop(d.track) - m_session.scrollY)
+                                    : float(p.trackTop(count) - m_session.scrollY) + float(d.track - count) * newHeight };
+        const float laneHeight { onTrack ? p.laneHeight(p.tracks()[size_t(d.track)]) : newHeight };
+        const double x0d { m_session.frameToX(d.start) }, x1d { m_session.frameToX(d.start + d.length) };
+
+        if (x1d < 0.0 || x0d > width)
+            continue;
+
+        // The region to come, without its content: its color, see-through, its name strip and an outline
+        const float x0 { float(std::max(x0d, -8.0)) }, x1 { float(std::min(x1d, double(width) + 8.0)) };
+        const SkRect rect { SkRect::MakeLTRB(x0, laneY + 1.f, std::max(x1, x0 + 4.f), laneY + laneHeight - 2.f) };
+        const SkRRect rr { SkRRect::MakeRectXY(rect, 4.f, 4.f) };
+        c.save();
+        c.clipRRect(rr, true);
+        SkPaint fill;
+        fill.setColor(SkColorSetA(d.color, 0x70));
+        c.drawPaint(fill);
+        FillRect(c, SkRect::MakeLTRB(rect.left(), rect.top(), rect.right(), rect.top() + RegionNameStrip), SkColorSetA(Pale(d.color), 0xD0));
+        DrawText(c, Elide(d.name, font, rect.width() - 10.f), rect.left() + 5.f, CenterBaseline(font, rect.top(), RegionNameStrip), font, 0xFF1A1A1A);
+        c.restore();
+
+        SkPaint edge;
+        edge.setAntiAlias(true);
+        edge.setStyle(SkPaint::kStroke_Style);
+        edge.setStrokeWidth(1.5f);
+        edge.setColor(0xE6FFFFFF);
+        c.drawRRect(SkRRect::MakeRectXY(rect.makeInset(0.75f, 0.75f), 4.f, 4.f), edge);
     }
 }
 
@@ -939,15 +1181,73 @@ void Workspace::drawTake(SkCanvas &c, const Session::Take &take, float laneY, fl
     c.drawRRect(SkRRect::MakeRectXY(rect.makeInset(0.5f, 0.5f), 4.f, 4.f), border);
 }
 
+void Workspace::drawStackOverview(SkCanvas &c, const Track &main, float laneY, float laneHeight, float width)
+{
+    const Project &p { m_session.project };
+    const auto subs { p.subtracks(main.id) };
+
+    if (subs.empty())
+        return;
+
+    // One box from the first region to the end of the last
+    int64_t from { INT64_MAX }, to { INT64_MIN };
+
+    for (const uint64_t id : subs)
+        if (const Track *t { p.track(id) })
+            for (const Region &r : t->regions)
+            {
+                from = std::min(from, r.position);
+                to = std::max(to, p.soundingEnd(*t, r));
+            }
+
+    if (from >= to)
+        return;
+
+    const float x0 { float(m_session.frameToX(from)) }, x1 { float(m_session.frameToX(to)) };
+
+    if (x1 < 0.f || x0 > width)
+        return;
+
+    const SkRect box { SkRect::MakeLTRB(x0, laneY + 1.f, std::max(x1, x0 + 2.f), laneY + laneHeight - 2.f) };
+    FillRRect(c, box, 4.f, SkColorSetA(ColorsRegion[main.color % ColorCount], 0x50));
+    c.save();
+    c.clipRect(box);
+    const float band { (box.height() - 4.f) / float(subs.size()) };
+
+    for (size_t k = 0; k < subs.size(); k++)
+    {
+        const Track *t { p.track(subs[k]) };
+
+        if (!t)
+            continue;
+
+        const float top { box.top() + 2.f + float(k) * band };
+
+        for (const Region &r : t->regions)
+        {
+            const float rx0 { float(m_session.frameToX(r.position)) }, rx1 { float(m_session.frameToX(p.soundingEnd(*t, r))) };
+
+            if (rx1 < 0.f || rx0 > width)
+                continue;
+
+            const SkColor color { r.muted ? 0xFF5A5A5A : ColorsRegion[(r.color >= 0 ? r.color : t->color) % ColorCount] };
+            FillRRect(c, SkRect::MakeLTRB(rx0, top + 0.5f, std::max(rx1, rx0 + 1.f), top + std::max(1.f, band - 1.f)), std::min(2.f, band * 0.3f), color);
+        }
+    }
+
+    c.restore();
+}
+
 void Workspace::draw(SkCanvas &c, const SkSize &s)
 {
     const Project &p { m_session.project };
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), Theme::Workspace);
     const auto &tracks { p.tracks() };
 
-    // The selected track's lane, a touch lighter
-    if (const int sel { p.trackIndex(p.selectedTrackId()) }; sel >= 0)
-        FillRect(c, SkRect::MakeXYWH(0.f, float(p.trackTop(sel) - m_session.scrollY), s.width(), p.laneHeight(tracks[size_t(sel)]) - 1.f), WorkspaceSelected);
+    // The selected tracks' lanes, a touch lighter
+    for (const uint64_t id : p.selectedTrackIds())
+        if (const int sel { p.trackIndex(id) }; sel >= 0 && p.laneHeight(tracks[size_t(sel)]) > 0.f)
+            FillRect(c, SkRect::MakeXYWH(0.f, float(p.trackTop(sel) - m_session.scrollY), s.width(), p.laneHeight(tracks[size_t(sel)]) - 1.f), WorkspaceSelected);
 
     // Grid: bars, beats and divisions, as the zoom lets them fit
     const double rate { double(p.sampleRate()) };
@@ -985,10 +1285,14 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
         const float h { p.laneHeight(tracks[i]) };
         const float y { float(p.trackTop(int(i)) - m_session.scrollY) };
 
-        if (y > s.height() || y + p.trackSpan(tracks[i]) < 0.f)
+        if (h <= 0.f || y > s.height() || y + p.trackSpan(tracks[i]) < 0.f)
             continue;
 
         FillRect(c, SkRect::MakeXYWH(0.f, y + h - 1.f, s.width(), 1.f), LaneSeparator);
+
+        // A stack's main track: an overview of its subtracks' regions (Logic's), a band for each
+        if (p.stackMain(tracks[i]) && y + h >= 0.f)
+            drawStackOverview(c, tracks[i], y, h, s.width());
 
         // Its automation sub-lanes: darker, with their curves
         if (p.autoView() && tracks[i].autoSubLanesOpen)
@@ -1047,6 +1351,8 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
         drawTake(c, take, float(p.trackTop(index) - m_session.scrollY), h, s.width());
     }
 
+    drawDropPreview(c, s.width());
+
     // The automation of the tracks' lanes, over their regions
     if (p.autoView())
         for (size_t i = 0; i < tracks.size(); i++)
@@ -1062,6 +1368,8 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
     if (const auto &st { p.state() }; st.cycle && st.cycleEnd > st.cycleStart)
         for (const int64_t f : { st.cycleStart, st.cycleEnd })
             FillRect(c, SkRect::MakeXYWH(float(std::round(m_session.frameToX(f))), 0.f, 1.f, s.height()), SkColorSetA(CycleYellow, 0x90));
+
+    drawToolOverlay(c, s);
 
     if (p.autoView())
         drawAutoHelpTag(c, s);
@@ -1121,9 +1429,23 @@ Workspace::Hit Workspace::hitTest(const SkPoint &p) noexcept
     return hit;
 }
 
-void Workspace::pointerButtonEvent(const CZPointerButtonEvent &e)
+void Workspace::pointerButtonEvent(const CZPointerButtonEvent &event)
 {
-    Canvas::pointerButtonEvent(e);
+    Canvas::pointerButtonEvent(event);
+
+    // The right button with a tool of its own (Settings › General › Right Mouse Button: Is
+    // Assignable to a Tool) does what the left one does, with the Right-click tool
+    CZPointerButtonEvent e { event };
+    using RightButton = Settings::RightButton;
+    const RightButton right { m_session.settings.rightButton };
+
+    if (e.button == BTN_RIGHT && ((e.pressed && right == RightButton::Tool) || (!e.pressed && m_rightAsLeft)))
+    {
+        m_rightAsLeft = e.pressed;
+        e.button = BTN_LEFT;
+    }
+    else if (e.button == BTN_LEFT && e.pressed)
+        m_rightAsLeft = false;
 
     if (e.pressed)
         m_session.onGrab.notify();
@@ -1134,7 +1456,9 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &e)
     {
         if (e.button == BTN_LEFT)
         {
-            if (m_autoDrag != AutoDrag::None)
+            if (m_toolDrag != ToolDrag::None)
+                toolRelease();
+            else if (m_autoDrag != AutoDrag::None)
                 autoRelease();
             else
                 endDrag();
@@ -1144,12 +1468,17 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &e)
     }
 
     m_session.onEndEditing.notify();
+    m_tool = e.button != BTN_LEFT ? Tool::Pointer : m_rightAsLeft ? m_session.rightTool : currentTool();
 
-    // Automation lanes take the presses, but on the regions' name strips
-    if (autoPress(e, p))
+    // Automation lanes take the presses, but on the regions' name strips (and of the tools that
+    // edit regions)
+    const bool automationTool { m_tool == Tool::Pointer || m_tool == Tool::Pencil || m_tool == Tool::Eraser ||
+                                m_tool == Tool::AutoSelect || m_tool == Tool::AutoCurve };
+
+    if (automationTool && autoPress(e, p))
         return;
 
-    const Hit hit { hitTest(p) };
+    Hit hit { hitTest(p) };
 
     if (hit.track >= 0 && hit.track < int(project.tracks().size()))
         project.selectTrack(project.tracks()[size_t(hit.track)].id);
@@ -1166,17 +1495,31 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &e)
         {
             if (const Region *r { project.findRegion(hit.regionId) }; r && !r->selected)
                 project.selectRegion(hit.regionId);
-
-            m_session.ask("region-menu", &e);
         }
+
+        // Settings › General › Right Mouse Button: the Tool menu (its tool becomes the Left-click
+        // one), the shortcut menu, or both in one
+        if (right == RightButton::ToolMenu)
+            m_session.ask("tool-menu-left", &e);
+        else if (right == RightButton::ToolAndShortcutMenu)
+            m_session.ask(hit.regionId ? "tool-region-menu" : "tool-workspace-menu", &e);
         else
-            m_session.ask("workspace-menu", &e);
+            m_session.ask(hit.regionId ? "region-menu" : "workspace-menu", &e);
 
         return;
     }
 
     if (e.button != BTN_LEFT)
         return;
+
+    // The tools (the Pointer's own work goes on below)
+    if (toolPress(e, p, hit))
+    {
+        redraw();
+        return;
+    }
+
+    hit = hitTest(p); // The Pointer in a marquee split the regions there
 
     if (!hit.regionId)
     {
@@ -1210,7 +1553,7 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &e)
     else if (!m_pressWasSelected)
         project.selectRegion(hit.regionId);
 
-    m_drag = Drag::Pending;
+    m_drag = r && r->locked && hit.part != Part::Loop ? Drag::None : Drag::Pending;
     m_pressPart = hit.part;
     m_press = p;
     m_grabbed = hit.regionId;
@@ -1325,6 +1668,18 @@ void Workspace::updateDrag() noexcept
         }
     }
 
+    // Logic's help tag: where it goes, how long it is
+    if (const Region *r { project.findRegion(m_grabbed) })
+    {
+        if (m_drag == Drag::Move)
+            m_helpTag = TagInfo { m_copy ? "Copy Region" : "Move Region", { { "Position", barsText(r->position, false) }, { "Length", barsText(r->length, true) } } };
+        else if (m_drag == Drag::Loop)
+            m_helpTag = TagInfo { "Loop Region", { { "Position", barsText(r->position, false) },
+                                                   { "Length", barsText(r->loop ? (r->loopSpan > 0 ? r->loopSpan : r->length) : r->length, true) } } };
+        else
+            m_helpTag = TagInfo { "Resize Region", { { "Position", barsText(r->position, false) }, { "Length", barsText(r->length, true) } } };
+    }
+
     project.changed(Project::Regions);
 }
 
@@ -1335,6 +1690,7 @@ void Workspace::endDrag() noexcept
     m_drag = Drag::None;
     grabPointer(false);
     showLoopPointer(false);
+    m_helpTag.reset();
 
     if (drag == Drag::Pending)
     {
@@ -1406,31 +1762,23 @@ void Workspace::pointerMoveEvent(const CZPointerMoveEvent &e)
     Canvas::pointerMoveEvent(e);
     const SkPoint p { pointerPos() };
 
+    if (m_toolDrag != ToolDrag::None)
+    {
+        toolMove(p);
+        return;
+    }
+
     if (m_autoDrag != AutoDrag::None || (m_drag == Drag::None && m_session.project.autoView()))
     {
         autoMove(p);
 
         if (m_autoDrag != AutoDrag::None)
             return;
-
-        if (AutoHit h; autoLaneAt(p, h))
-        {
-            setCursor(CZCursorShape::Default);
-            showLoopPointer(false);
-            return;
-        }
     }
 
     if (m_drag == Drag::None)
     {
-        const Hit hit { hitTest(p) };
-#ifdef LV_CURSOR_IMAGE
-        constexpr CZCursorShape LoopShape { CZCursorShape::Default }; // Replaced by the Loop pointer's image
-#else
-        constexpr CZCursorShape LoopShape { CZCursorShape::Alias };   // A Marco without cursor images: the closest shape
-#endif
-        setCursor(hit.part == Part::Left || hit.part == Part::Right ? CZCursorShape::ResizeColumn : hit.part == Part::Loop ? LoopShape : CZCursorShape::Default);
-        showLoopPointer(hit.part == Part::Loop);
+        updateCursor(p);
         return;
     }
 
@@ -1444,16 +1792,25 @@ void Workspace::pointerMoveEvent(const CZPointerMoveEvent &e)
 
     updateDrag();
     showLoopPointer(m_drag == Drag::Loop);
+    m_helpAt = p;
 }
 
 void Workspace::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
     Canvas::pointerLeaveEvent(e);
 
-    if (m_drag == Drag::None)
+    if (m_drag == Drag::None && m_toolDrag == ToolDrag::None)
     {
         setCursor(CZCursorShape::Default);
         showLoopPointer(false);
+        ClearCursorImage();
+        m_toolCursorShown = false;
+
+        if (m_helpTag)
+        {
+            m_helpTag.reset();
+            redraw();
+        }
     }
 }
 
@@ -1464,36 +1821,205 @@ void Workspace::showLoopPointer(bool show) noexcept
 
     m_loopPointerShown = show;
 
-#ifdef LV_CURSOR_IMAGE
-    auto app { MApp::Get() };
+    if (show)
+        ShowCursorImage(LoopPointerImage, [](SkCanvas &c){ DrawLoopPointer(c, 24.f); }, { 12, 12 });
+    else
+        ClearCursorImage();
+}
 
-    if (!app)
+/* ----------------------------------------- GrooveStrip ----------------------------------------- */
+
+GrooveStrip::GrooveStrip(Session &session, uint64_t trackId, AKNode *parent) noexcept :
+    Canvas(parent), m_session(session), m_id(trackId)
+{
+    layout().setPositionType(YGPositionTypeAbsolute);
+    layout().setPosition(YGEdgeLeft, 0.f);
+    layout().setPosition(YGEdgeTop, 0.f);
+    layout().setWidth(Width);
+    layout().setHeightPercent(100.f);
+    m_session.project.onChanged.subscribe(this, [this](uint32_t changes){
+        if (changes & Project::Structure)
+            redraw();
+    });
+    QuickHelp::SetDynamic(this, [this]() -> HelpText {
+        const Track *t { m_session.project.track(m_id) };
+        const bool any { std::any_of(m_session.project.tracks().begin(), m_session.project.tracks().end(), [](const Track &x){ return x.groove; }) };
+
+        if (t && t->groove)
+            return { "Groove Track", "This track is the groove track: the tracks that match it play with its timing. Click the star to turn it off." };
+
+        if (any)
+            return { "Match Groove Track", "When checked, this track's MIDI regions play with the groove track's timing (their notes move to its hits)." };
+
+        return { "Set Groove Track", "Click the star to make this track the groove track: other tracks can then match its timing." };
+    });
+}
+
+static SkPath StarPath(float cx, float cy, float r)
+{
+    SkPathBuilder b;
+
+    for (int i = 0; i < 10; i++)
+    {
+        const float a { -SK_ScalarPI / 2.f + float(i) * SK_ScalarPI / 5.f };
+        const float rr { i % 2 == 0 ? r : r * 0.45f };
+        const SkPoint q { cx + rr * std::cos(a), cy + rr * std::sin(a) };
+
+        if (i == 0)
+            b.moveTo(q);
+        else
+            b.lineTo(q);
+    }
+
+    b.close();
+    return b.detach();
+}
+
+void GrooveStrip::draw(SkCanvas &c, const SkSize &s)
+{
+    const Project &p { m_session.project };
+    const Track *t { p.track(m_id) };
+
+    if (!t)
         return;
 
-    if (!show)
+    const bool any { std::any_of(p.tracks().begin(), p.tracks().end(), [](const Track &x){ return x.groove; }) };
+    const float cx { s.width() * 0.5f + 0.5f }, cy { std::min(s.height() * 0.5f, 22.f) };
+    SkPaint paint;
+    paint.setAntiAlias(true);
+
+    if (t->groove || (!any && m_hover && !t->aux()))
     {
-        app->clearCursorImage();
+        FillRect(c, SkRect::MakeWH(s.width(), s.height()), t->groove ? 0xFF3A3A3A : 0x30000000);
+        paint.setColor(t->groove ? 0xFFE8B13A : 0xFF9A9A9A);
+        c.drawPath(StarPath(cx, cy, 4.6f), paint);
         return;
     }
 
-    // Drawn for the densest screen; its center is at the pointer's position
-    constexpr int Size { 24 };
-    int scale { 1 };
+    if (any && t->instrumentTrack())
+    {
+        // Match Groove Track (MIDI regions: their notes move)
+        const SkRect box { SkRect::MakeXYWH(cx - 4.5f, cy - 4.5f, 9.f, 9.f) };
+        FillRRect(c, box, 2.f, t->matchGroove ? 0xFFE8B13A : 0xFF5E5E5E);
 
-    for (const MScreen *screen : app->screens())
-        scale = std::max(scale, int(screen->props().scale));
+        if (t->matchGroove)
+        {
+            SkPathBuilder mark;
+            mark.moveTo(box.left() + 2.f, box.centerY());
+            mark.lineTo(box.left() + 3.8f, box.bottom() - 2.2f);
+            mark.lineTo(box.right() - 1.8f, box.top() + 2.f);
+            paint.setStyle(SkPaint::kStroke_Style);
+            paint.setStrokeWidth(1.4f);
+            paint.setColor(0xFF202020);
+            c.drawPath(mark.detach(), paint);
+        }
+    }
+}
 
-    SkBitmap bitmap;
+void GrooveStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
 
-    if (!bitmap.tryAllocPixels(SkImageInfo::MakeN32Premul(Size * scale, Size * scale)))
+    if (!e.pressed || e.button != BTN_LEFT)
         return;
 
-    bitmap.eraseColor(SK_ColorTRANSPARENT);
-    SkCanvas canvas { bitmap };
-    canvas.scale(float(scale), float(scale));
-    DrawLoopPointer(canvas, float(Size));
-    app->setCursorImage(bitmap.pixmap(), { Size / 2, Size / 2 }, scale);
-#endif
+    Project &p { m_session.project };
+    const Track *t { p.track(m_id) };
+
+    if (!t || t->aux())
+        return;
+
+    const bool any { std::any_of(p.tracks().begin(), p.tracks().end(), [](const Track &x){ return x.groove; }) };
+
+    if (t->groove)
+        p.setGrooveTrack(0);
+    else if (any && t->instrumentTrack())
+        p.setMatchGroove(m_id, !t->matchGroove);
+    else if (any)
+        return;
+    else
+        p.setGrooveTrack(m_id);
+}
+
+void GrooveStrip::pointerEnterEvent(const CZPointerEnterEvent &e)
+{
+    Canvas::pointerEnterEvent(e);
+    m_hover = true;
+    redraw();
+}
+
+void GrooveStrip::pointerLeaveEvent(const CZPointerLeaveEvent &e)
+{
+    Canvas::pointerLeaveEvent(e);
+    m_hover = false;
+    redraw();
+}
+
+/* ------------------------------------------ ToolButton ----------------------------------------- */
+
+ToolButton::ToolButton(Session &session, ToolSlot slot, AKNode *parent) noexcept :
+    Canvas(parent), m_session(session), m_slot(slot)
+{
+    layout().setWidth(38.f);
+    layout().setHeight(20.f);
+    m_session.onToolChanged.subscribe(this, [this]{ redraw(); });
+
+    if (slot == ToolSlot::Command)
+        QuickHelp::Set(this, "Control-click Tool", "The tool used while ⌃ is held when clicking in the Tracks area. Click to choose it.");
+    else if (slot == ToolSlot::Right)
+        QuickHelp::Set(this, "Right-click Tool", "The tool of the right mouse button in the Tracks area (Settings › General › Right Mouse Button: Is Assignable to a Tool). Click to choose it.");
+    else
+        QuickHelp::Set(this, "Left-click Tool", "The tool of the pointer in the Tracks area. Click to choose it, or press T over the tracks (T twice: the Pointer).");
+
+    // Its tool's name and key (Logic's tooltip)
+    QuickHelp::SetTipDynamic(this, [this]{
+        const ToolInfo &info { Info(m_session.tool(m_slot)) };
+        const char *which { m_slot == ToolSlot::Command ? "Control-click Tool: " : m_slot == ToolSlot::Right ? "Right-click Tool: " : "Left-click Tool: " };
+        return std::pair { std::string(which) + info.name, std::string(info.key) };
+    });
+}
+
+void ToolButton::draw(SkCanvas &c, const SkSize &s)
+{
+    FillRRect(c, SkRect::MakeWH(s.width(), s.height()), 4.f, m_hover ? PaneBarButtonHover : PaneBarButton);
+    DrawToolIcon(c, m_session.tool(m_slot), SkRect::MakeXYWH(5.f, (s.height() - 16.f) * 0.5f, 16.f, 16.f));
+
+    // The arrow: a menu
+    SkPathBuilder arrow;
+    const float ax { s.width() - 9.f }, ay { s.height() * 0.5f - 1.5f };
+    arrow.moveTo(ax - 3.f, ay);
+    arrow.lineTo(ax + 3.f, ay);
+    arrow.lineTo(ax, ay + 3.5f);
+    arrow.close();
+    SkPaint p;
+    p.setAntiAlias(true);
+    p.setColor(0xFFD8D8D8);
+    c.drawPath(arrow.detach(), p);
+}
+
+void ToolButton::pointerButtonEvent(const CZPointerButtonEvent &e)
+{
+    Canvas::pointerButtonEvent(e);
+
+    if (!e.pressed || e.button != BTN_LEFT)
+        return;
+
+    m_session.menuBelow = worldRect();
+    m_session.ask(m_slot == ToolSlot::Command ? "tool-menu-cmd" : m_slot == ToolSlot::Right ? "tool-menu-right" : "tool-menu-left", &e);
+}
+
+void ToolButton::pointerEnterEvent(const CZPointerEnterEvent &e)
+{
+    Canvas::pointerEnterEvent(e);
+    m_hover = true;
+    redraw();
+}
+
+void ToolButton::pointerLeaveEvent(const CZPointerLeaveEvent &e)
+{
+    Canvas::pointerLeaveEvent(e);
+    m_hover = false;
+    redraw();
 }
 
 /* ---------------------------------------- PlayheadMarker --------------------------------------- */
@@ -1558,6 +2084,23 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     m_autoButton.setColors(PaneBarButton, Accent);
     m_autoButton.setOn(m_session.project.autoView());
     m_autoButton.onClick.subscribe(this, [this]{ m_session.project.setAutoView(!m_session.project.autoView()); });
+
+    // Catch (Logic's, at the left of its Tracks area's bar): the view follows the playhead
+    m_catch.layout().setWidth(30.f);
+    m_catch.layout().setHeight(20.f);
+    m_catch.setColors(PaneBarButton, Accent);
+    m_catch.setOn(m_session.catchTracks);
+    m_catch.onClick.subscribe(this, [this]{ m_session.setCatch(false, !m_session.catchTracks); });
+    m_session.onCatchChanged.subscribe(this, [this]{
+        m_catch.setOn(m_session.catchTracks);
+        m_caughtAt = -1; // Turned on: the playhead is shown right away
+        updatePlayhead();
+    });
+
+    // The Right-click tool's menu, only when the right button is assignable to a tool
+    const auto syncRightTool { [this]{ m_rightTool.setVisible(m_session.settings.rightButton == Settings::RightButton::Tool); } };
+    syncRightTool();
+    m_session.onSettingsChanged.subscribe(this, [syncRightTool]{ syncRightTool(); });
 
     m_snap.layout().setWidth(92.f);
     m_snap.layout().setHeight(20.f);
@@ -1671,6 +2214,33 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     });
     m_session.onGrab.subscribe(this, [this]{ stopGliding(); });
 
+    /* Tools */
+
+    m_session.onMarqueeChanged.subscribe(this, [this]{ m_workspace.redraw(); });
+    m_regionName.setVisible(false);
+    m_regionName.layout().setPositionType(YGPositionTypeAbsolute);
+    m_regionName.layout().setHeight(20.f);
+    m_regionName.onSubmit.subscribe(this, [this](const std::string &){ endRegionRename(true); });
+    m_regionName.onCancel.subscribe(this, [this]{ endRegionRename(false); });
+    m_session.onEndEditing.subscribe(this, [this]{ endRegionRename(true); });
+    m_workspace.onRenameRegion = [this](uint64_t id, const SkRect &rect){
+        const Region *r { m_session.project.findRegion(id) };
+
+        if (!r)
+            return;
+
+        // Over its name strip, in the column's coordinates
+        const SkIRect ws { m_workspace.worldRect() }, col { m_right.worldRect() };
+        m_renamedRegion = id;
+        m_regionName.layout().setPosition(YGEdgeLeft, rect.left() + float(ws.x() - col.x()));
+        m_regionName.layout().setPosition(YGEdgeTop, rect.top() + float(ws.y() - col.y()) - 2.f);
+        m_regionName.layout().setWidth(std::clamp(rect.width(), 120.f, 320.f));
+        m_regionName.setVisible(true);
+        m_regionName.setText(r->name);
+        m_regionName.editor.selectAll();
+        m_regionName.focus();
+    };
+
     m_pinch.onBegin.subscribe(this, [this]{
         if (pointerInside())
             stopGliding();
@@ -1681,14 +2251,35 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     });
 
     QuickHelp::Set(&m_autoButton, "Show/Hide Automation", "Shows the tracks' automation: curves on their lanes, a mode and a parameter in each header. (A)");
-    QuickHelp::Set(&m_snap, "Snap", "When on, regions and the playhead snap to the grid: bars, beats or divisions, depending on the zoom. Hold Control while dragging to move freely. (⌘G)");
-    QuickHelp::Set(&m_zoomOut, "Zoom Out", "Shows more of the timeline. Also ⌘←, Control-scroll or pinching.");
-    QuickHelp::Set(&m_zoomIn, "Zoom In", "Shows the timeline in more detail. Also ⌘→, Control-scroll or pinching.");
-    QuickHelp::Set(&m_add, "New Track", "Adds an audio track below the selected one. (⌥⌘A)");
+    QuickHelp::Set(&m_snap, "Snap", "When on, regions and the playhead snap to the grid: bars, beats or divisions, depending on the zoom. Hold Control while dragging to move freely. (⌃G)");
+    QuickHelp::Set(&m_zoomOut, "Zoom Out", "Shows more of the timeline. Also ⌃←, Control-scroll or pinching.");
+    QuickHelp::Set(&m_zoomIn, "Zoom In", "Shows the timeline in more detail. Also ⌃→, Control-scroll or pinching.");
+    QuickHelp::Set(&m_add, "New Track", "Adds an audio track below the selected one. (⌃⌥A)");
+    QuickHelp::Set(&m_catch, "Catch", "When on, the Tracks area follows the playhead: the page turns when it reaches the right end. Scrolling by hand while playing turns it off; starting playback or moving the playhead turns it on again (Settings › General › Catch). (`)");
+    QuickHelp::SetTip(&m_catch, "Catch Playhead Position", "`");
+    QuickHelp::SetTip(&m_autoButton, "Show/Hide Automation", "A");
+    QuickHelp::SetTip(&m_snap, "Snap", "⌃G");
+    QuickHelp::SetTip(&m_zoomOut, "Zoom Out", "⌃←");
+    QuickHelp::SetTip(&m_zoomIn, "Zoom In", "⌃→");
+    QuickHelp::SetTip(&m_add, "New Audio Track", "⌃⌥A");
 
     m_snap.setOn(m_session.snap);
     rebuildHeaders();
     applyScroll();
+}
+
+void TracksArea::endRegionRename(bool apply) noexcept
+{
+    if (!m_renamedRegion)
+        return;
+
+    const uint64_t id { std::exchange(m_renamedRegion, 0) };
+    const std::string name { m_regionName.text() };
+    m_regionName.editor.setKeyboardFocus(false);
+    m_regionName.setVisible(false);
+
+    if (apply)
+        m_session.project.renameRegion(id, name);
 }
 
 void TracksArea::rebuildHeaders() noexcept
@@ -1711,10 +2302,102 @@ void TracksArea::rebuildHeaders() noexcept
     for (const auto &[id, subs] : shown)
     {
         m_headers.emplace_back(std::make_unique<TrackHeader>(m_session, id, &m_headersList));
+        m_headers.back()->onReorder = [this, id](float y, bool done){
+            if (done)
+                endReorder(id, y);
+            else
+                showReorder(id, y);
+        };
 
         for (size_t k = 0; k < subs; k++)
             m_subHeaders.emplace_back(std::make_unique<AutoRow>(m_session, id, int(k), &m_headersList));
     }
+}
+
+int TracksArea::reorderGap(float y) const noexcept
+{
+    // The gap between tracks closest to @p y (a height in the window): 0 above the first, the
+    // count of tracks below the last
+    const Project &p { m_session.project };
+    const double content { double(y - float(m_headersClip.worldRect().y())) + m_session.scrollY };
+    int gap { 0 };
+
+    for (int i = 0; i < int(p.tracks().size()); i++)
+        if (content > p.trackTop(i) + double(p.trackSpan(p.tracks()[size_t(i)])) * 0.5)
+            gap = i + 1;
+
+    return gap;
+}
+
+void TracksArea::showReorder(uint64_t trackId, float y) noexcept
+{
+    const Project &p { m_session.project };
+    const int from { p.trackIndex(trackId) };
+
+    if (from < 0)
+        return;
+
+    const Track &t { p.tracks()[size_t(from)] };
+    const SkIRect area { worldRect() }, clip { m_headersClip.worldRect() }, left { m_left.worldRect() };
+    const float top { float(clip.y() - area.y()) };
+    const auto rowY { [&](int index){ return top + float(p.trackTop(index) - m_session.scrollY); } };
+
+    // Near the top or bottom of the list: it scrolls
+    if (y < float(clip.y()) + 16.f)
+        m_session.setScroll(m_session.scrollX, m_session.scrollY - 12.0);
+    else if (y > float(clip.bottom()) - 16.f)
+        m_session.setScroll(m_session.scrollX, m_session.scrollY + 12.0);
+
+    if (!m_reorder.visible())
+        m_reorderGrab = y - (float(clip.y()) + float(p.trackTop(from) - m_session.scrollY)); // Where in it it was taken
+
+    const int gap { reorderGap(y) };
+    const auto ids { reorderIds(trackId) };
+    const bool stays { ids.size() == 1 && !p.stackMain(t) && (gap == from || gap == from + 1) && p.stackAtGap(gap) == t.stack };
+    const float lineY { std::clamp(rowY(gap), top, float(area.height()) - 2.f) };
+    const float height { p.laneHeight(t) };
+
+    ReorderOverlay::Look look;
+    look.left = SkRect::MakeXYWH(0.f, rowY(from), float(area.width()), p.trackSpan(t));
+    look.count = int(ids.size());
+
+    for (const uint64_t id : ids)
+        if (const int i { p.trackIndex(id) }; id != trackId && i >= 0)
+            look.alsoLeft.push_back(SkRect::MakeXYWH(0.f, rowY(i), float(area.width()), p.trackSpan(p.tracks()[size_t(i)])));
+    look.ghost = SkRect::MakeXYWH(float(left.x() - area.x()) + 4.f, y - float(area.y()) - m_reorderGrab, float(left.width()) - 8.f, height);
+    look.line = stays ? SkRect::MakeEmpty() : SkRect::MakeXYWH(0.f, lineY - 1.f, float(area.width()), 2.f);
+    look.color = ColorsFull[t.color % ColorCount];
+    look.number = std::to_string(from + 1);
+    look.name = t.name;
+    m_reorder.show(look);
+}
+
+void TracksArea::endReorder(uint64_t trackId, float y) noexcept
+{
+    m_reorder.hide();
+    const int gap { reorderGap(y) };
+
+    if (m_session.project.trackIndex(trackId) < 0 || !m_session.later)
+        return;
+
+    // Out of the header's own event (moving them remakes the headers). The selected tracks, if it's one of them
+    m_session.later([this, ids = reorderIds(trackId), gap]{ m_session.project.moveTracks(ids, gap); });
+}
+
+std::vector<uint64_t> TracksArea::reorderIds(uint64_t trackId) const
+{
+    const Project &p { m_session.project };
+
+    if (!p.trackSelected(trackId))
+        return { trackId };
+
+    std::vector<uint64_t> ids;
+
+    for (const uint64_t id : p.selectedTrackIds())
+        if (p.trackIndex(id) >= 0)
+            ids.push_back(id);
+
+    return ids.empty() ? std::vector<uint64_t> { trackId } : ids;
 }
 
 void TracksArea::syncHeaders() noexcept
@@ -1745,8 +2428,12 @@ void TracksArea::updatePlayhead() noexcept
     const double width { double(m_right.worldRect().width()) };
     double x { m_session.frameToX(m_session.playhead()) };
 
-    // While playing, the view turns the page when the playhead reaches its right end
-    if (m_session.playing() && width > 100.0 && (x > width - 24.0 || x < 0.0))
+    // Catch: while playing, the view turns the page when the playhead reaches its right end; moved
+    // out of view (Go to Beginning, a click in the Piano Roll's ruler), the view goes to it
+    const int64_t at { m_session.playhead() };
+    const bool moved { std::exchange(m_caughtAt, at) != at };
+
+    if (m_session.catchTracks && (m_session.playing() || moved) && width > 100.0 && (x > width - 24.0 || x < 0.0))
     {
         m_session.setScroll(m_session.scrollX + x - 24.0, m_session.scrollY);
         return; // Back here from onViewChanged
@@ -1974,11 +2661,18 @@ void TracksArea::pointerScrollEvent(const CZPointerScrollEvent &e)
     // Shift: a mouse wheel scrolls along the timeline
     if (wheel && Canvas::Shift() && !e.hasX)
     {
+        if (dy != 0.0 && m_session.playing())
+            m_session.setCatch(false, false);
+
         if (e.hasY)
             scrollAxis(0, dy, e.source, false);
 
         return;
     }
+
+    // Scrolled along the timeline by hand while playing: the view stops following the playhead
+    if (dx != 0.0 && m_session.playing())
+        m_session.setCatch(false, false);
 
     // Finger sources send 0 when the fingers are lifted
     if (e.hasX)

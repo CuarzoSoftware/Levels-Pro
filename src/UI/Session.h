@@ -4,6 +4,7 @@
 #include <Audio/Engine.h>
 #include <Model/Project.h>
 #include <Model/Settings.h>
+#include <UI/ToolKind.h>
 #include <CZ/Core/CZObject.h>
 #include <CZ/Core/CZSignal.h>
 #include <CZ/Core/CZTimer.h>
@@ -16,6 +17,8 @@
 #include <vector>
 
 namespace CZ { class CZInputEvent; }
+
+namespace CZ { class RImage; }
 
 namespace LV
 {
@@ -37,6 +40,8 @@ struct MenuItem
     std::string title;
     std::function<void()> run;
     bool enabled { true }, checked { false };
+    std::shared_ptr<CZ::RImage> icon; ///< Before the title (the Tool menu's tools)
+    std::string shortcut;             ///< At the end, its key
 };
 
 /**
@@ -146,6 +151,38 @@ public:
     double scrollX { 0.0 }, scrollY { 0.0 }; ///< In points
     bool snap { true };
 
+    /// The Tracks area's tools: the Left-click one, the Control-click one (⌃ held when pressing)
+    /// and the Right-click one (when the right button is assignable to a tool, see Settings).
+    Tool leftTool { Tool::Pointer }, cmdTool { Tool::Marquee }, rightTool { Tool::Pencil };
+    Tool tool(ToolSlot slot) const noexcept { return slot == ToolSlot::Left ? leftTool : slot == ToolSlot::Command ? cmdTool : rightTool; }
+
+    /**
+     * @brief Catch (Logic's): the Tracks area and the Piano Roll follow the playhead, turning the
+     *        page when it reaches their right end. Scrolling one by hand while playing turns its
+     *        Catch off; starting playback or moving the playhead turns both on (as Settings ›
+     *        General › Catch say).
+     */
+    bool catchTracks { true }, catchEditor { true };
+    void setCatch(bool editor, bool on) noexcept;
+    CZ::CZSignal<> onCatchChanged;
+
+    /// The settings changed (the Settings window): views that show them update.
+    CZ::CZSignal<> onSettingsChanged;
+
+    /// The Marquee tool's selection: a range of time on some tracks (Logic's). Empty: none.
+    struct Marquee
+    {
+        int64_t from { 0 }, to { 0 };
+        std::vector<uint64_t> tracks;
+        bool empty() const noexcept { return to <= from || tracks.empty(); }
+    };
+
+    Marquee marquee;
+    CZ::CZSignal<> onMarqueeChanged;
+    void setMarquee(Marquee m) noexcept;
+    void setTool(ToolSlot slot, Tool tool) noexcept;
+    CZ::CZSignal<> onToolChanged;
+
     double frameToX(int64_t frame) const noexcept { return double(frame) / project.sampleRate() * pxPerSecond - scrollX; }
     int64_t xToFrame(double x) const noexcept { return int64_t(std::llround((x + scrollX) / pxPerSecond * project.sampleRate())); }
 
@@ -177,6 +214,7 @@ public:
     CZ::CZSignal<> onTick;              ///< Every frame of the interface: playhead and meters moved
     CZ::CZSignal<> onGrab;             ///< The timeline was pressed: what's gliding should stop
     CZ::CZSignal<> onEndEditing;        ///< Text fields being edited should finish (the user clicked elsewhere)
+    CZ::CZSignal<> onGroupShown;        ///< shownGroup changed
 
     /// Something a view can't do by itself (open a dialog, show a menu): the window does it.
     /// "import", "new-track", "track-menu", "region-menu", "workspace-menu", "toggle-mixer",
@@ -207,7 +245,14 @@ public:
 
     /// Shows the send in the Inspector, or stops showing it if it was (sendId 0: none).
     void toggleShownSend(uint64_t trackId, uint64_t sendId) noexcept;
+
+    /// Shows a send in the Inspector (its track selected): a send just added or sent elsewhere.
+    void showSend(uint64_t trackId, uint64_t sendId) noexcept;
     CZ::CZSignal<> onShownSendChanged;
+
+    /// The Mixer group the Inspector's Group section shows (0: the selected track's first one).
+    int shownGroup { 0 };
+    void showGroup(int id) { shownGroup = id; onGroupShown.notify(); }
 
     /// Where the next menu requested opens: below this rect (in the window's scene, global
     /// coordinates). Empty: at the pointer. Menus opened by a left press go below what was clicked,
@@ -343,6 +388,7 @@ private:
     CZ::CZTimer m_timer;
     std::unordered_map<ChannelParams*, Level> m_levels;
     uint64_t m_lastTickUs { 0 };
+    int m_projectRate { 0 }; // The project's sample rate the last time it changed (see the constructor)
     bool m_wasPlaying { false };
     bool m_bouncing { false };
 };

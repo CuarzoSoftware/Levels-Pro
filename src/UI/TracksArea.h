@@ -2,6 +2,8 @@
 #define LV_TRACKSAREA_H
 
 #include <UI/Session.h>
+#include <UI/ToolKind.h>
+#include <optional>
 #include <UI/Widgets/Controls.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
@@ -105,6 +107,48 @@ void ShowAutoParamMenu(Session &session, uint64_t trackId, const AutoTarget &cur
 SkColor AutoColor(const AutoTarget &target, bool plays) noexcept;
 
 /**
+ * @brief The groove track's strip, on the left edge of a track header (Logic's): the groove track
+ *        shows a star, the others a Match Groove Track checkbox. Without a groove track, a star
+ *        shows under the pointer: a click makes the track the groove track.
+ */
+class GrooveStrip final : public Canvas
+{
+public:
+    GrooveStrip(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
+    static constexpr float Width { 11.f };
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerEnterEvent(const CZ::CZPointerEnterEvent &e) override;
+    void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
+
+private:
+    Session &m_session;
+    uint64_t m_id;
+    bool m_hover { false };
+};
+
+/**
+ * @brief Before a track header's icon: a stack's main track has the disclosure arrow that shows or
+ *        hides its subtracks (Option-click: every stack's); a subtrack is indented by it.
+ */
+class StackArrow final : public Canvas
+{
+public:
+    StackArrow(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
+    void sync() noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+
+private:
+    Session &m_session;
+    uint64_t m_id;
+};
+
+/**
  * @brief A track's header: number, icon, name, Mute and Solo (Record Enable and Input Monitoring
  *        on audio tracks with an input), the volume slider and the pan knob.
  *
@@ -127,8 +171,14 @@ public:
     /// Replaces the name with a text field to type a new one.
     void rename() noexcept;
 
+    /// Dragged up or down by its name, icon or an empty spot (like Logic's): the Tracks area shows
+    /// where it would go (@p done false, with the pointer's height in the window) and moves it
+    /// there when it's let go (@p done true).
+    std::function<void(float y, bool done)> onReorder;
+
 protected:
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
 
 private:
     void endRename(bool apply) noexcept;
@@ -136,10 +186,14 @@ private:
     Session &m_session;
     uint64_t m_id;
     bool m_renaming { false };
+    bool m_pressed { false }, m_dragging { false };
+    bool m_selectOnRelease { false }; // Pressed on one of several selected tracks: a click selects only it
+    float m_pressY { 0.f };
     uint64_t m_lastPressMs { 0 };
 
     CZ::AKContainer m_numberBox { YGFlexDirectionRow, false, this };
     CZ::AKText m_number { "", &m_numberBox };
+    StackArrow m_stackArrow { m_session, m_id, this };
     TrackIcon m_icon { this };
     CZ::AKContainer m_column { YGFlexDirectionColumn, false, this };
     CZ::AKText m_name { "", &m_column };
@@ -153,6 +207,7 @@ private:
     Knob m_pan { 24.f, &m_controls };
     AutoRow m_autoRow { m_session, m_id, -1, &m_column };
     CZ::AKSolidColor m_separator { Theme::HeaderSeparator, this };
+    GrooveStrip m_groove { m_session, m_id, this };
     ResizeGrip m_grip { this };
     float m_gripStartHeight { 0.f };
 };
@@ -196,6 +251,19 @@ public:
     /// The index of the track whose lane is at @p y (may be past the last one), -1 above the first.
     int trackAt(float y) const noexcept;
 
+    /// Where files dragged over the window would land (Logic's outline of the regions to come):
+    /// @p track is a track's index, or past the last one, a new track below (the first new one, the
+    /// second…). Empty: none shown.
+    struct DropRegion
+    {
+        int track { 0 };
+        int64_t start { 0 }, length { 0 };
+        std::string name;
+        SkColor color { Theme::ColorsFull[0] };
+    };
+
+    void setDropPreview(std::vector<DropRegion> regions) noexcept;
+
     /// A lane at a height of the workspace: a track's (sub -1) or one of its automation sub-lanes.
     struct Lane
     {
@@ -205,6 +273,9 @@ public:
 
     /// The lane at @p y, if there's a track there.
     bool laneAt(float y, Lane &lane) const noexcept;
+
+    /// The Text tool clicked a region: rename it in place, over @p nameRect (the workspace's coordinates).
+    std::function<void(uint64_t regionId, const SkRect &nameRect)> onRenameRegion;
 
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
@@ -241,9 +312,54 @@ private:
 
     /// What's being recorded on a track: a red region growing with the playhead, with its waveform.
     void drawTake(SkCanvas &c, const Session::Take &take, float laneY, float laneHeight, float width);
+    void drawDropPreview(SkCanvas &c, float width);
+    std::vector<DropRegion> m_dropPreview;
     void beginDrag() noexcept;
     void updateDrag() noexcept;
     void endDrag() noexcept;
+
+    /* Tools (TracksTools.cpp) */
+
+    enum class ToolDrag { None, Pending, Zoom, Marquee, Fade, FadeCurve, Gain, Slip, Rotate, Solo, Scissors };
+
+    /// The tool a press uses now: the Control-click one with ⌃ held (not with Shift too: ⌃⇧ edits
+    /// automation curves), else the Left-click one.
+    Tool currentTool() const noexcept;
+    bool toolPress(const CZ::CZPointerButtonEvent &e, const SkPoint &p, const Hit &hit);
+    void toolMove(const SkPoint &p);
+    void toolRelease();
+    void updateCursor(const SkPoint &p);
+    void drawStackOverview(SkCanvas &c, const Track &main, float laneY, float laneHeight, float width);
+    void drawToolOverlay(SkCanvas &c, const SkSize &size);
+    void drawFades(SkCanvas &c, const Region &region, const SkRect &rect, double x0, double x1);
+
+    /// Logic's help tag: what a drag does, and its values, next to the pointer.
+    struct TagInfo
+    {
+        std::string title;
+        std::vector<std::pair<std::string, std::string>> rows;
+    };
+
+    void drawHelpTag(SkCanvas &c, const SkSize &size, const TagInfo &tag, const SkPoint &at);
+    /// "3 1 1 1" (a position) or "1 0 0 0" (a length, from 0).
+    std::string barsText(int64_t frames, bool length) const;
+
+    Tool m_tool { Tool::Pointer };   ///< The tool of the press being handled
+    bool m_rightAsLeft { false };    ///< The right button pressed with the Right-click tool: it acts as the left one
+    ToolDrag m_toolDrag { ToolDrag::None };
+    SkPoint m_toolPress {}, m_toolNow {};
+    uint64_t m_toolRegion { 0 };
+    int m_toolTrack { -1 };
+    std::vector<uint64_t> m_toolIds;  ///< The regions a drag acts on
+    std::vector<Region> m_toolOrigins; ///< Them as they were when it started
+    int64_t m_toolValue { 0 };         ///< What the drag applied last (frames, ticks)
+    float m_toolGain { 0.f };
+    bool m_toolAlt { false };
+    struct ZoomBack { double pxPerSecond, scrollX; };
+    std::vector<ZoomBack> m_zoomBack;  ///< Where the Zoom tool zoomed from (a click goes back)
+    int64_t m_soloReturn { 0 };        ///< Where the playhead was before the Solo tool played
+    std::optional<TagInfo> m_helpTag;
+    SkPoint m_helpAt {};
 
     /* Automation (TracksAutomation.cpp) */
 
@@ -256,7 +372,7 @@ private:
         bool onLine { false };
     };
 
-    enum class AutoDrag { None, PendingPoint, PendingLine, PendingRange, Points, Segment, Bend, Range };
+    enum class AutoDrag { None, PendingPoint, PendingLine, PendingRange, Points, Segment, Bend, Range, Draw };
 
     /// What an automation lane shows at a height: none on a track's lane above its regions' bodies
     /// (the name strip edits the regions) or while automation isn't shown.
@@ -284,6 +400,8 @@ private:
     std::vector<AutoOrigin> m_autoOrigins;
     std::vector<bool> m_autoWasSelected; ///< Range selection with Shift: what was selected before
     float m_bendOrigin { 0.f };
+    bool m_forceBend { false };     ///< The Automation Curve tool: a drag on the line bends it
+    int64_t m_drawLast { 0 };       ///< The Pencil drawing automation: where its last point went
     int64_t m_rangeFrom { 0 }, m_rangeTo { 0 };
     // Hover: the point under the pointer (a line down the lane through it)
     uint64_t m_hoverTrack { 0 };
@@ -301,6 +419,7 @@ private:
     /// cursor shapes have none like it: it's an image (MApp::setCursorImage()).
     void showLoopPointer(bool show) noexcept;
     bool m_loopPointerShown { false };
+    bool m_toolCursorShown { false };
     std::vector<Origin> m_origins;
 };
 
@@ -319,6 +438,27 @@ protected:
 
 private:
     bool m_recording { false };
+};
+
+/**
+ * @brief A Tool menu button of the Tracks area's bar (Logic's two, at its right): the tool's icon and
+ *        an arrow. A click opens the menu below it.
+ */
+class ToolButton final : public Canvas
+{
+public:
+    ToolButton(Session &session, ToolSlot slot, CZ::AKNode *parent) noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerEnterEvent(const CZ::CZPointerEnterEvent &e) override;
+    void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
+
+private:
+    Session &m_session;
+    ToolSlot m_slot;
+    bool m_hover { false };
 };
 
 /**
@@ -354,6 +494,7 @@ private:
     void syncHeaders() noexcept;
     void applyScroll() noexcept;
     void updatePlayhead() noexcept;
+    int64_t m_caughtAt { -1 }; // Where the playhead was the last time (Catch: moved, it's followed)
 
     /*
      * Kinetic scrolling, per axis (0: along the timeline, 1: across the tracks), like AKScroll's:
@@ -387,7 +528,11 @@ private:
     // Bar
     CZ::AKSolidColor m_bar { Theme::PaneBar, this };
     Button m_autoButton { Button::Icon::Automation, &m_bar };
+    Button m_catch { Button::Icon::Catch, &m_bar };
     Button m_snap { "Snap", &m_bar };
+    ToolButton m_leftTool { m_session, ToolSlot::Left, &m_bar };
+    ToolButton m_cmdTool { m_session, ToolSlot::Command, &m_bar };
+    ToolButton m_rightTool { m_session, ToolSlot::Right, &m_bar }; ///< Shown when the right button is assignable to a tool
     CZ::AKContainer m_barSpacer { YGFlexDirectionRow, false, &m_bar };
     CZ::AKText m_zoomLabel { "Zoom", &m_bar };
     Button m_zoomOut { "−", &m_bar };
@@ -415,6 +560,20 @@ private:
     PlayheadMarker m_playhead { &m_right };
     double m_playheadX { -1e9 };
     bool m_hadTakes { false }; // Redraw once more after a recording ends
+
+    // The Text tool renames a region in place
+    CZ::AKTextInput m_regionName { "", &m_right };
+    uint64_t m_renamedRegion { 0 };
+    void endRegionRename(bool apply) noexcept;
+
+    // A track header being dragged to another place
+    ReorderOverlay m_reorder { this };
+    /// What a header drag moves: the selected tracks if it's one of them, else just it.
+    std::vector<uint64_t> reorderIds(uint64_t trackId) const;
+    float m_reorderGrab { 0.f }; // Where in the header it was taken
+    int reorderGap(float y) const noexcept;
+    void showReorder(uint64_t trackId, float y) noexcept;
+    void endReorder(uint64_t trackId, float y) noexcept;
 };
 
 }

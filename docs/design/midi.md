@@ -22,7 +22,7 @@ can be negative: a MIDI region can be trimmed past its first and last notes, bot
 follow the tempo: they're converted to frames when played. As in Logic, middle C (MIDI 60) is
 **C3**.
 
-## Creating tracks (⌥⌘N)
+## Creating tracks (⌃⌥N)
 
 The Create New Track dialog, after Logic's: two cards, **Software Instrument** (a keyboard) and
 **Audio** (a waveform), the chosen one outlined in blue. Under them, the details of the choice:
@@ -32,7 +32,7 @@ The Create New Track dialog, after Logic's: two cards, **Software Instrument** (
 - Audio: **Mono** or **Stereo**.
 - **Number of tracks**, with − and +.
 
-Return creates, Esc cancels. ⌥⌘S makes a software instrument track at once, ⌥⌘A an audio track.
+Return creates, Esc cancels. ⌃⌥S makes a software instrument track at once, ⌃⌥A an audio track.
 The track is named after its sound (like Logic) and its icon is a keyboard, or a drum for a kit.
 
 ## Instruments
@@ -56,6 +56,13 @@ the same sounds for the selected instrument track: a click loads one.
 Logic opens its editors in the same pane as the Mixer, under the Tracks area: X and E swap
 between them. The Piano Roll shows the selected MIDI regions of the selected track (all its MIDI
 regions if none is selected).
+
+Two buttons at the left of its bar, as Logic's:
+
+- **Link** (yellow while on, Logic's Content Link): the Piano Roll follows the selection. Off, it
+  keeps showing its regions whatever is selected in the Tracks area (View › Link too).
+- **Catch**: it follows the playhead, turning the page at its right edge, like the Tracks area's
+  (see [tracks-area.md](tracks-area.md)); ` turns it on and off while the Piano Roll has the focus.
 
 ```
 ┌ Piano Roll ─────────────────────────────────── C3  1 2 1 1 ┐ bar            30
@@ -85,7 +92,7 @@ regions if none is selected).
 | Note | ⌥-drag | Copies them |
 | Note edges | Drag | Changes the start or the length |
 | Grid | Drag on empty space | Rubber band selection |
-| Grid | Double click, or ⌘-click (Ctrl) | A new note, with the last length and velocity used; dragging sets its length |
+| Grid | Double click, or ⌃-click (Ctrl) | A new note, with the last length and velocity used; dragging sets its length |
 | Grid, note | Right click | Context menu: cut, copy, paste, delete, select all, quantize, transpose |
 | Ruler | Click | Moves the playhead |
 | Anything | Hold Ctrl while dragging | No snapping |
@@ -95,12 +102,12 @@ regions if none is selected).
 | E | Show or hide the Piano Roll |
 | Q | Quantize the selected notes (all of them if none is selected) |
 | ⌥↑ / ⌥↓ | Transpose the selected notes a semitone |
-| ⇧⌥↑ / ⇧⌥↓ | Transpose them an octave |
-| ⌘A, ⌘X ⌘C ⌘V, ⌫ | Select all, cut, copy, paste at the playhead, delete: the notes when the Piano Roll has the focus |
+| ⌥⇧↑ / ⌥⇧↓ | Transpose them an octave |
+| ⌃A, ⌃X ⌃C ⌃V, ⌫ | Select all, cut, copy, paste at the playhead, delete: the notes when the Piano Roll has the focus |
 
 Notes moved past the end of their region make it longer, up to the end of that bar.
 
-## Musical Typing (⌘K)
+## Musical Typing (⌃K)
 
 Logic's Musical Typing window (Window › Show Musical Typing): the computer's keyboard as a piano,
 or an on screen piano keyboard to click. Two buttons at its top left switch between them
@@ -125,7 +132,7 @@ recorded on the armed tracks (or the selected one) while recording. The keys hel
 The keys drawn can be clicked too (the pitch bend ones bend while the click lasts). While the
 window is shown, the keys it plays never run shortcuts (K isn't the metronome, S isn't solo…),
 whichever window has the keyboard: the main window passes them to it first, and the window itself
-takes the keyboard whenever it's shown or clicked. Other keys (Space, R, Return…) and keys with ⌘
+takes the keyboard whenever it's shown or clicked. Other keys (Space, R, Return…) and keys with ⌃
 (Ctrl) or ⌥ run the app's commands as usual, from either window. When either window loses the
 keyboard or Musical Typing is hidden, what it was holding is let go (notes, sustain, the wheels),
 since the key releases would go elsewhere.

@@ -41,11 +41,24 @@ Session::Session() noexcept
 
     // What's heard follows every change of the project
     project.onChanged.subscribe(this, [this](uint32_t changes){
+        // A new sample rate (Project Settings, or undoing it): the playhead keeps its time
+        const int rate { project.sampleRate() };
+        const bool newRate { m_projectRate != 0 && rate != m_projectRate };
+        const int64_t at { playhead() };
+
+        if (newRate)
+            stop();
+
         // The tempo too: looped regions end at a bar. The selection: with input monitoring for
         // the selected track only
         if (changes & (Project::Structure | Project::Regions | Project::Tempo | Project::Plugins | Project::Routing | Project::Notes | Project::Automation) ||
             (changes & Project::Selection && settings.focusedMonitoring))
             publish();
+
+        if (newRate)
+            locate(int64_t(std::llround(double(at) * double(rate) / double(m_projectRate))));
+
+        m_projectRate = rate;
 
         if (changes & (Project::Selection | Project::Structure))
             engine.setMidiTrack(project.selectedTrackId());
@@ -54,6 +67,7 @@ Session::Session() noexcept
             engine.setCycle(project.state().cycle, project.state().cycleStart, project.state().cycleEnd);
     });
 
+    m_projectRate = project.sampleRate();
     project.controlMoved = [this](uint64_t trackId, const AutoTarget &target, float value){ controlChanged(trackId, target, value); };
 
     m_timer.setCallback([this](CZTimer *timer){
@@ -116,6 +130,16 @@ void Session::toggleShownSend(uint64_t trackId, uint64_t sendId) noexcept
     else
         m_shownSend = { trackId, sendId };
 
+    onShownSendChanged.notify();
+}
+
+void Session::showSend(uint64_t trackId, uint64_t sendId) noexcept
+{
+    if (!project.send(trackId, sendId))
+        return;
+
+    project.selectTrack(trackId);
+    m_shownSend = { trackId, sendId };
     onShownSendChanged.notify();
 }
 
@@ -587,6 +611,13 @@ void Session::play() noexcept
 
     engine.play();
     startedPlaying();
+
+    if (settings.catchOnPlay)
+    {
+        setCatch(false, true);
+        setCatch(true, true);
+    }
+
     onTransportChanged.notify();
 }
 
@@ -623,6 +654,12 @@ void Session::locate(int64_t frame) noexcept
 
     if (playing())
         startedPlaying();
+
+    if (settings.catchOnMove)
+    {
+        setCatch(false, true);
+        setCatch(true, true);
+    }
 
     onTick.notify();
 }
@@ -677,6 +714,40 @@ double Session::gridStep() const noexcept
     return step;
 }
 
+void Session::setMarquee(Marquee m) noexcept
+{
+    if (m.empty())
+        m = {};
+
+    if (m.from == marquee.from && m.to == marquee.to && m.tracks == marquee.tracks)
+        return;
+
+    marquee = std::move(m);
+    onMarqueeChanged.notify();
+}
+
+void Session::setCatch(bool editor, bool on) noexcept
+{
+    bool &which { editor ? catchEditor : catchTracks };
+
+    if (which == on)
+        return;
+
+    which = on;
+    onCatchChanged.notify();
+}
+
+void Session::setTool(ToolSlot slot, Tool tool) noexcept
+{
+    Tool &which { slot == ToolSlot::Left ? leftTool : slot == ToolSlot::Command ? cmdTool : rightTool };
+
+    if (which == tool || tool == Tool::Count)
+        return;
+
+    which = tool;
+    onToolChanged.notify();
+}
+
 int64_t Session::snapFrame(int64_t frame) const noexcept
 {
     if (!snap || Canvas::Ctrl())
@@ -702,6 +773,10 @@ void Session::tick() noexcept
         Drain(m_takes);
         drainMidi();
     }
+
+    // Playback stops at Project End (not while recording, nor with the cycle on: like Logic)
+    if (playing() && !m_recording && !project.state().cycle && playhead() >= project.loopLimit())
+        stop();
 
     drainPluginEdits();
     writeAutomation();

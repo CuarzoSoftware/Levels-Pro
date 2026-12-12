@@ -47,3 +47,4 @@ meson compile -C build
 
 - [Design](docs/design/README.md): layout, colors, every view, key commands.
 - [Architecture](docs/architecture.md): code layout, the audio engine, the project file.
+- [To do](docs/TODO.md): what's still missing compared with Logic Pro.

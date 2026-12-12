@@ -520,6 +520,14 @@ Toolbar::Toolbar(std::vector<Item> items, std::function<void(const std::string&)
     m_line.layout().setHeight(1.f);
 }
 
+void Toolbar::setTips(const std::function<std::string(const std::string&)> &shortcut) noexcept
+{
+    for (size_t i = 0; i < m_items.size() && i < m_buttons.size(); i++)
+        if (m_buttons[i])
+            if (const std::string key { shortcut(m_items[i].command) }; !key.empty())
+                QuickHelp::SetTip(m_buttons[i].get(), m_items[i].label, key);
+}
+
 void Toolbar::update(const std::function<bool(const std::string&)> &enabled, const std::function<bool(const std::string&)> &on) noexcept
 {
     for (size_t i = 0; i < m_items.size(); i++)

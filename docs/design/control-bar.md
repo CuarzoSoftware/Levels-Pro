@@ -30,6 +30,7 @@ buttons, split by hairlines. Glyphs are `#D0D0D0`.
   - Cycle turns yellow (`#BA9C44`) while on.
 - **Count-in** (`1234`) and **Metronome** (right of the LCD, one plate): blue glyphs while on.
 - **Master volume** (right): a slider for the output level with the output's meter inside it.
+- **Note Pad** (right end, its own plate): shows and hides the Note Pad. See [panels.md](panels.md#note-pad-p).
 
 ## LCD
 
@@ -46,4 +47,6 @@ A dark blue-gray display (`#24262E`, radius 6) in Logic's *Beats & Project* mode
   From 20 to 400 bpm. Changing it moves nothing: regions are placed in samples, the grid moves
   under them.
 - **Time signature**: a click cycles through 4/4, 3/4, 2/4, 5/4, 6/8, 7/8, 12/8.
+- **Key**: under the time signature, like Logic's ("Cmaj"), instead of a caption. Set in
+  File › Project Settings (⌥P).
 - Captions are 7 pt upper case in `#566778`.
