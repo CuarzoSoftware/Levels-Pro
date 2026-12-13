@@ -46,6 +46,7 @@ inline constexpr SkColor PlayGreen          { 0xFF1E8A2F };
 inline constexpr SkColor CycleYellow        { 0xFFBA9C44 };
 inline constexpr SkColor CycleEdge          { 0xFFDAB94E };
 inline constexpr SkColor CycleOff           { 0xFF6A6A6A };
+inline constexpr SkColor ModeViolet         { 0xFF7D5BDD }; // The count-in and metronome buttons while on (Logic's)
 
 /* ----------------------------------------- Tracks area ----------------------------------------- */
 

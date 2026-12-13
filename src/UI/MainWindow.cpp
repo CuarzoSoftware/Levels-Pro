@@ -271,6 +271,7 @@ MainWindow::MainWindow() noexcept :
     session.later = [this](std::function<void()> fn){ later(std::move(fn)); };
     session.askName = [this](const std::string &title, const std::string &name, std::function<void(const std::string &)> then){ askName(title, name, std::move(then)); };
     session.onTransportChanged.subscribe(this, [this]{ updateMenuBar(); }); // Recording, the metronome, the count-in
+    session.onTunerChanged.subscribe(this, [this]{ updateMenuBar(); });
 
     session.project.onChanged.subscribe(this, [this](uint32_t changes){
         updateTitle();
@@ -640,6 +641,7 @@ void MainWindow::addCommands()
     add("project-settings", "Project Settings…", "⌥P", KEY_P, AltKey, [this]{ openProjectSettings(ProjectSettingsView::Pane::General); });
     add("audio-settings", "Audio Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Audio); });
     add("recording-settings", "Recording Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Recording); });
+    add("metronome-settings", "Metronome Settings…", "", 0, None, [this]{ openProjectSettings(ProjectSettingsView::Pane::Metronome); });
     add("midi-settings", "MIDI Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Midi); });
     add("automation-settings", "Automation Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Automation); });
 
@@ -902,6 +904,8 @@ void MainWindow::addCommands()
     /* View */
     add("toggle-mixer", "Show Mixer", "X", KEY_X, None, [this]{ setMixerShown(!m_mixer.visible()); });
     add("open-mixer", "Mixer", "⌃2", KEY_2, Cmd, [this]{ openMixerWindow(); });
+    add("toggle-tuner", "Tuner", "", 0, None, [this]{ toggleTuner(); });
+    setChecked("toggle-tuner", [this]{ return session.tunerShown(); });
     add("toggle-note-pad", "Show Note Pad", "⌃⌥P", KEY_P, Cmd | AltKey, [this]{ setNotePadShown(!m_notePadShown); });
 
     // Catch: of the area the keyboard's commands go to (the Tracks area, or the Piano Roll)
@@ -1129,6 +1133,23 @@ void MainWindow::openProjectSettings(ProjectSettingsView::Pane pane)
     m_projectSettings->open(pane);
 }
 
+void MainWindow::toggleTuner()
+{
+    if (m_tuner && m_tuner->mapped())
+    {
+        m_tuner->setMapped(false); // Lets the input go (see TunerWindow)
+        return;
+    }
+
+    if (!m_tuner)
+    {
+        m_tuner = std::make_unique<TunerWindow>(session);
+        m_tuner->setParentToplevel(this);
+    }
+
+    m_tuner->open();
+}
+
 void MainWindow::openNewTrackDialog()
 {
     if (!m_newTrack)
@@ -1318,7 +1339,7 @@ void MainWindow::buildMenuBar()
                      "track-plugin", "-", "track-up", "track-down" } },
         { "Navigate", { "play", "return", "rewind", "forward", "-", "create-marker", "previous-marker", "next-marker", "-",
                         "cycle", "cycle-regions", "-", "toggle-varispeed" } },
-        { "Record", { "record", "-", "metronome", "count-in", ">Count-in Length:count-in-1,count-in-2,count-in-3,count-in-4", "-",
+        { "Record", { "record", "-", "metronome", "count-in", ">Count-in Length:count-in-1,count-in-2,count-in-3,count-in-4", "metronome-settings", "-",
                       ">Overlapping MIDI Recordings:midi-overlap-merge,midi-overlap-tracks,midi-overlap-tracks-mute,midi-overlap-replace", "-",
                       "record-enable", "input-monitoring", "-", "recording-settings", "audio-settings", "midi-settings" } },
         { "Mix", { "toggle-automation", "auto-next", "-", ">Automation Mode:auto-mode-off,auto-mode-read,auto-mode-touch,auto-mode-latch,auto-mode-write",
@@ -1326,7 +1347,7 @@ void MainWindow::buildMenuBar()
                    "auto-autoselect", "-", "auto-delete-visible", "auto-delete-all", "-", "automation-settings", "-", "groups-active", "group-clutch" } },
         { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "toggle-note-pad", "-", "toggle-mixer", "toggle-editor", "toggle-automation", "show-plugins", "musical-typing", "-",
                     "zoom-in", "zoom-out", "-", "snap", "catch", "link" } },
-        { "Window", { "open-mixer" } },
+        { "Window", { "open-mixer", "toggle-tuner" } },
         { "1", { "screenset-1", "screenset-2", "screenset-3", "screenset-4", "screenset-5", "screenset-6", "screenset-7", "screenset-8", "screenset-9", "-",
                  "screenset-duplicate", "screenset-rename", "screenset-delete", "-", "screenset-lock", "screenset-revert" } } };
 

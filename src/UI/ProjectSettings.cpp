@@ -99,7 +99,7 @@ ProjectSettingsView::ProjectSettingsView(Session &session, AKNode *parent) noexc
 {
     layout().setFlex(1.f);
     QuickHelp::Set(this, "Project Settings", "Saved with the project. General: the tempo, the time signature, the key, and Project End, where playback stops. "
-                   "Smart Tempo: what imported audio does to the tempo. Audio: the sample rate (changing it converts the project's audio) and the playback volume.");
+                   "Smart Tempo: what imported audio does to the tempo. Metronome: when it clicks, and how loud. Audio: the sample rate (changing it converts the project's audio) and the playback volume.");
 
     // The tempo or the end may change from the LCD, the Mixer or undo while it's shown
     m_session.project.onChanged.subscribe(this, [this](uint32_t changes){
@@ -110,7 +110,7 @@ ProjectSettingsView::ProjectSettingsView(Session &session, AKNode *parent) noexc
 
 void ProjectSettingsView::show(Pane pane) noexcept
 {
-    m_draggingVolume = false;
+    m_draggingVolume = m_draggingClick = false;
     select(pane);
 }
 
@@ -119,7 +119,7 @@ void ProjectSettingsView::select(Pane pane) noexcept
     m_pane = pane;
 
     if (onTitle)
-        onTitle(pane == Pane::General ? "General" : pane == Pane::SmartTempo ? "Smart Tempo" : "Audio");
+        onTitle(pane == Pane::General ? "General" : pane == Pane::SmartTempo ? "Smart Tempo" : pane == Pane::Metronome ? "Metronome" : "Audio");
 
     redraw();
 }
@@ -128,9 +128,10 @@ ProjectSettingsView::Rects ProjectSettingsView::rects(const SkSize &s) const noe
 {
     Rects r;
     const float cx { s.width() * 0.5f };
-    r.general = SkRect::MakeXYWH(cx - 132.f, 6.f, 76.f, ToolbarHeight - 12.f);
-    r.smartTempo = SkRect::MakeXYWH(cx - 52.f, 6.f, 104.f, ToolbarHeight - 12.f);
-    r.audio = SkRect::MakeXYWH(cx + 56.f, 6.f, 76.f, ToolbarHeight - 12.f);
+    r.general = SkRect::MakeXYWH(cx - 179.f, 6.f, 76.f, ToolbarHeight - 12.f);
+    r.smartTempo = SkRect::MakeXYWH(cx - 99.f, 6.f, 104.f, ToolbarHeight - 12.f);
+    r.metronome = SkRect::MakeXYWH(cx + 9.f, 6.f, 90.f, ToolbarHeight - 12.f);
+    r.audio = SkRect::MakeXYWH(cx + 103.f, 6.f, 76.f, ToolbarHeight - 12.f);
 
     const float y { ContentTop };
     r.tempo = SkRect::MakeXYWH(ControlLeft, y, 96.f, 24.f);
@@ -148,6 +149,12 @@ ProjectSettingsView::Rects ProjectSettingsView::rects(const SkSize &s) const noe
 
     r.tempoMode = SkRect::MakeXYWH(ControlLeft + 60.f, y, 180.f, 24.f);
     r.follow = SkRect::MakeXYWH(ControlLeft + 60.f, y + RowStep, 180.f, 24.f);
+    r.simple = SkRect::MakeXYWH(ControlLeft, y, 240.f, 22.f);
+    r.whileRecording = SkRect::MakeXYWH(ControlLeft + 18.f, y + 30.f, 240.f, 22.f);
+    r.onlyCountIn = SkRect::MakeXYWH(ControlLeft + 36.f, y + 56.f, 240.f, 22.f);
+    r.whilePlaying = SkRect::MakeXYWH(ControlLeft + 18.f, y + 82.f, 240.f, 22.f);
+    r.clickVolume = SkRect::MakeXYWH(ControlLeft, y + 124.f, 170.f, 24.f);
+    r.clickValue = SkRect::MakeXYWH(r.clickVolume.right() + 10.f, r.clickVolume.top() + 1.f, 56.f, 22.f);
     r.rate = SkRect::MakeXYWH(ControlLeft, y, 140.f, 24.f);
     r.volume = SkRect::MakeXYWH(ControlLeft, y + RowStep * 2.5f, 170.f, 24.f);
     r.volumeValue = SkRect::MakeXYWH(r.volume.right() + 10.f, r.volume.top() + 1.f, 56.f, 22.f);
@@ -168,9 +175,9 @@ void ProjectSettingsView::draw(SkCanvas &c, const SkSize &s)
     FillRect(c, SkRect::MakeWH(s.width(), ToolbarHeight), 0xFF2E2E2E);
     FillRect(c, SkRect::MakeXYWH(0.f, ToolbarHeight, s.width(), 1.f), Divider);
 
-    for (const Pane pane : { Pane::General, Pane::SmartTempo, Pane::Audio })
+    for (const Pane pane : { Pane::General, Pane::SmartTempo, Pane::Metronome, Pane::Audio })
     {
-        const SkRect button { pane == Pane::General ? r.general : pane == Pane::SmartTempo ? r.smartTempo : r.audio };
+        const SkRect button { pane == Pane::General ? r.general : pane == Pane::SmartTempo ? r.smartTempo : pane == Pane::Metronome ? r.metronome : r.audio };
         const bool shown { m_pane == pane };
 
         if (shown)
@@ -180,12 +187,12 @@ void ProjectSettingsView::draw(SkCanvas &c, const SkSize &s)
 
         if (pane == Pane::General)
             DrawSwitchGlyph(c, button.centerX(), button.top() + 18.f, glyph);
-        else if (pane == Pane::SmartTempo)
+        else if (pane == Pane::SmartTempo || pane == Pane::Metronome)
             DrawMetronome(c, button.centerX(), button.top() + 18.f, glyph);
         else
             DrawSpeaker(c, button.centerX(), button.top() + 18.f, glyph);
 
-        DrawText(c, pane == Pane::General ? "General" : pane == Pane::SmartTempo ? "Smart Tempo" : "Audio", button.centerX(), button.bottom() - 6.f, small, shown ? Text : TextSecondary, Align::Center);
+        DrawText(c, pane == Pane::General ? "General" : pane == Pane::SmartTempo ? "Smart Tempo" : pane == Pane::Metronome ? "Metronome" : "Audio", button.centerX(), button.bottom() - 6.f, small, shown ? Text : TextSecondary, Align::Center);
     }
 
     // A value in a field, with ⌄ and ⌃ either side (like the Automation settings')
@@ -255,6 +262,34 @@ void ProjectSettingsView::draw(SkCanvas &c, const SkSize &s)
         return;
     }
 
+    if (m_pane == Pane::Metronome)
+    {
+        // Logic's Project Settings › Metronome (here they're the app's, as the control bar's menu)
+        const Settings &set { m_session.settings };
+        rowLabel("Metronome:", r.simple);
+        DrawCheckbox(c, r.simple, set.clickSimple, "Simple Mode");
+        DrawCheckbox(c, r.whileRecording, set.clickWhileRecording, "Click while recording", !set.clickSimple);
+        DrawCheckbox(c, r.onlyCountIn, set.clickOnlyCountIn, "Only during count-in", !set.clickSimple && set.clickWhileRecording);
+        DrawCheckbox(c, r.whilePlaying, set.clickWhilePlaying, "Click while playing", !set.clickSimple);
+
+        rowLabel("Volume:", r.clickVolume);
+        const float midY { r.clickVolume.centerY() };
+        FillRRect(c, SkRect::MakeLTRB(r.clickVolume.left(), midY - 2.f, r.clickVolume.right(), midY + 2.f), 2.f, 0xFF2A2A2A);
+        const float t { (set.clickVolumeDb + 40.f) / 46.f };
+        const float knob { r.clickVolume.left() + 8.f + (r.clickVolume.width() - 16.f) * t };
+        FillRRect(c, SkRect::MakeLTRB(r.clickVolume.left(), midY - 2.f, knob, midY + 2.f), 2.f, SliderFill);
+        SkPaint k;
+        k.setAntiAlias(true);
+        k.setColor(0xFFE6E6E6);
+        c.drawCircle(knob, midY, 7.f, k);
+        FillRRect(c, r.clickValue, 4.f, FieldFill);
+        DrawText(c, DbTitle(set.clickVolumeDb), r.clickValue.right() - 6.f, CenterBaseline(label, r.clickValue.top(), r.clickValue.height()), label, Text, Align::Right);
+        DrawText(c, "dB", r.clickValue.right() + 8.f, CenterBaseline(label, r.clickValue.top(), r.clickValue.height()), label, Text);
+        DrawText(c, "Simple Mode clicks whenever the metronome is on (K). The count-in always clicks. Also in the menu", 24.f, r.clickVolume.bottom() + 22.f, small, TextSecondary);
+        DrawText(c, "of the metronome's button in the control bar. Double-click the slider: 0 dB.", 24.f, r.clickVolume.bottom() + 37.f, small, TextSecondary);
+        return;
+    }
+
     rowLabel("Sample Rate:", r.rate);
     DrawPopup(c, r.rate, RateTitle(p.sampleRate()));
     DrawText(c, "Changing it converts the project: its audio is resampled,", ControlLeft, r.rate.bottom() + 16.f, small, TextSecondary);
@@ -295,6 +330,15 @@ void ProjectSettingsView::dragVolume() noexcept
     setVolume(t <= 0.f ? MinGainDb : std::round((VolumeFloor + t * (MaxGainDb - VolumeFloor)) * 10.f) / 10.f);
 }
 
+void ProjectSettingsView::dragClickVolume() noexcept
+{
+    const Rects r { rects(size()) };
+    const float t { std::clamp((pointerPos().x() - r.clickVolume.left() - 8.f) / (r.clickVolume.width() - 16.f), 0.f, 1.f) };
+    m_session.settings.clickVolumeDb = std::round((-40.f + t * 46.f) * 2.f) / 2.f;
+    m_session.applyMetronome();
+    redraw();
+}
+
 void ProjectSettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     Canvas::pointerButtonEvent(e);
@@ -304,9 +348,9 @@ void ProjectSettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (!e.pressed)
     {
-        if (m_draggingVolume)
+        if (m_draggingVolume || m_draggingClick)
         {
-            m_draggingVolume = false;
+            m_draggingVolume = m_draggingClick = false;
             grabPointer(false);
         }
 
@@ -327,6 +371,40 @@ void ProjectSettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (in(r.smartTempo))
         return select(Pane::SmartTempo);
+
+    if (in(r.metronome))
+        return select(Pane::Metronome);
+
+    if (m_pane == Pane::Metronome)
+    {
+        Settings &set { m_session.settings };
+        const auto toggle { [&](bool &field){ field = !field; m_session.applyMetronome(); redraw(); } };
+
+        if (in(r.simple))
+            toggle(set.clickSimple);
+        else if (in(r.whileRecording) && !set.clickSimple)
+            toggle(set.clickWhileRecording);
+        else if (in(r.onlyCountIn) && !set.clickSimple && set.clickWhileRecording)
+            toggle(set.clickOnlyCountIn);
+        else if (in(r.whilePlaying) && !set.clickSimple)
+            toggle(set.clickWhilePlaying);
+        else if (in(r.clickVolume))
+        {
+            if (doubleClick())
+            {
+                set.clickVolumeDb = 0.f;
+                m_session.applyMetronome();
+                redraw();
+                return;
+            }
+
+            m_draggingClick = true;
+            grabPointer(true);
+            dragClickVolume();
+        }
+
+        return;
+    }
 
     if (m_pane == Pane::SmartTempo)
     {
@@ -436,6 +514,8 @@ void ProjectSettingsView::pointerMoveEvent(const CZPointerMoveEvent &e)
 
     if (m_draggingVolume)
         dragVolume();
+    else if (m_draggingClick)
+        dragClickVolume();
 }
 
 /* ------------------------------------ ProjectSettingsWindow ------------------------------------ */

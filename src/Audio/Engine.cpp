@@ -1095,6 +1095,45 @@ void Engine::pullInput(int frames, int quantum) noexcept
     m_inRead.store(r + uint64_t(frames), std::memory_order_release);
     m_inBacklog = int(available - uint64_t(frames));
     m_inLate.store(m_inBacklog, std::memory_order_relaxed);
+    tapTuner(frames);
+}
+
+void Engine::tapTuner(int frames) noexcept
+{
+    const int input { m_tunerInput.load(std::memory_order_acquire) };
+
+    if (input < 0 || input >= m_inputs)
+        return;
+
+    const bool stereo { m_tunerStereo.load(std::memory_order_relaxed) && input + 1 < m_inputs };
+    const float *a { m_inBufs[input] }, *b { stereo ? m_inBufs[input + 1] : nullptr };
+    const uint64_t w { m_tunerWrite.load(std::memory_order_relaxed) };
+
+    for (int i = 0; i < frames; i++)
+        m_tunerRing[(w + uint64_t(i)) & (TunerRingFrames - 1)] = b ? 0.5f * (a[i] + b[i]) : a[i];
+
+    m_tunerWrite.store(w + uint64_t(frames), std::memory_order_release);
+
+    if (m_tunerMute.load(std::memory_order_relaxed))
+    {
+        std::memset(m_inBufs[input], 0, sizeof(float) * size_t(frames));
+
+        if (stereo)
+            std::memset(m_inBufs[input + 1], 0, sizeof(float) * size_t(frames));
+    }
+}
+
+uint64_t Engine::readTuner(float *out, int frames) const noexcept
+{
+    frames = std::clamp(frames, 0, int(TunerRingFrames / 2));
+    const uint64_t w { m_tunerWrite.load(std::memory_order_acquire) };
+    const uint64_t fresh { w - m_tunerRead };
+    m_tunerRead = w;
+
+    for (int i = 0; i < frames; i++)
+        out[i] = w >= uint64_t(frames - i) ? m_tunerRing[(w - uint64_t(frames - i)) & (TunerRingFrames - 1)] : 0.f;
+
+    return fresh;
 }
 
 void Engine::click(int64_t pos, int frames, int64_t origin) noexcept
@@ -1187,7 +1226,7 @@ void Engine::click(int64_t pos, int frames, int64_t origin) noexcept
         // A short, bright tick: a decaying sine, higher on the bar's first beat
         const float t { float(m_clickAge) / float(m_rate) };
         const float freq { m_clickAccent ? 1568.f : 1046.5f };
-        const float v { std::sin(6.2831853f * freq * t) * std::exp(-t * 70.f) * (m_clickAccent ? 0.5f : 0.33f) };
+        const float v { std::sin(6.2831853f * freq * t) * std::exp(-t * 70.f) * (m_clickAccent ? 0.5f : 0.33f) * m_clickGain.load(std::memory_order_relaxed) };
 
         m_bufs[0][i] += v;
 
@@ -1767,7 +1806,7 @@ void Engine::processDirect(float *out, int frames) noexcept
             }
         }
 
-        if (playing && m_metronome.load(std::memory_order_relaxed))
+        if (playing && (recording ? m_clickRecording : m_metronome).load(std::memory_order_relaxed))
             click(pos, n, 0);
 
         interleave(out + size_t(done) * size_t(m_channels), n);

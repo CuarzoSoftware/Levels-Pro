@@ -139,6 +139,12 @@ void Button::setEnabled(bool enabled) noexcept
     update();
 }
 
+void Button::setMenu(std::function<void(const CZPointerButtonEvent &e)> menu) noexcept
+{
+    m_menu = std::move(menu);
+    m_glyph.redraw();
+}
+
 void Button::setColors(SkColor off, SkColor on) noexcept
 {
     m_off = off;
@@ -246,6 +252,20 @@ static void DrawIcon(SkCanvas &c, Button::Icon icon, float cx, float cy, SkColor
         c.drawPath(body.detach(), thin);
         c.drawLine(cx - 4.f, cy + 3.5f, cx + 4.f, cy + 3.5f, thin);
         c.drawLine(cx, cy + 3.5f, cx + 5.5f, cy - 6.f, thin);
+        break;
+    }
+    case Button::Icon::Tuner:
+    {
+        // Logic's: a tuning fork, its prongs up
+        SkPaint thin { stroke };
+        thin.setStrokeWidth(1.5f);
+        SkPathBuilder fork;
+        fork.moveTo(cx - 3.5f, cy - 8.f);
+        fork.lineTo(cx - 3.5f, cy - 0.5f);
+        fork.cubicTo(cx - 3.5f, cy + 3.f, cx + 3.5f, cy + 3.f, cx + 3.5f, cy - 0.5f);
+        fork.lineTo(cx + 3.5f, cy - 8.f);
+        c.drawPath(fork.detach(), thin);
+        c.drawLine(cx, cy + 2.2f, cx, cy + 8.f, thin);
         break;
     }
     case Button::Icon::CountIn:
@@ -407,7 +427,28 @@ void DrawFlexIcon(SkCanvas &c, float cx, float cy, SkColor color)
 
 void Button::Glyph::draw(SkCanvas &c, const SkSize &s)
 {
-    DrawIcon(c, m_button.m_icon, s.width() * 0.5f, s.height() * 0.5f, color);
+    if (!m_button.m_menu)
+    {
+        DrawIcon(c, m_button.m_icon, s.width() * 0.5f, s.height() * 0.5f, color);
+        return;
+    }
+
+    // The icon in what's left of the caret, the caret (a small chevron) at the right
+    const float caret { Button::CaretWidth };
+    DrawIcon(c, m_button.m_icon, (s.width() - caret) * 0.5f + 2.f, s.height() * 0.5f, color);
+    SkPaint pen;
+    pen.setAntiAlias(true);
+    pen.setColor(color);
+    pen.setStyle(SkPaint::kStroke_Style);
+    pen.setStrokeWidth(1.3f);
+    pen.setStrokeCap(SkPaint::kRound_Cap);
+    pen.setStrokeJoin(SkPaint::kRound_Join);
+    const float x { s.width() - caret * 0.5f - 1.f }, y { s.height() * 0.5f + 0.5f };
+    SkPathBuilder v;
+    v.moveTo(x - 3.f, y - 1.5f);
+    v.lineTo(x, y + 1.5f);
+    v.lineTo(x + 3.f, y - 1.5f);
+    c.drawPath(v.detach(), pen);
 }
 
 void Button::pointerEnterEvent(const CZPointerEnterEvent &e)
@@ -428,9 +469,21 @@ void Button::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     AKRoundSolidColor::pointerButtonEvent(e);
 
-    if (e.button == BTN_RIGHT && e.pressed && m_enabled && onRightPress)
+    if (e.button == BTN_RIGHT && e.pressed && m_enabled && (onRightPress || m_menu))
     {
-        onRightPress(e);
+        if (m_menu)
+            m_menu(e);
+        else
+            onRightPress(e);
+        return;
+    }
+
+    // The caret: its menu
+    if (e.button == BTN_LEFT && e.pressed && m_enabled && m_menu && PointerPos(*this).x() >= float(worldRect().width()) - CaretWidth - 2.f)
+    {
+        m_pressed = false;
+        update();
+        m_menu(e);
         return;
     }
 

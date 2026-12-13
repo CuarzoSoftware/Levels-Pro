@@ -77,8 +77,10 @@ Apple-only features are at the end, as out of scope.
 - [ ] **P2** Note Repeat while playing a software instrument (rate, velocity, gate)
 - [ ] **P2** Capture as Recording / Flashback Capture: keep the last MIDI (and audio) played
       without recording
-- [ ] **P2** Metronome settings: click while recording or playing, only during the count-in, sound
-      choice, pre-roll as an alternative to the count-in
+- [x] **P2** Metronome settings: Simple Mode, click while recording or playing, only during the
+      count-in, volume (the metronome button's ⌄ and Project Settings › Metronome)
+- [ ] **P3** Metronome sound choice (Klopfgeist), accent levels, pre-roll as an alternative to the
+      count-in
 - [ ] **P2** Recording file settings: bit depth (16/24/32 float), CAF
 - [ ] **P3** Spot erase (delete notes while recording)
 - [ ] **P3** Low Latency Monitoring mode (bypasses plug-ins with latency while recording)
@@ -262,7 +264,9 @@ The ones a mix usually needs:
 
 - [ ] **P1** Compressor (with sidechain), Limiter, Noise Gate
 - [ ] **P1** Reverb and Delay
-- [ ] **P2** Tuner (a utility in the control bar and a plug-in)
+- [x] **P2** Tuner utility in the control bar: the selected audio track's input, Mute, Reference
+      Tuning
+- [ ] **P3** Tuner plug-in for channel strips; the Tuner's other temperaments and key
 - [ ] **P2** Sampler and Quick Sampler: play an audio file across the keyboard, slices, zones
 - [ ] **P2** Meters: Loudness Meter (LUFS), Correlation Meter, MultiMeter
 - [ ] **P2** Chorus, Flanger, Phaser, Tremolo, Distortion, Bitcrusher, Gain/Utility

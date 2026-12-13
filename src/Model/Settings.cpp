@@ -65,6 +65,12 @@ void Settings::load()
     countIn = rec["countIn"].boolean(countIn);
     countInBars = std::clamp(int(rec["countInBars"].number(countInBars)), 1, 6);
     metronome = rec["metronome"].boolean(metronome);
+    clickSimple = rec["clickSimple"].boolean(clickSimple);
+    clickWhileRecording = rec["clickWhileRecording"].boolean(clickWhileRecording);
+    clickOnlyCountIn = rec["clickOnlyCountIn"].boolean(clickOnlyCountIn);
+    clickWhilePlaying = rec["clickWhilePlaying"].boolean(clickWhilePlaying);
+    clickVolumeDb = std::clamp(float(rec["clickVolumeDb"].number(clickVolumeDb)), -40.f, 6.f);
+    tunerReference = std::clamp(rec["tunerReference"].number(tunerReference), 410.0, 470.0);
 
     const Json &au { root["automation"] };
     const std::string move { au["moveWithRegions"].string("ask") };
@@ -123,6 +129,12 @@ bool Settings::save() const
     rec.set("countIn", countIn);
     rec.set("countInBars", countInBars);
     rec.set("metronome", metronome);
+    rec.set("clickSimple", clickSimple);
+    rec.set("clickWhileRecording", clickWhileRecording);
+    rec.set("clickOnlyCountIn", clickOnlyCountIn);
+    rec.set("clickWhilePlaying", clickWhilePlaying);
+    rec.set("clickVolumeDb", double(clickVolumeDb));
+    rec.set("tunerReference", tunerReference);
     root.set("recording", std::move(rec));
 
     Json au { Json::Object() }, wf { Json::Object() };

@@ -11,7 +11,7 @@ what's being done in the background (`(Importing drums.wav…)`). The whole bar 
 ## Control bar (52 pt)
 
 ```
-[ ▯ ◫ ? ▭ ][ mixer ]  [ ◀◀  ▶▶  ■  ▶  ●  ⟳ ] [ LCD ] [ 1234 ⧍ ]       [ master volume ]
+[ ▯ ◫ ? ▭ ][ mixer ]  [ ◀◀  ▶▶  ■  ▶  ●  ⟳ ] [ LCD ] [ ψ 1234⌄ ⧍⌄ ]       [ master volume ]
   left                        centered                                right
 ```
 
@@ -28,7 +28,21 @@ buttons, split by hairlines. Glyphs are `#D0D0D0`.
   - Stop: once stops, again returns to the beginning (or to the cycle's start).
   - Rewind and Forward move by one bar.
   - Cycle turns yellow (`#BA9C44`) while on.
-- **Count-in** (`1234`) and **Metronome** (right of the LCD, one plate): blue glyphs while on.
+- **Tuner**, **Count-in** (`1234`) and **Metronome** (right of the LCD, one plate). Count-in and
+  Metronome are violet (`#7D5BDD`) with a white glyph while on, like Logic's, and each has a ⌄ at
+  its right: a press there (or a right-click anywhere on it) opens its menu.
+  - Count-in's: None, 1 to 6 Bars, Recording Settings….
+  - Metronome's (Logic's): Simple Mode, Click While Recording, Only During Count-in, Click While
+    Playing (dimmed in Simple Mode), Metronome Settings… (Project Settings › Metronome, which also
+    has the click's volume). The count-in always clicks.
+- **Tuner** (a tuning fork, lit while open; also Window › Tuner): Logic's Tuner utility window.
+  It listens to the selected audio track's input (the input device opens while it's shown), and
+  shows the nearest note (C3 is middle C, as everywhere in the app), how far from it in cents on an
+  arc (in tune at 12 o'clock; flat left, sharp right), green within 2 cents, orange within 15,
+  red past that, and the frequency. Below: **Mute** (the input isn't heard while tuning; the
+  same as recording it silent), what it listens to, and **Reference Tuning** (A = 440 Hz, dragged
+  or scrolled from 410 to 470 in tenths; double-click: 440). Pitch: YIN on the input decimated to
+  about 24 kHz, 20 times a second; what was heard stays 0.45 s. Code: `src/UI/Tuner.cpp`.
 - **Master volume** (right): a slider for the output level with the output's meter inside it.
 - **Note Pad** (right end, its own plate): shows and hides the Note Pad. See [panels.md](panels.md#note-pad-p).
 

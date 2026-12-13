@@ -161,8 +161,22 @@ public:
     uint64_t focusedRecordTrack() const noexcept;
 
     void toggleMetronome() noexcept;
+    /// Saves the metronome's settings and gives them to the engine (after changing settings.click*).
+    void applyMetronome() noexcept;
     void toggleCountIn() noexcept;
     void setCountInBars(int bars) noexcept;
+
+    /**
+     * @brief The Tuner (the control bar's tuning fork, Logic's): while shown, the selected audio
+     *        track's input goes to it (its input device opened). Mute: that input isn't heard.
+     */
+    void setTunerShown(bool shown) noexcept;
+    bool tunerShown() const noexcept { return m_tunerShown; }
+    void setTunerMute(bool mute) noexcept;
+    bool tunerMute() const noexcept { return m_tunerMute; }
+    /// The track the Tuner listens to: the selected audio track, if it records an input.
+    const Track *tunerTrack() const noexcept;
+    CZ::CZSignal<> onTunerChanged; ///< Shown, muted, or another track
 
     /// Something went wrong that the user should know (the window shows it).
     std::function<void(const std::string &title, const std::string &message)> alert;
@@ -386,6 +400,9 @@ private:
     void updateLatency() noexcept;
     uint64_t m_lastBusyMs { 0 }, m_lastMidiMs { 0 };
     bool m_live { false }; // The last snapshot monitors an input
+    bool m_tunerShown { false }, m_tunerMute { false };
+    uint64_t m_tunerTrackId { 0 };
+    void updateTuner() noexcept;
     void publish() noexcept;
     static void Drain(std::vector<Take> &takes) noexcept;
     void drainMidi() noexcept;

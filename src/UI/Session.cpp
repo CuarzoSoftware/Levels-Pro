@@ -54,7 +54,7 @@ Session::Session() noexcept
         // the selected track only
         if (changes & (Project::Structure | Project::Regions | Project::Tempo | Project::Plugins | Project::Routing | Project::Notes | Project::Automation |
                        Project::Flex | Project::FlexAudio) ||
-            (changes & Project::Selection && settings.focusedMonitoring))
+            (changes & Project::Selection && (settings.focusedMonitoring || m_tunerShown)))
             publish();
 
         if (newRate)
@@ -99,7 +99,7 @@ Session::~Session() noexcept
 bool Session::startEngine() noexcept
 {
     const bool ok { engine.start(project.sampleRate(), settings.audio) };
-    engine.setMetronome(settings.metronome);
+    applyMetronome();
     publish();
     return ok;
 }
@@ -249,9 +249,47 @@ void Session::publish() noexcept
     }
 
     m_live = snap->live;
+    capture |= m_tunerShown && tunerTrack();
     engine.setCapture(capture);
+    updateTuner();
     engine.publish(std::move(snap));
     engine.setCycle(project.state().cycle, project.state().cycleStart, project.state().cycleEnd);
+}
+
+const Track *Session::tunerTrack() const noexcept
+{
+    const Track *t { project.track(project.selectedTrackId()) };
+    return t && t->recordsAudio() ? t : nullptr;
+}
+
+void Session::setTunerShown(bool shown) noexcept
+{
+    if (m_tunerShown == shown)
+        return;
+
+    m_tunerShown = shown;
+    publish(); // Opens the input device (or lets it go)
+    onTunerChanged.notify();
+}
+
+void Session::setTunerMute(bool mute) noexcept
+{
+    m_tunerMute = mute;
+    updateTuner();
+    onTunerChanged.notify();
+}
+
+void Session::updateTuner() noexcept
+{
+    const Track *t { m_tunerShown ? tunerTrack() : nullptr };
+    engine.setTuner(t ? t->input.index : -1, t && t->stereo, t && m_tunerMute);
+    const uint64_t id { t ? t->id : 0 };
+
+    if (id != m_tunerTrackId)
+    {
+        m_tunerTrackId = id;
+        onTunerChanged.notify();
+    }
 }
 
 bool Session::monitors(const Track &t) const noexcept
@@ -732,7 +770,15 @@ void Session::finishMidiTakes(std::vector<Take> &takes, std::vector<Project::Rec
 void Session::toggleMetronome() noexcept
 {
     settings.metronome = !settings.metronome;
-    engine.setMetronome(settings.metronome);
+    applyMetronome();
+}
+
+void Session::applyMetronome() noexcept
+{
+    const Settings &s { settings };
+    const bool on { s.metronome };
+    engine.setMetronome(on && (s.clickSimple || s.clickWhilePlaying), on && (s.clickSimple || (s.clickWhileRecording && !s.clickOnlyCountIn)));
+    engine.setClickGain(std::pow(10.f, s.clickVolumeDb / 20.f));
     settings.save();
     onTransportChanged.notify();
 }

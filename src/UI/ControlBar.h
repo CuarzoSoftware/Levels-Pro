@@ -74,7 +74,7 @@ private:
 /**
  * @brief The control bar: the Mixer's button, the transport, the LCD and the master volume.
  *
- * [ (library)(inspector)(?)(toolbar) (mixer)    (<<)(>>)(stop)(play)(rec)(cycle)  [ LCD ] (1234)(metronome)   (==master volume==o) (note pad) ]
+ * [ (library)(inspector)(?)(toolbar) (mixer)    (<<)(>>)(stop)(play)(rec)(cycle)  [ LCD ] (tuner)(1234⌄)(metronome⌄)   (==master volume==o) (note pad) ]
  */
 /**
  * @brief Logic's Varispeed, at the right of the LCD: the whole project played faster or slower
@@ -124,6 +124,8 @@ public:
 private:
     void sync() noexcept;
     void syncRecord() noexcept;
+    void showCountInMenu(const CZ::CZPointerButtonEvent &e) noexcept;
+    void showMetronomeMenu(const CZ::CZPointerButtonEvent &e) noexcept;
     Session &m_session;
 
     CZ::AKContainer m_leftBox { YGFlexDirectionRow, false, this };
@@ -146,6 +148,7 @@ private:
     Button m_cycle { Button::Icon::Cycle, &m_transportPlate };
     LCD m_lcd { m_session, &m_center };
     CZ::AKRoundSolidColor m_modesPlate;
+    Button m_tuner { Button::Icon::Tuner, &m_modesPlate };
     Button m_countIn { Button::Icon::CountIn, &m_modesPlate };
     Button m_metronome { Button::Icon::Metronome, &m_modesPlate };
     VarispeedControl m_varispeed { m_session, &m_center };

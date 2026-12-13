@@ -14,11 +14,11 @@ namespace LV
 
 /**
  * @brief The Project Settings window's content, like Logic's (File › Project Settings…, ⌥P): a
- *        toolbar of panes, General, Smart Tempo and Audio, with the project's properties. Unlike the Settings
+ *        toolbar of panes, General, Smart Tempo, Metronome and Audio, with the project's properties. Unlike the Settings
  *        window's, these are saved with the project, and changing them is an undo step (but the
  *        tempo and the time signature, as in the LCD).
  *
- * [       (≡) General   (♩) Smart Tempo   (speaker) Audio       ]
+ * [   (≡) General   (♩) Smart Tempo   (♩) Metronome   (speaker) Audio   ]
  *
  *        Tempo: [⌄ 120.0 ⌃] bpm            Sample Rate: [48 kHz      ⌃⌄]
  * Time Signature: [4 ⌃⌄] / [4 ⌃⌄]      Playback Volume: ----o---- [0.0] dB
@@ -31,7 +31,7 @@ namespace LV
 class ProjectSettingsView final : public Canvas
 {
 public:
-    enum class Pane { General, SmartTempo, Audio };
+    enum class Pane { General, SmartTempo, Metronome, Audio };
 
     ProjectSettingsView(Session &session, CZ::AKNode *parent) noexcept;
 
@@ -49,7 +49,8 @@ protected:
 private:
     struct Rects
     {
-        SkRect general, smartTempo, audio;                                     // The toolbar
+        SkRect general, smartTempo, metronome, audio;                          // The toolbar
+        SkRect simple, whileRecording, onlyCountIn, whilePlaying, clickVolume, clickValue; // Metronome
         SkRect tempoMode, follow;                                              // Smart Tempo
         SkRect tempo, tempoDown, tempoUp, sigNum, sigDen, keyRoot, keyMode;    // General
         SkRect end, endDown, endUp;
@@ -60,10 +61,11 @@ private:
     void select(Pane pane) noexcept;
     void dragVolume() noexcept;
     void setVolume(float db) noexcept;
+    void dragClickVolume() noexcept;
 
     Session &m_session;
     Pane m_pane { Pane::General };
-    bool m_draggingVolume { false };
+    bool m_draggingVolume { false }, m_draggingClick { false };
 };
 
 /// The Project Settings window (File › Project Settings…, ⌥P).

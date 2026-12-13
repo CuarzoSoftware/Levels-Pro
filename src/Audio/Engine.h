@@ -586,9 +586,32 @@ public:
     /// Takes up to @p max of the MIDI messages recorded (main thread). Returns how many.
     int readRecordedMidi(RecordedMidi *out, int max) noexcept;
 
-    /// The click, on every beat while playing (accented on bars).
-    void setMetronome(bool on) noexcept { m_metronome.store(on); }
+    /// The click, on every beat (accented on bars): while playing, and while recording (past the
+    /// count-in, which always clicks). Logic's Click While Playing and Click While Recording.
+    void setMetronome(bool playing, bool recording) noexcept { m_metronome.store(playing); m_clickRecording.store(recording); }
     bool metronome() const noexcept { return m_metronome.load(std::memory_order_relaxed); }
+    /// The click's level (linear, 1: as designed).
+    void setClickGain(float gain) noexcept { m_clickGain.store(gain, std::memory_order_relaxed); }
+
+    /* ------------------------------------------ Tuner ------------------------------------------ */
+
+    /**
+     * @brief Copies the device input @p input (and the next one when @p stereo, mixed) into the
+     *        tuner's ring, as process() reads it (-1: off). With @p mute that input is silenced
+     *        afterwards (Logic's Tuner's Mute: tune without being heard).
+     */
+    void setTuner(int input, bool stereo, bool mute) noexcept
+    {
+        m_tunerStereo.store(stereo, std::memory_order_relaxed);
+        m_tunerMute.store(mute, std::memory_order_relaxed);
+        m_tunerInput.store(input, std::memory_order_release);
+    }
+
+    static constexpr uint64_t TunerRingFrames { 1 << 14 };
+
+    /// The last @p frames (≤ TunerRingFrames / 2) the tuner got, oldest first (main thread).
+    /// Returns how many frames were written since the last call's (0: nothing new).
+    uint64_t readTuner(float *out, int frames) const noexcept;
     void stop() noexcept;
     bool running() const noexcept { return m_stream != nullptr; }
     int sampleRate() const noexcept { return m_rate; }
@@ -683,7 +706,16 @@ private:
     std::vector<float> m_inBuf;
     float *m_inBufs[MaxDeviceChannels] {};
 
-    std::atomic<bool> m_recording { false }, m_metronome { false };
+    std::atomic<bool> m_recording { false }, m_metronome { false }, m_clickRecording { false };
+    std::atomic<float> m_clickGain { 1.f };
+
+    // The tuner's tap of the input (see setTuner())
+    std::atomic<int> m_tunerInput { -1 };
+    std::atomic<bool> m_tunerStereo { false }, m_tunerMute { false };
+    std::unique_ptr<float[]> m_tunerRing { new float[TunerRingFrames] {} };
+    std::atomic<uint64_t> m_tunerWrite { 0 };
+    mutable uint64_t m_tunerRead { 0 };
+    void tapTuner(int frames) noexcept;
     std::atomic<int64_t> m_countIn { 0 }, m_countInTotal { 0 };
     std::atomic<int> m_inLate { 0 }; // m_inBacklog, for latency()
     int m_clickAge { -1 };

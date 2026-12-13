@@ -51,6 +51,16 @@ struct Settings
     bool countIn { false };      ///< Count in before recording
     int countInBars { 1 };       ///< 1 to 6
     bool metronome { false };    ///< The click while playing and recording
+    /* The metronome's menu (Logic's): Simple Mode clicks whenever the metronome is on; without it,
+       the three below say when */
+    bool clickSimple { true };
+    bool clickWhileRecording { true };
+    bool clickOnlyCountIn { false };   ///< While recording, only the count-in clicks
+    bool clickWhilePlaying { true };
+    float clickVolumeDb { 0.f };       ///< -40 … +6
+
+    /* The Tuner (control bar) */
+    double tunerReference { 440.0 };   ///< A4, in Hz: 410 … 470 (Logic's Reference Tuning)
 
     /* Automation (like Logic's Settings › Automation) */
     enum class MoveAutomation { Never, Always, Ask };

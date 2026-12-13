@@ -21,7 +21,7 @@ namespace LV
 class Button final : public CZ::AKRoundSolidColor
 {
 public:
-    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Editors, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar, Record, Metronome, CountIn, Automation, Catch, Link, NotePad, Flex, GlobalTracks };
+    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Editors, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar, Record, Metronome, CountIn, Automation, Catch, Link, NotePad, Flex, GlobalTracks, Tuner };
 
     Button(const std::string &label, CZ::AKNode *parent = nullptr) noexcept;
     Button(Icon icon, CZ::AKNode *parent = nullptr) noexcept;
@@ -45,6 +45,11 @@ public:
     /// A right press (a menu of options, like the Global Tracks button's): unset, nothing.
     std::function<void(const CZ::CZPointerButtonEvent &e)> onRightPress;
 
+    /// A ⌄ at the button's right (Logic's metronome and count-in buttons): a press on it, or a
+    /// right press anywhere, calls this (its menu) instead of clicking. Unset: no caret.
+    void setMenu(std::function<void(const CZ::CZPointerButtonEvent &e)> menu) noexcept;
+    static constexpr float CaretWidth { 13.f };
+
 protected:
     void pointerEnterEvent(const CZ::CZPointerEnterEvent &e) override;
     void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
@@ -65,6 +70,7 @@ private:
 
     void init() noexcept;
     void update() noexcept;
+    std::function<void(const CZ::CZPointerButtonEvent &e)> m_menu;
     void updateRadius() noexcept;
 
     Icon m_icon { Icon::None };

@@ -14,6 +14,7 @@
 #include <UI/Session.h>
 #include <UI/SettingsWindow.h>
 #include <UI/ProjectSettings.h>
+#include <UI/Tuner.h>
 #include <UI/UndoHistory.h>
 #include <UI/MixerWindow.h>
 #include <UI/NotePad.h>
@@ -155,6 +156,7 @@ private:
     bool m_notePadShown { false };
     void openUndoHistory();
     void openMixerWindow();
+    void toggleTuner();
 
     /*
      * Screensets (Logic's): layouts of the window, saved with the project and recalled with the
@@ -283,6 +285,7 @@ private:
     std::unique_ptr<ProjectSettingsWindow> m_projectSettings;
     std::unique_ptr<UndoHistoryWindow> m_undoHistory;
     std::unique_ptr<MixerWindow> m_mixerWindow; ///< Window › Mixer (the Mixer in a window of its own)
+    std::unique_ptr<TunerWindow> m_tuner;       ///< The control bar's Tuner
     std::unique_ptr<MusicalTyping> m_typing;
     std::string m_status; ///< What the worker is doing, shown in the title
     float m_splitStartHeight { 0.f };
