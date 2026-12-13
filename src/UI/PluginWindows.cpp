@@ -589,7 +589,13 @@ PluginWindow::~PluginWindow() noexcept
 
 bool PluginWindow::createEditor() noexcept
 {
+    // An effect's slot holds the plug-in itself; an instrument's, the instrument playing it
     auto plugin { std::dynamic_pointer_cast<PluginInstance>(m_plugin) };
+
+    if (!plugin)
+        if (const auto instrument { std::dynamic_pointer_cast<Instrument>(m_plugin) })
+            plugin = instrument->plugin();
+
     m_controls.setVisible(false);
 
     if (!plugin)

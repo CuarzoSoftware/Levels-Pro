@@ -369,6 +369,7 @@ public:
     bool loadState(const std::vector<uint8_t> &state) override { return m_plugin->loadState(state); }
     bool idle() override { return m_plugin->idle(); }
     uint32_t latency() const noexcept override { return m_plugin->latency(); }
+    std::shared_ptr<PluginInstance> plugin() const noexcept override { return m_plugin; }
 
 protected:
     void process(const NoteEvent *events, int count, float *left, float *right, int frames) noexcept override

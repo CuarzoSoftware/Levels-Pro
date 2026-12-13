@@ -45,6 +45,9 @@ public:
     /// Frames its sound comes late (a CLAP instrument's latency).
     virtual uint32_t latency() const noexcept { return 0; }
 
+    /// The CLAP plug-in it plays (a CLAP instrument's), for its extensions: its own user interface.
+    virtual std::shared_ptr<PluginInstance> plugin() const noexcept { return nullptr; }
+
     /* ---------------------------------- Live notes (any thread) -------------------------------- */
 
     /// Plays (velocity > 0) or stops (0) a key on the next block rendered.
