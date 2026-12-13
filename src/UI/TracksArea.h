@@ -3,12 +3,15 @@
 
 #include <UI/Session.h>
 #include <UI/ToolKind.h>
+#include <UI/WaveCache.h>
+#include <UI/Widgets/TileLayer.h>
 #include <map>
 #include <optional>
 #include <tuple>
 #include <UI/Widgets/Controls.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
+#include <CZ/AK/Nodes/AKSubScene.h>
 #include <CZ/AK/Nodes/AKText.h>
 #include <CZ/AK/Nodes/AKTextInput.h>
 #include <CZ/Core/CZLinearAnimation.h>
@@ -261,11 +264,25 @@ private:
  * With the pointer: click selects (Shift adds), drag moves (to other tracks too; Alt copies), the
  * left and right edges resize, the right edge of the name strip loops. Everything snaps to the grid unless Ctrl is held. Regions never
  * overlap on a track: what a moved region covers is cut away when it's dropped.
+ *
+ * Drawn in tiles (see TileLayer): scrolling moves them, drawing only those coming into view.
+ * What changes as it goes (what's being recorded, the tools' outlines, help tags, files dragged
+ * over it) is drawn by an overlay over them.
  */
-class Workspace final : public Canvas
+class Workspace final : public TileLayer
 {
 public:
     Workspace(Session &session, CZ::AKNode *parent) noexcept;
+
+    /// The content changed: drawn again (the tiles in view and the overlay).
+    void redraw() noexcept;
+
+    /// Only what the overlay shows changed.
+    void redrawOverlay() noexcept { m_overlay.redraw(); }
+
+    /// The view scrolled or zoomed (Session::onViewChanged): the tiles move, or with another zoom
+    /// are drawn again.
+    void viewChanged() noexcept;
 
     /// The index of the track whose lane is at @p y (may be past the last one), -1 above the first.
     int trackAt(float y) const noexcept;
@@ -298,7 +315,7 @@ public:
     std::function<void(uint64_t regionId, const SkRect &nameRect)> onRenameRegion;
 
 protected:
-    void draw(SkCanvas &c, const SkSize &size) override;
+    void drawTile(SkCanvas &c, const SkRect &rect) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
     void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
     void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
@@ -338,6 +355,27 @@ private:
                       int64_t start, int64_t skip, int64_t frames, int64_t end, bool live);
     void drawDropPreview(SkCanvas &c, float width);
     std::vector<DropRegion> m_dropPreview;
+    WaveCache m_waves; ///< The regions' waveforms, drawn once per zoom and height
+
+    /// What the tiles show of the view's size @p size, as if it were scrolled to them.
+    void drawContent(SkCanvas &c, const SkSize &size);
+    /// Over the tiles: what changes as it goes.
+    void drawOverlay(SkCanvas &c, const SkSize &size);
+    /// Whether the overlay shows something (to draw it again when the view scrolls).
+    bool overlayActive() const noexcept;
+
+    class Overlay final : public Canvas
+    {
+    public:
+        Overlay(Workspace &workspace) noexcept;
+        Workspace &workspace;
+        bool drawn { false }; ///< It showed something when last drawn
+    protected:
+        void draw(SkCanvas &c, const SkSize &size) override;
+    };
+
+    Overlay m_overlay { *this };
+    double m_tilesZoom { 0.0 }; ///< The zoom the tiles were drawn at
     void beginDrag() noexcept;
     void updateDrag() noexcept;
     void endDrag() noexcept;
@@ -391,7 +429,7 @@ private:
     struct FolderStrip { SkRect triangle, menu; };
     FolderStrip folderStrip(const SkRect &regionRect) const noexcept;
     /// A source's waveform from frame @p from to @p to, its frame 0 at @p x0 (clipped to the view).
-    void drawWave(SkCanvas &c, const Source &source, double x0, int64_t from, int64_t to, float mid, float amp, SkColor color, float width);
+    void drawWave(SkCanvas &c, const std::shared_ptr<const Source> &source, double x0, int64_t from, int64_t to, float mid, float amp, SkColor color, float width);
     /// A take folder's body: what it plays, each section's take, lines where they meet.
     void drawComp(SkCanvas &c, const Region &folder, float top, float bottom, SkColor color, float width);
     /// A track's take lanes: each open folder's takes, the parts in its comp in color.
@@ -560,6 +598,9 @@ private:
     void rebuildHeaders() noexcept;
     void syncHeaders() noexcept;
     void applyScroll() noexcept;
+    /// Only the headers in view are in the list (and a margin, and the one being edited or
+    /// dragged): with many tracks, scrolling lays out and renders a handful, not all of them.
+    void updateVisibleHeaders() noexcept;
     void updatePlayhead() noexcept;
     int64_t m_caughtAt { -1 }; // Where the playhead was the last time (Catch: moved, it's followed)
 
@@ -623,16 +664,20 @@ private:
     Button m_add { Button::Icon::Plus, &m_headerToolbar };
     CZ::AKContainer m_headersClip { YGFlexDirectionColumn, true, &m_left };
     CZ::AKContainer m_headersList { YGFlexDirectionColumn, false, &m_headersClip };
+    std::vector<std::unique_ptr<CZ::AKSubScene>> m_headerScenes; // Declared before the headers: destroyed after them
     std::vector<std::unique_ptr<TrackHeader>> m_headers;
     std::vector<std::unique_ptr<AutoRow>> m_subHeaders; ///< The headers of the tracks' automation sub-lanes
     std::vector<std::tuple<uint64_t, size_t, bool>> m_headersShown; ///< Each track, its sub-lanes shown and whether it has take lanes, as the headers were made
     std::vector<std::unique_ptr<TakeLanesHeader>> m_takeHeaders;
+    std::vector<std::vector<CZ::AKNode*>> m_trackRows; ///< Each track's header, take lanes header and sub-lane headers, in order
+    size_t m_rowsFrom { 0 }, m_rowsTo { 0 };            ///< The tracks whose rows are in the list
 
     CZ::AKSolidColor m_divider { Theme::Divider, &m_body };
 
     // Right: the ruler over the workspace, the playhead over both
     CZ::AKContainer m_right { YGFlexDirectionColumn, true, &m_body };
     Ruler m_ruler { m_session, &m_right };
+    double m_rulerX { -1.0 }, m_rulerZoom { -1.0 }; ///< The view the ruler was drawn for
     Workspace m_workspace { m_session, &m_right };
     PlayheadMarker m_playhead { &m_right };
     double m_playheadX { -1e9 };

@@ -132,6 +132,7 @@ void LCD::Digits::draw(SkCanvas &c, const SkSize &)
 void LCD::draw(SkCanvas &c, const SkSize &s)
 {
     FillRRect(c, SkRect::MakeWH(s.width(), s.height()), 6.f, LcdBackground);
+    setOpaque(6.f);
     const SkFont big { BigFont() }, mid { Font(14.f, Weight::Regular) }, caption { Font(7.f, Weight::Medium) };
     char buf[16];
 

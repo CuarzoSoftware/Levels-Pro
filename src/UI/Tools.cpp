@@ -1,3 +1,4 @@
+#include <UI/Widgets/Controls.h>
 #include <UI/Tools.h>
 #include <CZ/Marco/Roles/MHelpTag.h>
 #include <UI/Theme.h>
@@ -354,6 +355,13 @@ std::shared_ptr<RImage> LV::SwatchImage(SkColor color)
         p.setAntiAlias(true);
         p.setColor(color);
         c.drawRoundRect(SkRect::MakeLTRB(size * 0.1f, size * 0.1f, size * 0.9f, size * 0.9f), size * 0.18f, size * 0.18f, p);
+    });
+}
+
+std::shared_ptr<RImage> LV::TrackIconImage(int kind, SkColor color)
+{
+    return MenuImage((uint64_t(2 + kind) << 32) | color, [kind, color](SkCanvas &c, float size){
+        TrackIcon::Draw(c, SkSize::Make(size, size), TrackIcon::Kind(kind), color);
     });
 }
 

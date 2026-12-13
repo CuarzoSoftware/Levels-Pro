@@ -36,23 +36,89 @@ float MeterPosition(float db) noexcept
 
 /* -------------------------------------------- Button ------------------------------------------- */
 
-Button::Button(const std::string &label, AKNode *parent) noexcept : Canvas(parent), m_label(label)
+Button::Button(const std::string &label, AKNode *parent) noexcept :
+    AKRoundSolidColor(SK_ColorTRANSPARENT, 4, parent),
+    m_text(label, this),
+    m_glyph(*this)
 {
-    layout().setFlexShrink(0.f);
+    init();
 }
 
-Button::Button(Icon icon, AKNode *parent) noexcept : Canvas(parent), m_icon(icon)
+Button::Button(Icon icon, AKNode *parent) noexcept :
+    AKRoundSolidColor(SK_ColorTRANSPARENT, 4, parent),
+    m_icon(icon),
+    m_text("", this),
+    m_glyph(*this)
+{
+    init();
+}
+
+void Button::init() noexcept
 {
     layout().setFlexShrink(0.f);
+    layout().setFlexDirection(YGFlexDirectionRow);
+    layout().setJustifyContent(YGJustifyCenter);
+    layout().setAlignItems(YGAlignCenter);
+    setStrokeWidth(0);
+
+    SkRegion empty;
+    m_text.setInputRegion(&empty);
+    m_text.enableReplaceImageColor(true);
+    m_text.setVisible(m_icon == Icon::None);
+    setFont(11.f, Weight::Medium);
+
+    // The icon covers the button (its drawing is centered in it)
+    m_glyph.setInputRegion(&empty);
+    m_glyph.layout().setPositionType(YGPositionTypeAbsolute);
+    m_glyph.layout().setWidthPercent(100.f);
+    m_glyph.layout().setHeightPercent(100.f);
+    m_glyph.setVisible(m_icon != Icon::None);
+    updateRadius();
+    update();
+}
+
+Button::Glyph::Glyph(Button &button) noexcept : Canvas(&button), m_button(button) {}
+
+void Button::setFont(float size, Theme::Weight weight) noexcept
+{
+    m_text.setFontFamilies({ SkString("Inter") });
+    m_text.setFontStyle(SkFontStyle(int(weight), SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+    m_text.setFontSize(size);
+}
+
+void Button::updateRadius() noexcept
+{
+    const Int32 r { Int32(std::round(m_radius)) };
+    const Int32 left { m_joinLeft ? 0 : r }, right { m_joinRight ? 0 : r };
+    setBorderRadius(CZBorderRadius(left, right, right, left));
+}
+
+void Button::update() noexcept
+{
+    SkColor bg { m_on ? m_onColor : m_off };
+
+    // Transparent buttons (the control bar's) show a fill only when hovered
+    if (m_enabled && !m_on && SkColorGetA(bg) == 0)
+        bg = m_pressed ? PlateActive : m_hover ? PlateHover : bg;
+    else if (m_enabled && m_pressed)
+        bg = Mix(0xFF000000, bg, 0.18f);
+    else if (m_enabled && m_hover)
+        bg = Mix(0xFFFFFFFF, bg, 0.10f);
+
+    setBackgroundColor(bg);
+    const SkColor glyph { !m_enabled ? GlyphDisabled : m_on ? m_glyphOn : m_glyphOff };
+    m_text.setColor(glyph);
+
+    if (m_glyph.color != glyph)
+    {
+        m_glyph.color = glyph;
+        m_glyph.redraw();
+    }
 }
 
 void Button::setLabel(const std::string &label) noexcept
 {
-    if (m_label == label)
-        return;
-
-    m_label = label;
-    redraw();
+    m_text.setText(label);
 }
 
 void Button::setOn(bool on) noexcept
@@ -61,7 +127,7 @@ void Button::setOn(bool on) noexcept
         return;
 
     m_on = on;
-    redraw();
+    update();
 }
 
 void Button::setEnabled(bool enabled) noexcept
@@ -70,27 +136,21 @@ void Button::setEnabled(bool enabled) noexcept
         return;
 
     m_enabled = enabled;
-    redraw();
+    update();
 }
 
 void Button::setColors(SkColor off, SkColor on) noexcept
 {
-    if (m_off == off && m_onColor == on)
-        return;
-
     m_off = off;
     m_onColor = on;
-    redraw();
+    update();
 }
 
 void Button::setGlyphColors(SkColor off, SkColor on) noexcept
 {
-    if (m_glyphOff == off && m_glyphOn == on)
-        return;
-
     m_glyphOff = off;
     m_glyphOn = on;
-    redraw();
+    update();
 }
 
 static void DrawIcon(SkCanvas &c, Button::Icon icon, float cx, float cy, SkColor color)
@@ -317,57 +377,35 @@ static void DrawIcon(SkCanvas &c, Button::Icon icon, float cx, float cy, SkColor
     }
 }
 
-void Button::draw(SkCanvas &c, const SkSize &s)
+void Button::Glyph::draw(SkCanvas &c, const SkSize &s)
 {
-    SkColor bg { m_on ? m_onColor : m_off };
-
-    // Transparent buttons (the control bar's) show a plate only when hovered
-    if (m_enabled && !m_on && SkColorGetA(bg) == 0)
-        bg = m_pressed ? PlateActive : m_hover ? PlateHover : bg;
-    else if (m_enabled && m_pressed)
-        bg = Mix(0xFF000000, bg, 0.18f);
-    else if (m_enabled && m_hover)
-        bg = Mix(0xFFFFFFFF, bg, 0.10f);
-
-    // A raised plate in its color (the shadow takes the bottom point)
-    if (SkColorGetA(bg) != 0)
-        DrawPlate(c, SkRect::MakeWH(s.width(), s.height() - 1.f), bg, m_radius, m_joinLeft, m_joinRight);
-
-    const SkColor glyph { !m_enabled ? GlyphDisabled : m_on ? m_glyphOn : m_glyphOff };
-
-    if (m_icon != Icon::None)
-        DrawIcon(c, m_icon, s.width() * 0.5f, s.height() * 0.5f, glyph);
-    else
-    {
-        const SkFont font { Font(m_fontSize, m_weight) };
-        DrawText(c, m_label, s.width() * 0.5f, CenterBaseline(font, 0.f, s.height()), font, glyph, Align::Center);
-    }
+    DrawIcon(c, m_button.m_icon, s.width() * 0.5f, s.height() * 0.5f, color);
 }
 
 void Button::pointerEnterEvent(const CZPointerEnterEvent &e)
 {
-    Canvas::pointerEnterEvent(e);
+    AKRoundSolidColor::pointerEnterEvent(e);
     m_hover = true;
-    redraw();
+    update();
 }
 
 void Button::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
-    Canvas::pointerLeaveEvent(e);
+    AKRoundSolidColor::pointerLeaveEvent(e);
     m_hover = m_pressed = false;
-    redraw();
+    update();
 }
 
 void Button::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKRoundSolidColor::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT || !m_enabled)
         return;
 
     const bool wasPressed { m_pressed };
     m_pressed = e.pressed;
-    redraw();
+    update();
 
     if (!e.pressed && wasPressed)
         onClick.notify();
@@ -417,10 +455,8 @@ void Knob::draw(SkCanvas &c, const SkSize &s)
 
     SkPaint cap;
     cap.setAntiAlias(true);
+    cap.setColor(PanCap);
     const float capR { d * 0.5f - ring - 1.f };
-    const SkPoint pts[2] { { cx, cy - capR }, { cx, cy + capR } };
-    const SkColor colors[2] { Mix(0xFFFFFFFF, PanCap, 0.12f), Mix(0xFF000000, PanCap, 0.08f) };
-    cap.setShader(SkGradientShader::MakeLinear(pts, colors, nullptr, 2, SkTileMode::kClamp));
     c.drawCircle(cx, cy, capR, cap);
 
     // The pointer line, turning with the value
@@ -529,24 +565,10 @@ void Fader::draw(SkCanvas &c, const SkSize &s)
     // Groove
     FillRRect(c, SkRect::MakeXYWH(cx - 1.5f, CapHeight * 0.5f - 4.f, 3.f, s.height() - CapHeight + 8.f), 1.5f, Well);
 
-    // Cap: brushed silver, a dark line across its middle, a soft shadow below
+    // Cap: flat silver, a dark line across its middle
     const float y { YForValue(m_value, s.height()) };
     const SkRect cap { SkRect::MakeXYWH(cx - CapWidth * 0.5f, y - CapHeight * 0.5f, CapWidth, CapHeight) };
-    FillRRect(c, cap.makeOffset(0.f, 2.f).makeOutset(0.5f, 0.5f), 3.f, 0x50000000);
-
-    SkPaint p;
-    p.setAntiAlias(true);
-    const SkPoint pts[2] { { 0.f, cap.top() }, { 0.f, cap.bottom() } };
-    const SkColor colors[] { 0xFFCBCFD1, 0xFFA5A7A7, 0xFF7B7C7C, 0xFFA0A1A1, 0xFFA5A7A7, 0xFFCED2D3, 0xFF8D8E8E };
-    const SkScalar stops[] { 0.f, 0.12f, 0.30f, 0.48f, 0.54f, 0.90f, 1.f };
-    p.setShader(SkGradientShader::MakeLinear(pts, colors, stops, 7, SkTileMode::kClamp));
-    c.drawRRect(SkRRect::MakeRectXY(cap, 2.f, 2.f), p);
-
-    // Grip lines and the center line
-    for (int i = -3; i <= 3; i++)
-        if (i != 0)
-            FillRect(c, SkRect::MakeXYWH(cap.left() + 1.f, y + float(i) * 4.f, CapWidth - 2.f, 0.5f), 0x30000000);
-
+    FillRRect(c, cap, 2.f, FaderCap);
     FillRect(c, SkRect::MakeXYWH(cap.left(), y - 1.f, CapWidth, 2.f), 0xFF414141);
 }
 
@@ -832,9 +854,36 @@ void TrackIcon::setKind(Kind kind) noexcept
     redraw();
 }
 
-TrackIcon::Kind TrackIcon::KindOf(const Track &t) noexcept
+static constexpr const char *KindNames[] { "waveform", "keyboard", "drums", "stack", "microphone", "guitar", "bass", "synth", "strings", "brass", "speaker" };
+static constexpr const char *KindTitles[] { "Waveform", "Keyboard", "Drums", "Stack", "Microphone", "Guitar", "Bass", "Synthesizer", "Strings", "Brass", "Speaker" };
+static_assert(std::size(KindNames) == size_t(TrackIcon::Kind::Count) && std::size(KindTitles) == size_t(TrackIcon::Kind::Count));
+
+const char *TrackIcon::Name(Kind kind) noexcept
 {
-    if (t.folder())
+    return kind < Kind::Count ? KindNames[size_t(kind)] : "";
+}
+
+const char *TrackIcon::Title(Kind kind) noexcept
+{
+    return kind < Kind::Count ? KindTitles[size_t(kind)] : "";
+}
+
+TrackIcon::Kind TrackIcon::FromName(const std::string &name) noexcept
+{
+    for (size_t i = 0; i < size_t(Kind::Count); i++)
+        if (name == KindNames[i])
+            return Kind(i);
+
+    return Kind::Count;
+}
+
+TrackIcon::Kind TrackIcon::KindOf(const Track &t, bool stackMain) noexcept
+{
+    // Chosen for it
+    if (const Kind chosen { FromName(t.icon) }; chosen != Kind::Count)
+        return chosen;
+
+    if (stackMain || t.folder())
         return Kind::Stack; // A summing stack's main track too (an aux: its views know it)
 
     if (!t.instrumentTrack())
@@ -845,14 +894,54 @@ TrackIcon::Kind TrackIcon::KindOf(const Track &t) noexcept
 
 void TrackIcon::draw(SkCanvas &c, const SkSize &s)
 {
-    // A dark tile with a picture in the track's color
-    FillRRect(c, SkRect::MakeWH(s.width(), s.height()), std::min(5.f, s.height() * 0.2f), 0xFF2B3440);
-    const SkColor light { Mix(0xFFFFFFFF, m_color, 0.25f) };
+    Draw(c, s, m_kind, m_color);
+}
+
+// A guitar (or a bass: a longer neck, a slimmer body), diagonal: its body at the bottom left
+static void DrawGuitar(SkCanvas &c, const SkSize &s, SkColor light, bool bass) noexcept
+{
+    constexpr SkColor Dark { 0xFF2B3440 };
+    const float u { std::min(s.width(), s.height() * 1.25f) }; // The drawing's scale
+    c.save();
+    c.translate(s.width() * 0.5f, s.height() * 0.5f);
+    c.rotate(45.f);
+
     SkPaint p;
     p.setAntiAlias(true);
     p.setColor(light);
 
-    if (m_kind == Kind::Keyboard)
+    // From the bottom (+y) up: body, neck, headstock
+    const float bodyR { u * (bass ? 0.15f : 0.17f) }, upperR { bodyR * 0.78f };
+    const float bodyY { u * (bass ? 0.22f : 0.18f) }, upperY { bodyY - bodyR * 1.15f };
+    c.drawCircle(0.f, bodyY, bodyR, p);
+    c.drawCircle(0.f, upperY, upperR, p);
+
+    const float neckW { u * 0.055f }, neckTop { -u * (bass ? 0.46f : 0.40f) };
+    c.drawRect(SkRect::MakeLTRB(-neckW * 0.5f, neckTop, neckW * 0.5f, upperY), p);
+    c.drawRoundRect(SkRect::MakeLTRB(-neckW * 0.9f, neckTop - u * 0.08f, neckW * 0.9f, neckTop + u * 0.01f), neckW * 0.4f, neckW * 0.4f, p);
+
+    SkPaint hole { p };
+    hole.setColor(Dark);
+
+    if (bass)
+        c.drawRect(SkRect::MakeLTRB(-bodyR * 0.45f, bodyY - bodyR * 0.15f, bodyR * 0.45f, bodyY + bodyR * 0.1f), hole); // Pickup
+    else
+        c.drawCircle(0.f, upperY + upperR * 0.35f, upperR * 0.42f, hole); // Sound hole
+
+    c.drawRect(SkRect::MakeLTRB(-bodyR * 0.5f, bodyY + bodyR * 0.45f, bodyR * 0.5f, bodyY + bodyR * 0.58f), hole); // Bridge
+    c.restore();
+}
+
+void TrackIcon::Draw(SkCanvas &c, const SkSize &s, Kind kind, SkColor color) noexcept
+{
+    // A dark tile with a picture in the track's color
+    FillRRect(c, SkRect::MakeWH(s.width(), s.height()), std::min(5.f, s.height() * 0.2f), 0xFF2B3440);
+    const SkColor light { Mix(0xFFFFFFFF, color, 0.25f) };
+    SkPaint p;
+    p.setAntiAlias(true);
+    p.setColor(light);
+
+    if (kind == Kind::Keyboard)
     {
         // Two octaves' worth of keys: white ones in the light color, black ones dark over them
         const SkRect keys { SkRect::MakeLTRB(s.width() * 0.14f, s.height() * 0.24f, s.width() * 0.86f, s.height() * 0.76f) };
@@ -874,7 +963,7 @@ void TrackIcon::draw(SkCanvas &c, const SkSize &s)
         return;
     }
 
-    if (m_kind == Kind::Stack)
+    if (kind == Kind::Stack)
     {
         // Three layers, one over the other
         const float w { std::min(s.width() * 0.56f, s.height() * 1.1f) }, h { w * 0.22f }, cx { s.width() * 0.5f };
@@ -888,7 +977,7 @@ void TrackIcon::draw(SkCanvas &c, const SkSize &s)
         {
             const float top { s.height() * 0.24f + float(i) * h * 0.9f };
             const SkRect layer { SkRect::MakeLTRB(cx - w * 0.5f, top, cx + w * 0.5f, top + h * 1.4f) };
-            p.setColor(Mix(0xFFFFFFFF, m_color, 0.25f + 0.2f * float(i)));
+            p.setColor(Mix(0xFFFFFFFF, color, 0.25f + 0.2f * float(i)));
             c.drawRRect(SkRRect::MakeRectXY(layer, 2.f, 2.f), p);
             c.drawRRect(SkRRect::MakeRectXY(layer, 2.f, 2.f), edge);
         }
@@ -896,7 +985,7 @@ void TrackIcon::draw(SkCanvas &c, const SkSize &s)
         return;
     }
 
-    if (m_kind == Kind::Drums)
+    if (kind == Kind::Drums)
     {
         // A snare drum seen from the side: the top head, the shell, two sticks
         const float cx { s.width() * 0.5f }, rw { std::min(s.width() * 0.3f, s.height() * 0.62f) }, rh { rw * 0.32f };
@@ -904,7 +993,7 @@ void TrackIcon::draw(SkCanvas &c, const SkSize &s)
         c.drawRect(SkRect::MakeLTRB(cx - rw, top, cx + rw, bottom), p);
         c.drawOval(SkRect::MakeLTRB(cx - rw, bottom - rh, cx + rw, bottom + rh), p);
         SkPaint head { p };
-        head.setColor(Mix(0xFFFFFFFF, m_color, 0.6f));
+        head.setColor(Mix(0xFFFFFFFF, color, 0.6f));
         c.drawOval(SkRect::MakeLTRB(cx - rw, top - rh, cx + rw, top + rh), head);
         SkPaint stick { p };
         stick.setStyle(SkPaint::kStroke_Style);
@@ -912,6 +1001,131 @@ void TrackIcon::draw(SkCanvas &c, const SkSize &s)
         stick.setStrokeCap(SkPaint::kRound_Cap);
         c.drawLine(cx - rw * 0.9f, s.height() * 0.12f, cx - rw * 0.1f, top - rh * 0.2f, stick);
         c.drawLine(cx + rw * 0.9f, s.height() * 0.12f, cx + rw * 0.1f, top - rh * 0.2f, stick);
+        return;
+    }
+
+    constexpr SkColor Dark { 0xFF2B3440 };
+    const float m { std::min(s.width(), s.height()) };
+    const float cx { s.width() * 0.5f }, cy { s.height() * 0.5f };
+
+    if (kind == Kind::Microphone)
+    {
+        // A studio microphone: the capsule (its grille lines dark), the holder's arc, the stand
+        const SkRect capsule { SkRect::MakeLTRB(cx - m * 0.13f, s.height() * 0.12f, cx + m * 0.13f, s.height() * 0.56f) };
+        c.drawRoundRect(capsule, m * 0.13f, m * 0.13f, p);
+        SkPaint grille { p };
+        grille.setColor(Dark);
+        grille.setStrokeWidth(std::max(1.f, m * 0.025f));
+
+        for (int i = 1; i <= 3; i++)
+        {
+            const float y { capsule.top() + capsule.height() * 0.18f * float(i) + capsule.height() * 0.05f };
+            c.drawLine(capsule.left() + m * 0.04f, y, capsule.right() - m * 0.04f, y, grille);
+        }
+
+        SkPaint line { p };
+        line.setStyle(SkPaint::kStroke_Style);
+        line.setStrokeWidth(std::max(1.2f, m * 0.05f));
+        line.setStrokeCap(SkPaint::kRound_Cap);
+        const SkRect arc { SkRect::MakeLTRB(cx - m * 0.2f, s.height() * 0.3f, cx + m * 0.2f, s.height() * 0.66f) };
+        c.drawArc(arc, 0.f, 180.f, false, line);
+        c.drawLine(cx, arc.bottom(), cx, s.height() * 0.84f, line);
+        c.drawLine(cx - m * 0.14f, s.height() * 0.84f, cx + m * 0.14f, s.height() * 0.84f, line);
+        return;
+    }
+
+    if (kind == Kind::Guitar || kind == Kind::Bass)
+    {
+        DrawGuitar(c, s, light, kind == Kind::Bass);
+        return;
+    }
+
+    if (kind == Kind::Synth)
+    {
+        // A synthesizer: a panel with three knobs over a row of keys
+        const SkRect body { SkRect::MakeLTRB(s.width() * 0.12f, s.height() * 0.2f, s.width() * 0.88f, s.height() * 0.8f) };
+        c.drawRoundRect(body, m * 0.05f, m * 0.05f, p);
+        SkPaint dark { p };
+        dark.setColor(Dark);
+        const float panelBottom { body.top() + body.height() * 0.42f };
+
+        for (int i = 0; i < 3; i++)
+            c.drawCircle(body.left() + body.width() * (0.25f + 0.25f * float(i)), (body.top() + panelBottom) * 0.5f, m * 0.055f, dark);
+
+        // The keys: dark gaps between white ones, short black ones over them
+        const SkRect keys { SkRect::MakeLTRB(body.left() + m * 0.04f, panelBottom, body.right() - m * 0.04f, body.bottom() - m * 0.04f) };
+        constexpr int White { 7 };
+        const float w { keys.width() / float(White) };
+        dark.setStrokeWidth(1.f);
+
+        for (int i = 1; i < White; i++)
+            c.drawLine(keys.left() + w * float(i), keys.top(), keys.left() + w * float(i), keys.bottom(), dark);
+
+        for (int i : { 1, 2, 4, 5, 6 })
+            c.drawRect(SkRect::MakeXYWH(keys.left() + w * float(i) - w * 0.3f, keys.top(), w * 0.6f, keys.height() * 0.55f), dark);
+
+        return;
+    }
+
+    if (kind == Kind::Strings)
+    {
+        // A violin, diagonal, and its bow across it
+        c.save();
+        c.translate(cx, cy);
+        c.rotate(-40.f);
+        const float u { std::min(s.width(), s.height() * 1.25f) };
+        c.drawOval(SkRect::MakeLTRB(-u * 0.13f, u * 0.02f, u * 0.13f, u * 0.3f), p);
+        c.drawOval(SkRect::MakeLTRB(-u * 0.11f, -u * 0.18f, u * 0.11f, u * 0.06f), p);
+        SkPaint dark { p };
+        dark.setColor(Dark);
+        c.drawOval(SkRect::MakeLTRB(-u * 0.085f, u * 0.0f, -u * 0.06f, u * 0.08f), dark);  // f-holes
+        c.drawOval(SkRect::MakeLTRB(u * 0.06f, u * 0.0f, u * 0.085f, u * 0.08f), dark);
+        c.drawRect(SkRect::MakeLTRB(-u * 0.025f, -u * 0.42f, u * 0.025f, -u * 0.16f), p); // Neck
+        c.drawCircle(0.f, -u * 0.44f, u * 0.035f, p);                                      // Scroll
+        c.restore();
+
+        SkPaint bow { p };
+        bow.setStyle(SkPaint::kStroke_Style);
+        bow.setStrokeWidth(std::max(1.f, m * 0.035f));
+        bow.setStrokeCap(SkPaint::kRound_Cap);
+        c.drawLine(s.width() * 0.2f, s.height() * 0.2f, s.width() * 0.8f, s.height() * 0.8f, bow);
+        return;
+    }
+
+    if (kind == Kind::Brass)
+    {
+        // A trumpet, sideways: the mouthpiece at the left, three valves, the bell flaring at the right
+        SkPaint tube { p };
+        tube.setStyle(SkPaint::kStroke_Style);
+        tube.setStrokeWidth(std::max(1.2f, m * 0.06f));
+        tube.setStrokeCap(SkPaint::kRound_Cap);
+        const float y { s.height() * 0.56f };
+        c.drawLine(s.width() * 0.14f, y, s.width() * 0.66f, y, tube);
+        c.drawRoundRect(SkRect::MakeLTRB(s.width() * 0.3f, y, s.width() * 0.6f, s.height() * 0.76f), m * 0.08f, m * 0.08f, tube); // The loop
+
+        for (int i = 0; i < 3; i++)
+            c.drawRect(SkRect::MakeXYWH(s.width() * (0.34f + 0.09f * float(i)), s.height() * 0.3f, m * 0.055f, y - s.height() * 0.3f), p);
+
+        SkPathBuilder bell;
+        bell.moveTo(s.width() * 0.62f, y - m * 0.04f);
+        bell.quadTo(s.width() * 0.78f, y - m * 0.06f, s.width() * 0.88f, y - m * 0.2f);
+        bell.lineTo(s.width() * 0.88f, y + m * 0.2f);
+        bell.quadTo(s.width() * 0.78f, y + m * 0.06f, s.width() * 0.62f, y + m * 0.04f);
+        bell.close();
+        c.drawPath(bell.detach(), p);
+        return;
+    }
+
+    if (kind == Kind::Speaker)
+    {
+        // A speaker cabinet: a tweeter over a woofer
+        const SkRect box { SkRect::MakeLTRB(cx - m * 0.24f, s.height() * 0.12f, cx + m * 0.24f, s.height() * 0.88f) };
+        c.drawRoundRect(box, m * 0.05f, m * 0.05f, p);
+        SkPaint dark { p };
+        dark.setColor(Dark);
+        c.drawCircle(cx, box.top() + box.height() * 0.24f, m * 0.08f, dark);
+        c.drawCircle(cx, box.top() + box.height() * 0.64f, m * 0.17f, dark);
+        c.drawCircle(cx, box.top() + box.height() * 0.64f, m * 0.06f, p);
         return;
     }
 

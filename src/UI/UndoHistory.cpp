@@ -57,6 +57,7 @@ int UndoHistoryView::rowAt(float y) const noexcept
 void UndoHistoryView::draw(SkCanvas &c, const SkSize &s)
 {
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), ListBackground);
+    setOpaque();
     const SkFont font { Font(12.f) }, time { Font(11.f) };
     const int rows { int(m_steps.size()) + 1 }; // The project as it was, then the steps
 

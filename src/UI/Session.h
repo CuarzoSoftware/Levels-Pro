@@ -42,6 +42,7 @@ struct MenuItem
     bool enabled { true }, checked { false };
     std::shared_ptr<CZ::RImage> icon; ///< Before the title (the Tool menu's tools)
     std::string shortcut;             ///< At the end, its key
+    std::vector<MenuItem> submenu;    ///< Not empty: it opens these while hovered (run isn't used)
 };
 
 /**
@@ -91,16 +92,24 @@ public:
 
     /* ---------------------------------------- Recording ---------------------------------------- */
 
+    /// The audio recorded from an input so far. Shared by the takes of the tracks recording the
+    /// same input (in the same format): recorded and saved once, a file for all of them.
+    struct TakeAudio
+    {
+        explicit TakeAudio(int channels) noexcept : samples { channels } {}
+        RecordedAudio samples;
+        std::vector<std::pair<float, float>> peaks; ///< Lowest and highest sample of each TakeBlock frames
+    };
+
     /// What's being recorded on a track: what the audio thread passed so far. Audio, or the
     /// notes played on a software instrument track (midi).
     struct Take
     {
         uint64_t trackId { 0 };
-        std::shared_ptr<RecordBuffer> buffer;
-        std::vector<float> data[2];
-        std::vector<std::pair<float, float>> peaks; ///< Lowest and highest sample of each TakeBlock frames
+        std::shared_ptr<RecordBuffer> buffer;       ///< Shared by the tracks recording the same input (see TakeAudio)
+        std::shared_ptr<TakeAudio> audio;           ///< Shared along with buffer
         int64_t start { -1 };                       ///< On the timeline (-1: nothing yet)
-        int64_t frames() const noexcept { return int64_t(data[0].size()); }
+        int64_t frames() const noexcept { return audio ? audio->samples.frames() : 0; }
 
         // MIDI
         struct LiveNote

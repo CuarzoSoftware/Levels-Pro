@@ -734,6 +734,31 @@ void Project::renameTrack(uint64_t id, const std::string &name)
     changed(Structure);
 }
 
+void Project::setTrackLook(const std::vector<uint64_t> &ids, int color, const std::string *icon)
+{
+    std::vector<Track*> which;
+
+    for (uint64_t id : ids)
+        if (Track *t { track(id) }; t && ((color >= 0 && t->color != color) || (icon && t->icon != *icon)))
+            which.push_back(t);
+
+    if (which.empty())
+        return;
+
+    pushUndo();
+
+    for (Track *t : which)
+    {
+        if (color >= 0)
+            t->color = color % ColorCount;
+
+        if (icon)
+            t->icon = *icon;
+    }
+
+    changed(Structure);
+}
+
 void Project::moveTrack(uint64_t id, int toIndex)
 {
     // A track among the tracks, an aux among the auxes
@@ -3400,6 +3425,8 @@ bool Project::save(const fs::path &path, std::string &error)
             jt.set("stackOpen", false);
 
         jt.set("color", t.color);
+        if (!t.icon.empty())
+            jt.set("icon", t.icon);
         jt.set("gainDb", double(t.gainDb));
         jt.set("pan", double(t.pan));
         jt.set("mute", t.mute);
@@ -3536,6 +3563,8 @@ bool Project::save(const fs::path &path, std::string &error)
         Json ja { Json::Object() };
         ja.set("name", a.name);
         ja.set("color", a.color);
+        if (!a.icon.empty())
+            ja.set("icon", a.icon);
         ja.set("gainDb", double(a.gainDb));
         ja.set("pan", double(a.pan));
         ja.set("mute", a.mute);
@@ -3748,6 +3777,7 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
 
         t.stackOpen = jt["stackOpen"].boolean(true);
         t.color = std::clamp(int(jt["color"].number()), 0, ColorCount - 1);
+        t.icon = jt["icon"].string("");
         t.gainDb = std::clamp(float(jt["gainDb"].number()), MinGainDb, MaxGainDb);
         t.pan = std::clamp(float(jt["pan"].number()), -1.f, 1.f);
         t.mute = jt["mute"].boolean();
@@ -3911,6 +3941,7 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
         a.kind = Track::Kind::Aux;
         a.name = ja["name"].string("Aux");
         a.color = std::clamp(int(ja["color"].number()), 0, ColorCount - 1);
+        a.icon = ja["icon"].string("");
         a.gainDb = std::clamp(float(ja["gainDb"].number()), MinGainDb, MaxGainDb);
         a.pan = std::clamp(float(ja["pan"].number()), -1.f, 1.f);
         a.mute = ja["mute"].boolean();

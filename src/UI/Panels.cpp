@@ -316,6 +316,7 @@ void QuickHelpView::setHelp(const HelpText &help) noexcept
 void QuickHelpView::draw(SkCanvas &c, const SkSize &s)
 {
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), QuickHelpBackground);
+    setOpaque();
     const SkFont caption { Font(10.f, Weight::Semibold) }, title { Font(12.f, Weight::Semibold) }, body { Font(11.f) };
     constexpr float Pad { 10.f };
     DrawText(c, "QUICK HELP", Pad, 16.f, caption, TextTertiary);

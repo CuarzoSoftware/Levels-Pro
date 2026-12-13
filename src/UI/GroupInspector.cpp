@@ -133,6 +133,7 @@ void GroupInspector::draw(SkCanvas &c, const SkSize &s)
         return;
 
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), PanelBackground);
+    setOpaque();
     FillRect(c, SkRect::MakeWH(s.width(), TitleHeight), PanelHeader);
     FillRect(c, SkRect::MakeXYWH(0.f, s.height() - 1.f, s.width(), 1.f), Divider);
 

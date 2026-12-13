@@ -244,6 +244,7 @@ struct Track
     Route input { Route::Device, 0 }; ///< Audio tracks: what they record. Auxes: the bus they play
     Route output { Route::Master, 0 };
     int color { 0 };        ///< Index into the track color palette
+    std::string icon;       ///< Its icon's name (see TrackIcon::Names), empty: the one of its kind
     float gainDb { 0.f };   ///< MinGainDb … MaxGainDb
     float pan { 0.f };      ///< -1 … 1
     bool mute { false }, solo { false };
@@ -609,6 +610,12 @@ public:
     Track &addTrack(const std::string &name = {}, Track::Kind kind = Track::Kind::Audio, const std::string &patch = {});
     void removeTrack(uint64_t id);
     void renameTrack(uint64_t id, const std::string &name);
+
+    /**
+     * @brief Sets the color (index into the palette; -1 keeps it) and the icon (its name, see
+     *        Track::icon; nullptr keeps it) of tracks @p ids, as one undo step.
+     */
+    void setTrackLook(const std::vector<uint64_t> &ids, int color, const std::string *icon);
     /// Moves a track to @p toIndex among the tracks (an aux: among the auxes). One undo step.
     void moveTrack(uint64_t id, int toIndex);
 

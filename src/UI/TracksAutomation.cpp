@@ -288,6 +288,7 @@ void AutoRow::draw(SkCanvas &c, const SkSize &s)
     if (m_sub >= 0)
     {
         FillRect(c, SkRect::MakeWH(s.width(), s.height()), AutoSubLane);
+        setOpaque();
         FillRect(c, SkRect::MakeXYWH(0.f, s.height() - 1.f, s.width(), 1.f), HeaderSeparator);
 
         // Remove (a filled ⊗) and add (⊕), while the pointer is over it
@@ -754,7 +755,9 @@ void Workspace::drawAutomation(SkCanvas &c, const Track &track, const AutoTarget
         {
             const float y { std::round(valueY(v, lane)) + 0.5f };
             FillRect(c, SkRect::MakeLTRB(0.f, y - 0.5f, width, y + 0.5f), AutoEmptyLine);
-            DrawText(c, p.autoText(track, target, v), 6.f, y - 4.f, labelFont, SkColorSetA(AutoDisabled, 0xB0));
+
+            // Its value at the project's start (drawn in tiles: at the view's left, each would have it)
+            DrawText(c, p.autoText(track, target, v), float(m_session.frameToX(0)) + 6.f, y - 4.f, labelFont, SkColorSetA(AutoDisabled, 0xB0));
         }
 
         c.restore();
@@ -794,11 +797,11 @@ void Workspace::drawAutomation(SkCanvas &c, const Track &track, const AutoTarget
         SkPathBuilder &seg { line };
         const bool white { a.selected && b.selected };
 
-        if (white)
-            selectedSegments.moveTo(ax, ay);
-
         if (step)
         {
+            if (white)
+                selectedSegments.moveTo(ax, ay);
+
             seg.lineTo(bx, ay);
             seg.lineTo(bx, by);
 
@@ -807,23 +810,43 @@ void Workspace::drawAutomation(SkCanvas &c, const Track &track, const AutoTarget
                 selectedSegments.lineTo(bx, ay);
                 selectedSegments.lineTo(bx, by);
             }
+
+            continue;
         }
-        else if (std::abs(a.curve) > 1e-3f && bx - ax > 2.f)
+
+        // The part in view: where the segment crosses the view's ends (just outside it), its value
+        // there. Clamping its points' x alone would tilt it (it's drawn in tiles, whose ends are
+        // in view)
+        const double xa { m_session.frameToX(a.frame) }, xb { m_session.frameToX(b.frame) };
+        const double t0 { xb > xa && xa < -16.0 ? (-16.0 - xa) / (xb - xa) : 0.0 };
+        const double t1 { xb > xa && xb > double(width) + 16.0 ? (double(width) + 16.0 - xa) / (xb - xa) : 1.0 };
+        const bool curved { std::abs(a.curve) > 1e-3f };
+        const auto at { [&](double t) {
+            const float shape { curved ? AutoBend(float(t), a.curve) : float(t) };
+            return SkPoint::Make(float(xa + (xb - xa) * t), valueY(a.value + (b.value - a.value) * shape, lane));
+        } };
+
+        const SkPoint start { at(t0) };
+        seg.lineTo(start);
+
+        if (white)
+            selectedSegments.moveTo(start);
+
+        // A curve: a vertex every few pixels
+        const float shown { float((xb - xa) * (t1 - t0)) };
+        const int steps { curved && shown > 2.f ? std::clamp(int(shown / 3.f), 4, 256) : 1 };
+
+        for (int k = 1; k <= steps; k++)
         {
-            // A curve: a vertex every few pixels
-            const int steps { std::clamp(int((bx - ax) / 3.f), 4, 256) };
+            const SkPoint q { at(t0 + (t1 - t0) * double(k) / double(steps)) };
+            seg.lineTo(q);
 
-            for (int k = 1; k <= steps; k++)
-            {
-                const float t { float(k) / float(steps) };
-                const SkPoint q { ax + (bx - ax) * t, valueY(a.value + (b.value - a.value) * AutoBend(t, a.curve), lane) };
-                seg.lineTo(q);
-
-                if (white)
-                    selectedSegments.lineTo(q);
-            }
+            if (white)
+                selectedSegments.lineTo(q);
         }
-        else
+
+        // Past the view: on to the next point (out of view)
+        if (t1 < 1.0)
         {
             seg.lineTo(bx, by);
 

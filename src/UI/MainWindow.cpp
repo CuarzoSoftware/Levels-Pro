@@ -55,6 +55,7 @@ Splitter::Splitter(AKNode *parent) noexcept : Canvas(parent)
 void Splitter::draw(SkCanvas &c, const SkSize &size)
 {
     Theme::FillRect(c, SkRect::MakeWH(size.width(), size.height()), Theme::PaneBar);
+    setOpaque();
     Theme::FillRect(c, SkRect::MakeWH(size.width(), 1.f), Theme::Divider);
     Theme::FillRect(c, SkRect::MakeXYWH(0.f, size.height() - 1.f, size.width(), 1.f), Theme::Divider);
 
@@ -212,8 +213,29 @@ MainWindow::MainWindow() noexcept :
         if (what == "tool-menu-left" || what == "tool-menu-cmd" || what == "tool-menu-right")
             showToolMenu(what == "tool-menu-left" ? ToolSlot::Left : what == "tool-menu-cmd" ? ToolSlot::Command : ToolSlot::Right, event);
         else if (what == "track-menu")
-            showMenu({ "new-track", "new-audio-track", "new-instrument-track", "duplicate-track", "duplicate-track-content", "-", "rename-track", "delete-track", "-",
-                       "create-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-", "toggle-automation", "-", "import" }, event);
+        {
+            std::vector<MenuItem> items { commandItems({ "new-track", "new-audio-track", "new-instrument-track", "duplicate-track", "duplicate-track-content", "-",
+                                                         "rename-track", "delete-track", "-" }) };
+
+            // Its color and icon, nested (Logic's track header menu has them too)
+            if (session.project.selectedTrack())
+            {
+                MenuItem color { "Track Color" };
+                color.submenu = trackColorItems();
+                items.push_back(std::move(color));
+                MenuItem icon { "Track Icon" };
+                icon.submenu = trackIconItems();
+                items.push_back(std::move(icon));
+                items.push_back({});
+            }
+
+            for (MenuItem &item : commandItems({ "create-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-", "toggle-automation", "-", "import" }))
+                items.push_back(std::move(item));
+
+            showItems(items, event);
+        }
+        else if (what == "track-icon-menu")
+            showTrackIconMenu(event);
         else if (what == "region-menu" || what == "workspace-menu")
             showMenu(contextMenu(what == "region-menu"), event);
         else if (what == "tool-region-menu" || what == "tool-workspace-menu")
@@ -443,6 +465,8 @@ void MainWindow::addCommands()
         session.project.addTrack({}, Track::Kind::Instrument);
     });
     add("rename-track", "Rename Track", "⇧Return", KEY_ENTER, ShiftKey, [this]{ m_tracks.renameSelectedTrack(); }, hasTrack);
+    add("track-color", "Track Color…", "⌥C", KEY_C, AltKey, [this]{ showTrackColorMenu(nullptr); }, hasTrack);
+    add("track-icon", "Track Icon…", "", 0, None, [this]{ showTrackIconMenu(nullptr); }, hasTrack);
     const auto canDuplicate { [&p]{ const Track *t { p.selectedTrack() }; return t && p.trackIndex(t->id) >= 0 && !p.stackMain(*t); } }; // Not an aux nor a stack
 
     // Track stacks (Logic's): of the selected tracks
@@ -1129,7 +1153,7 @@ void MainWindow::buildMenuBar()
         { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "project-settings", "settings", "-", "close" } },
         { "Edit", { "undo", "redo", "undo-history", "delete-undo-history", "-", "cut", "copy", "paste", "delete", "select-all", "-", "split", "join", "repeat", "loop", "mute-regions", "-", "tool-menu", "-",
                     "quantize", "transpose-up", "transpose-down", "octave-up", "octave-down" } },
-        { "Track", { "new-track", "new-audio-track", "new-instrument-track", "duplicate-track", "duplicate-track-content", "-", "rename-track", "delete-track", "-",
+        { "Track", { "new-track", "new-audio-track", "new-instrument-track", "duplicate-track", "duplicate-track-content", "-", "rename-track", "track-color", "track-icon", "delete-track", "-",
                      "create-stack", "create-folder-stack", "create-summing-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-",
                      "track-plugin", "-", "track-up", "track-down" } },
         { "Navigate", { "play", "return", "rewind", "forward", "-", "cycle", "cycle-regions" } },
@@ -1384,24 +1408,35 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
     m_menu.clear();
     m_menu.onKey = std::exchange(m_menuKeys, {});
 
-    for (const MenuItem &item : items)
-    {
-        if (item.title.empty())
+    // Submenus nested in it (MMenu::addMenu()), as deep as they go
+    const std::function<void(MMenu &, const std::vector<MenuItem> &)> fill { [this, &fill](MMenu &menu, const std::vector<MenuItem> &list){
+        for (const MenuItem &item : list)
         {
-            m_menu.addDivider();
-            continue;
+            if (item.title.empty())
+            {
+                menu.addDivider();
+                continue;
+            }
+
+            if (!item.submenu.empty())
+            {
+                fill(menu.addMenu(item.title, item.enabled), item.submenu);
+                continue;
+            }
+
+            auto run { item.run };
+            MMenuAction &action { menu.addAction(item.title, [this, run]{ if (run) later(run); }, item.enabled && item.run) };
+            action.setChecked(item.checked);
+
+            if (item.icon)
+                action.setIcon(item.icon);
+
+            if (!item.shortcut.empty())
+                action.setShortcut(item.shortcut);
         }
+    } };
 
-        auto run { item.run };
-        MMenuAction &action { m_menu.addAction(item.title, [this, run]{ if (run) later(run); }, item.enabled && item.run) };
-        action.setChecked(item.checked);
-
-        if (item.icon)
-            action.setIcon(item.icon);
-
-        if (!item.shortcut.empty())
-            action.setShortcut(item.shortcut);
-    }
+    fill(m_menu, items);
 
     // Where: a point at the pointer, or the node's rect (it opens below it). In the window's
     // coordinates, set directly: a node moved now isn't laid out until the next frame
@@ -1440,6 +1475,73 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
         m_menu.popup(*anchor, grab.get());
         m_menu.setAnchorRect(rect);
     });
+}
+
+void MainWindow::showTrackColorMenu(const CZInputEvent *event)
+{
+    if (const auto items { trackColorItems() }; !items.empty())
+        showItems(items, event);
+}
+
+void MainWindow::showTrackIconMenu(const CZInputEvent *event)
+{
+    if (const auto items { trackIconItems() }; !items.empty())
+        showItems(items, event);
+}
+
+std::vector<MenuItem> MainWindow::trackColorItems()
+{
+    const std::vector<uint64_t> ids { session.project.selectedTrackIds() };
+    const Track *t { session.project.selectedTrack() };
+
+    if (ids.empty() || !t)
+        return {};
+
+    // The palette's colors, the one of the selected track checked (Logic's Colors)
+    std::vector<MenuItem> items;
+
+    for (int k = 0; k < Theme::ColorCount; k++)
+    {
+        MenuItem item { "Color " + std::to_string(k + 1), [this, ids, k]{ session.project.setTrackLook(ids, k, nullptr); } };
+        item.checked = t->color == k;
+        item.icon = SwatchImage(Theme::ColorsFull[k]);
+        items.push_back(std::move(item));
+    }
+
+    return items;
+}
+
+std::vector<MenuItem> MainWindow::trackIconItems()
+{
+    const std::vector<uint64_t> ids { session.project.selectedTrackIds() };
+    const Track *t { session.project.selectedTrack() };
+
+    if (ids.empty() || !t)
+        return {};
+
+    // The one of its kind (what it had before one was chosen), then every icon, in its color
+    const SkColor color { Theme::ColorsFull[t->color % Theme::ColorCount] };
+    const TrackIcon::Kind shown { TrackIcon::KindOf(*t, session.project.stackMain(*t)) };
+    std::vector<MenuItem> items;
+
+    Track automatic { *t };
+    automatic.icon.clear();
+    MenuItem byKind { "Automatic", [this, ids]{ const std::string none; session.project.setTrackLook(ids, -1, &none); } };
+    byKind.checked = t->icon.empty();
+    byKind.icon = TrackIconImage(int(TrackIcon::KindOf(automatic, session.project.stackMain(*t))), color);
+    items.push_back(std::move(byKind));
+    items.push_back({});
+
+    for (int k = 0; k < int(TrackIcon::Kind::Count); k++)
+    {
+        const TrackIcon::Kind kind { TrackIcon::Kind(k) };
+        MenuItem item { TrackIcon::Title(kind), [this, ids, kind]{ const std::string name { TrackIcon::Name(kind) }; session.project.setTrackLook(ids, -1, &name); } };
+        item.checked = !t->icon.empty() && shown == kind;
+        item.icon = TrackIconImage(k, color);
+        items.push_back(std::move(item));
+    }
+
+    return items;
 }
 
 std::vector<std::string> MainWindow::contextMenu(bool region)

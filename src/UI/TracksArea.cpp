@@ -337,7 +337,7 @@ void TrackHeader::sync() noexcept
     setColor(CZAdaptiveColor(selected ? HeaderSelected : Header));
     m_number.setText(std::to_string(m_session.project.trackIndex(m_id) + 1));
     m_icon.setColor(ColorsFull[t->color % ColorCount]);
-    m_icon.setKind(m_session.project.stackMain(*t) ? TrackIcon::Kind::Stack : TrackIcon::KindOf(*t));
+    m_icon.setKind(TrackIcon::KindOf(*t, m_session.project.stackMain(*t)));
 
     if (!m_renaming)
         m_name.setText(t->name);
@@ -556,6 +556,7 @@ void Ruler::draw(SkCanvas &c, const SkSize &s)
     const Project &p { m_session.project };
     FillRect(c, SkRect::MakeWH(s.width(), RulerUpperHeight), RulerUpper);
     FillRect(c, SkRect::MakeLTRB(0.f, RulerUpperHeight, s.width(), s.height()), RulerLower);
+    setOpaque();
     FillRect(c, SkRect::MakeXYWH(0.f, RulerUpperHeight, s.width(), 1.f), RulerSeparator);
 
     // The cycle strip
@@ -760,8 +761,67 @@ static void DrawLoopPointer(SkCanvas &c, float size)
     c.drawCircle(center.x() + radius * std::cos(start), center.y() + radius * std::sin(start), 0.9f, dot);
 }
 
-Workspace::Workspace(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+Workspace::Overlay::Overlay(Workspace &workspace) noexcept : Canvas(&workspace), workspace(workspace)
 {
+    static const SkRegion noInput;
+    setInputRegion(&noInput); // The workspace gets the pointer
+    layout().setPositionType(YGPositionTypeAbsolute);
+    layout().setPosition(YGEdgeLeft, 0.f);
+    layout().setPosition(YGEdgeTop, 0.f);
+    layout().setWidthPercent(100.f);
+    layout().setHeightPercent(100.f);
+}
+
+void Workspace::Overlay::draw(SkCanvas &c, const SkSize &size)
+{
+    drawn = workspace.overlayActive();
+
+    if (drawn)
+        workspace.drawOverlay(c, size);
+    else
+        setInvisible(); // Nothing over the tiles: the scene skips it
+}
+
+void Workspace::redraw() noexcept
+{
+    invalidate();
+    m_overlay.redraw();
+}
+
+void Workspace::viewChanged() noexcept
+{
+    if (m_session.pxPerSecond != m_tilesZoom)
+        redraw();
+    else if (overlayActive() || m_overlay.drawn)
+        m_overlay.redraw();
+
+    setOrigin(m_session.scrollX, m_session.scrollY);
+}
+
+bool Workspace::overlayActive() const noexcept
+{
+    return !m_session.takes().empty() || !m_dropPreview.empty() || !m_session.marquee.empty() ||
+           m_toolDrag != ToolDrag::None || m_helpTag.has_value() || m_autoDrag != AutoDrag::None;
+}
+
+void Workspace::drawTile(SkCanvas &c, const SkRect &rect)
+{
+    // The content is drawn as the view would show it scrolled to the tile
+    const double sx { m_session.scrollX }, sy { m_session.scrollY };
+    m_session.scrollX = rect.x();
+    m_session.scrollY = rect.y();
+    m_tilesZoom = m_session.pxPerSecond;
+    c.save();
+    c.translate(rect.x(), rect.y());
+    drawContent(c, SkSize::Make(rect.width(), rect.height()));
+    c.restore();
+    m_session.scrollX = sx;
+    m_session.scrollY = sy;
+}
+
+Workspace::Workspace(Session &session, AKNode *parent) noexcept : TileLayer(parent), m_session(session)
+{
+    setOrigin(m_session.scrollX, m_session.scrollY);
     QuickHelp::SetDynamic(this, [this]() -> HelpText {
         if (AutoHit a; autoLaneAt(pointerPos(), a))
         {
@@ -912,7 +972,7 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
 
     // The waveform: for each column of pixels, the lowest and highest sample that falls in it
     const float waveTop { rect.top() + RegionNameStrip }, waveBottom { rect.bottom() - 2.f };
-    const float mid { (waveTop + waveBottom) * 0.5f }, amp { (waveBottom - waveTop) * 0.5f };
+    const float amp { (waveBottom - waveTop) * 0.5f };
     const int first { int(std::floor(std::max(x0d, 0.0))) }, last { int(std::ceil(std::min(x1d, double(width)))) };
 
     if (r.midi && content && waveBottom - waveTop > 4.f && last > first)
@@ -921,51 +981,12 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
         drawComp(c, r, waveTop, waveBottom, muted ? Mix(pale, fill.getColor(), 0.55f) : pale, width);
     else if (r.source && content && amp > 2.f && last > first)
     {
+        // From the cache: where the source's frame 0 is, or for a reversed region, where its
+        // last shown frame mirrors to
         const double framesPerPx { double(m_session.project.sampleRate()) / m_session.pxPerSecond };
-        std::vector<SkPoint> top, bottom;
-        top.reserve(size_t(last - first));
-        bottom.reserve(size_t(last - first));
-
-        for (int px = first; px < last; px++)
-        {
-            // Frames of the source under this column
-            const double f0 { (double(px) - x0d) * framesPerPx + double(r.offset) };
-            int64_t s { std::max(r.offset, int64_t(f0)) };
-            int64_t e { std::min(r.offset + r.length, std::max(s + 1, int64_t(f0 + framesPerPx))) };
-
-            // Played backwards: the mirror of it
-            if (r.reverse)
-            {
-                const int64_t end { r.offset + r.length };
-                std::tie(s, e) = std::make_pair(end - (e - r.offset), end - (s - r.offset));
-            }
-
-            if (s >= e)
-                continue;
-
-            float mn, mx;
-            r.source->peak(s, e, mn, mx);
-            top.push_back({ float(px), mid - std::clamp(mx, -1.f, 1.f) * amp - 0.5f });
-            bottom.push_back({ float(px), mid - std::clamp(mn, -1.f, 1.f) * amp + 0.5f });
-        }
-
-        if (top.size() > 1)
-        {
-            SkPathBuilder path;
-            path.moveTo(top.front());
-
-            for (size_t i = 1; i < top.size(); i++)
-                path.lineTo(top[i]);
-
-            for (size_t i = bottom.size(); i-- > 0; )
-                path.lineTo(bottom[i]);
-
-            path.close();
-            SkPaint wave;
-            wave.setAntiAlias(true);
-            wave.setColor(muted || repetition ? Mix(pale, fill.getColor(), 0.55f) : pale);
-            c.drawPath(path.detach(), wave);
-        }
+        const double origin { r.reverse ? x0d + double(r.offset + r.length) / framesPerPx : x0d - double(r.offset) / framesPerPx };
+        m_waves.draw(c, r.source, origin, r.reverse, r.offset, r.offset + r.length, waveTop, waveBottom,
+                     muted || repetition ? Mix(pale, fill.getColor(), 0.55f) : pale, framesPerPx);
     }
 
     if (content && !repetition)
@@ -973,15 +994,19 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
 
     // Name (a muted region's after a dot, as in Logic). A take folder's after its disclosure
     // triangle, with what plays, and its Take Folder menu's button at its end
-    if (!repetition && rect.width() > 24.f)
+    // From the region's own ends, not where the view cuts it: drawn in tiles (see TileLayer), each
+    // would put them at its own edges
+    const SkRect whole { SkRect::MakeLTRB(float(std::max(x0d, -1e7)), rect.top(), float(std::min(x1d, 1e7)), rect.bottom()) };
+
+    if (!repetition && whole.width() > 24.f)
     {
         const SkFont font { Font(10.5f, Weight::Medium) };
         const SkColor ink { r.selected ? 0xFF10202E : 0xFFFFFCF2 };
-        float tx { std::max(rect.left(), 0.f) + 5.f }, right { rect.right() - 4.f };
+        float tx { whole.left() + 5.f }, right { whole.right() - 4.f };
 
         if (r.takeFolder())
         {
-            const FolderStrip strip { folderStrip(rect) };
+            const FolderStrip strip { folderStrip(whole) };
             const SkRect &tri { strip.triangle };
             SkPathBuilder arrow;
             const float cx { tri.centerX() }, cy { tri.centerY() };
@@ -1100,7 +1125,7 @@ void Workspace::setDropPreview(std::vector<DropRegion> regions) noexcept
         return;
 
     m_dropPreview = std::move(regions);
-    redraw();
+    redrawOverlay();
 }
 
 void Workspace::drawDropPreview(SkCanvas &c, float width)
@@ -1194,7 +1219,7 @@ void Workspace::drawTakePass(SkCanvas &c, const Session::Take &take, float laneY
 
     // The waveform, from the take's overview (a block of samples per entry)
     const float waveTop { rect.top() + RegionNameStrip }, waveBottom { rect.bottom() - 2.f };
-    const float mid { (waveTop + waveBottom) * 0.5f }, amp { (waveBottom - waveTop) * 0.5f };
+    const float amp { (waveBottom - waveTop) * 0.5f };
     const double framesPerPx { double(m_session.project.sampleRate()) / m_session.pxPerSecond };
     const int first { int(std::floor(std::max(x0d, 0.0))) }, last { int(std::ceil(std::min(m_session.frameToX(start + frames), double(width)))) };
 
@@ -1232,49 +1257,38 @@ void Workspace::drawTakePass(SkCanvas &c, const Session::Take &take, float laneY
             c.drawRRect(SkRRect::MakeRectXY(note, thick * 0.3f, thick * 0.3f), dash);
         }
     }
-    else if (amp > 2.f && last > first && !take.peaks.empty())
+    else if (amp > 2.f && last > first && take.audio && !take.audio->peaks.empty())
     {
-        std::vector<SkPoint> top, bottom;
-
-        for (int px = first; px < last; px++)
+        // From the cache: tiles of what's recorded, only the last one drawn again as it grows.
+        // The take's frame 0 is skip frames before the pass's start
+        class TakeData final : public WaveCache::Data
         {
-            const double f0 { (double(px) - x0d) * framesPerPx + double(skip) };
-            const size_t b0 { size_t(std::max(0.0, f0) / Session::TakeBlock) };
-            const size_t b1 { std::min({ take.peaks.size(), size_t(skip + frames) / Session::TakeBlock + 1,
-                                         std::max(b0 + 1, size_t((f0 + framesPerPx) / Session::TakeBlock)) }) };
-
-            if (b0 >= b1)
-                continue;
-
-            float mn { 0.f }, mx { 0.f };
-
-            for (size_t b = b0; b < b1; b++)
+        public:
+            explicit TakeData(const std::shared_ptr<Session::TakeAudio> &a) noexcept : peaks { a->peaks }
             {
-                mn = std::min(mn, take.peaks[b].first);
-                mx = std::max(mx, take.peaks[b].second);
+                owner = a;
+                frames = std::min(a->samples.frames(), int64_t(a->peaks.size()) * Session::TakeBlock);
             }
 
-            top.push_back({ float(px), mid - std::clamp(mx, -1.f, 1.f) * amp - 0.5f });
-            bottom.push_back({ float(px), mid - std::clamp(mn, -1.f, 1.f) * amp + 0.5f });
-        }
+            void peak(int64_t start, int64_t end, float &min, float &max) const noexcept override
+            {
+                const size_t b0 { size_t(start / Session::TakeBlock) };
+                // Every block the frames touch (rounded down, columns would skip parts of blocks)
+                const size_t b1 { std::min(peaks.size(), std::max(b0 + 1, size_t((end + Session::TakeBlock - 1) / Session::TakeBlock))) };
+                min = max = 0.f;
 
-        if (top.size() > 1)
-        {
-            SkPathBuilder path;
-            path.moveTo(top.front());
+                for (size_t b = b0; b < b1; b++)
+                {
+                    min = std::min(min, peaks[b].first);
+                    max = std::max(max, peaks[b].second);
+                }
+            }
 
-            for (size_t i = 1; i < top.size(); i++)
-                path.lineTo(top[i]);
+            const std::vector<std::pair<float, float>> &peaks;
+        };
 
-            for (size_t i = bottom.size(); i-- > 0; )
-                path.lineTo(bottom[i]);
-
-            path.close();
-            SkPaint wave;
-            wave.setAntiAlias(true);
-            wave.setColor(pale);
-            c.drawPath(path.detach(), wave);
-        }
+        m_waves.draw(c, TakeData { take.audio }, x0d - double(skip) / framesPerPx, false, skip, skip + frames,
+                     waveTop, waveBottom, pale, framesPerPx);
     }
 
     if (rect.width() > 24.f)
@@ -1350,7 +1364,7 @@ void Workspace::drawStackOverview(SkCanvas &c, const Track &main, float laneY, f
     c.restore();
 }
 
-void Workspace::draw(SkCanvas &c, const SkSize &s)
+void Workspace::drawContent(SkCanvas &c, const SkSize &s)
 {
     const Project &p { m_session.project };
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), Theme::Workspace);
@@ -1392,12 +1406,19 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
         }
     }
 
+    // Each track's top, added up as they go (trackTop() adds them up from the first)
+    double top { -m_session.scrollY };
+
     for (size_t i = 0; i < tracks.size(); i++)
     {
         const float h { p.laneHeight(tracks[i]) };
-        const float y { float(p.trackTop(int(i)) - m_session.scrollY) };
+        const float y { float(top) };
+        top += p.trackSpan(tracks[i]);
 
-        if (h <= 0.f || y > s.height() || y + p.trackSpan(tracks[i]) < 0.f)
+        if (y > s.height())
+            break;
+
+        if (h <= 0.f || float(top) < 0.f)
             continue;
 
         FillRect(c, SkRect::MakeXYWH(0.f, y + h - 1.f, s.width(), 1.f), LaneSeparator);
@@ -1457,6 +1478,33 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
         }
     }
 
+    // The automation of the tracks' lanes, over their regions
+    double autoTop { 0.0 };
+
+    if (p.autoView())
+        for (size_t i = 0; i < tracks.size(); i++)
+        {
+            const float h { p.laneHeight(tracks[i]) };
+            const float y { float(autoTop - m_session.scrollY) };
+            autoTop += p.trackSpan(tracks[i]);
+
+            if (y <= s.height() && y + h >= 0.f && !tracks[i].autoDisplayOff)
+                drawAutomation(c, tracks[i], tracks[i].autoShown, { int(i), -1, -1, y, h }, s.width(), true);
+        }
+
+    // The cycle's ends, down the workspace
+    if (const auto &st { p.state() }; st.cycle && st.cycleEnd > st.cycleStart)
+        for (const int64_t f : { st.cycleStart, st.cycleEnd })
+            FillRect(c, SkRect::MakeXYWH(float(std::round(m_session.frameToX(f))), 0.f, 1.f, s.height()), SkColorSetA(CycleYellow, 0x90));
+
+    m_waves.trim();
+}
+
+void Workspace::drawOverlay(SkCanvas &c, const SkSize &s)
+{
+    const Project &p { m_session.project };
+    const auto &tracks { p.tracks() };
+
     // What's being recorded
     for (const Session::Take &take : m_session.takes())
     {
@@ -1471,26 +1519,12 @@ void Workspace::draw(SkCanvas &c, const SkSize &s)
 
     drawDropPreview(c, s.width());
 
-    // The automation of the tracks' lanes, over their regions
-    if (p.autoView())
-        for (size_t i = 0; i < tracks.size(); i++)
-        {
-            const float h { p.laneHeight(tracks[i]) };
-            const float y { float(p.trackTop(int(i)) - m_session.scrollY) };
-
-            if (y <= s.height() && y + h >= 0.f && !tracks[i].autoDisplayOff)
-                drawAutomation(c, tracks[i], tracks[i].autoShown, { int(i), -1, -1, y, h }, s.width(), true);
-        }
-
-    // The cycle's ends, down the workspace
-    if (const auto &st { p.state() }; st.cycle && st.cycleEnd > st.cycleStart)
-        for (const int64_t f : { st.cycleStart, st.cycleEnd })
-            FillRect(c, SkRect::MakeXYWH(float(std::round(m_session.frameToX(f))), 0.f, 1.f, s.height()), SkColorSetA(CycleYellow, 0x90));
-
     drawToolOverlay(c, s);
 
     if (p.autoView())
         drawAutoHelpTag(c, s);
+
+    m_waves.trim();
 }
 
 Workspace::Hit Workspace::hitTest(const SkPoint &p) noexcept
@@ -1549,7 +1583,7 @@ Workspace::Hit Workspace::hitTest(const SkPoint &p) noexcept
 
 void Workspace::pointerButtonEvent(const CZPointerButtonEvent &event)
 {
-    Canvas::pointerButtonEvent(event);
+    TileLayer::pointerButtonEvent(event);
 
     // The right button with a tool of its own (Settings › General › Right Mouse Button: Is
     // Assignable to a Tool) does what the left one does, with the Right-click tool
@@ -1891,7 +1925,7 @@ void Workspace::endDrag() noexcept
 
 void Workspace::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    TileLayer::pointerMoveEvent(e);
     const SkPoint p { pointerPos() };
 
     if (m_compDrag != CompDrag::None)
@@ -1935,7 +1969,7 @@ void Workspace::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 void Workspace::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
-    Canvas::pointerLeaveEvent(e);
+    TileLayer::pointerLeaveEvent(e);
 
     if (m_drag == Drag::None && m_toolDrag == ToolDrag::None)
     {
@@ -2120,6 +2154,7 @@ ToolButton::ToolButton(Session &session, ToolSlot slot, AKNode *parent) noexcept
 void ToolButton::draw(SkCanvas &c, const SkSize &s)
 {
     FillRRect(c, SkRect::MakeWH(s.width(), s.height()), 4.f, m_hover ? PaneBarButtonHover : PaneBarButton);
+    setOpaque(4.f);
     DrawToolIcon(c, m_session.tool(m_slot), SkRect::MakeXYWH(5.f, (s.height() - 16.f) * 0.5f, 16.f, 16.f));
 
     // The arrow: a menu
@@ -2315,30 +2350,43 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     m_session.onViewChanged.subscribe(this, [this]{
         applyScroll();
         m_snap.setOn(m_session.snap);
-        m_ruler.redraw();
-        m_workspace.redraw();
+        // The ruler only shows the time: not on scrolling up or down
+        if (m_session.scrollX != m_rulerX || m_session.pxPerSecond != m_rulerZoom)
+        {
+            m_rulerX = m_session.scrollX;
+            m_rulerZoom = m_session.pxPerSecond;
+            m_ruler.redraw();
+        }
+
+        m_workspace.viewChanged();
         updatePlayhead();
     });
 
     m_session.onTick.subscribe(this, [this]{
         updatePlayhead();
 
+        // Those in the list (see updateVisibleHeaders())
         for (auto &h : m_headers)
-            h->updateLevel();
+            if (h->isSubchildOf(&m_headersList))
+                h->updateLevel();
 
         for (auto &h : m_subHeaders)
-            h->update();
+            if (h->parent())
+                h->update();
 
         // The recording grows
         m_playhead.setRecording(m_session.recording());
 
-        // The recording grows, the automation being written too (and the values on the curves move)
-        const bool live { m_session.recording() || !m_session.autoPasses().empty() };
+        // The recording grows (over the tiles), the automation being written too (and the values on
+        // the curves move: in the tiles)
+        const bool recording { m_session.recording() };
 
-        if (live || m_hadTakes || (m_session.project.autoView() && m_session.playing()))
+        if (!m_session.autoPasses().empty() || (m_session.project.autoView() && m_session.playing()))
             m_workspace.redraw();
+        else if (recording || m_hadTakes)
+            m_workspace.redrawOverlay();
 
-        m_hadTakes = live;
+        m_hadTakes = recording;
     });
 
     /* Gliding (see Axis) and pinch to zoom */
@@ -2354,7 +2402,7 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
 
     /* Tools */
 
-    m_session.onMarqueeChanged.subscribe(this, [this]{ m_workspace.redraw(); });
+    m_session.onMarqueeChanged.subscribe(this, [this]{ m_workspace.redrawOverlay(); });
     m_regionName.setVisible(false);
     m_regionName.layout().setPositionType(YGPositionTypeAbsolute);
     m_regionName.layout().setHeight(20.f);
@@ -2437,10 +2485,23 @@ void TracksArea::rebuildHeaders() noexcept
     m_subHeaders.clear();
     m_takeHeaders.clear();
     m_headers.clear();
+    m_headerScenes.clear();
+    m_trackRows.clear();
+    static const bool subScenes { getenv("LV_HEADER_SUBSCENES") != nullptr };
 
     for (const auto &[id, subs, takes] : shown)
     {
-        m_headers.emplace_back(std::make_unique<TrackHeader>(m_session, id, &m_headersList));
+        // Experiment: each header in a sub-scene of its own, moved as one image while scrolling
+        AKNode *row { &m_headersList };
+
+        if (subScenes)
+        {
+            m_headerScenes.emplace_back(std::make_unique<AKSubScene>(&m_headersList));
+            m_headerScenes.back()->layout().setFlexShrink(0.f);
+            row = m_headerScenes.back().get();
+        }
+
+        m_headers.emplace_back(std::make_unique<TrackHeader>(m_session, id, row));
         m_headers.back()->onReorder = [this, id](float y, bool done){
             if (done)
                 endReorder(id, y);
@@ -2448,13 +2509,120 @@ void TracksArea::rebuildHeaders() noexcept
                 showReorder(id, y);
         };
 
+        m_trackRows.push_back({ subScenes ? static_cast<AKNode*>(m_headerScenes.back().get()) : m_headers.back().get() });
+
         if (takes)
+        {
             m_takeHeaders.emplace_back(std::make_unique<TakeLanesHeader>(m_session, id, &m_headersList));
+            m_trackRows.back().push_back(m_takeHeaders.back().get());
+        }
 
         for (size_t k = 0; k < subs; k++)
+        {
             m_subHeaders.emplace_back(std::make_unique<AutoRow>(m_session, id, int(k), &m_headersList));
+            m_trackRows.back().push_back(m_subHeaders.back().get());
+        }
     }
+
+    // All in the list for now: only those in view stay
+    m_rowsFrom = 0;
+    m_rowsTo = m_trackRows.size();
+    updateVisibleHeaders();
 }
+
+void TracksArea::updateVisibleHeaders() noexcept
+{
+    const Project &p { m_session.project };
+    const auto &tracks { p.tracks() };
+    const size_t count { m_trackRows.size() };
+
+    if (count != tracks.size())
+        return;
+
+    // The tracks in view, with a margin
+    const double margin { 300.0 }, viewTop { m_session.scrollY - margin };
+    const double viewBottom { m_session.scrollY + double(std::max(m_headersClip.worldRect().height(), 1)) + margin };
+    size_t from { count }, to { count };
+    double top { 0.0 }, fromTop { 0.0 };
+
+    for (size_t i = 0; i < count; i++)
+    {
+        const double span { p.trackSpan(tracks[i]) };
+
+        if (top >= viewBottom)
+        {
+            to = i;
+            break;
+        }
+
+        if (from == count && top + span > viewTop)
+        {
+            from = i;
+            fromTop = top;
+        }
+
+        top += span;
+    }
+
+    if (from == count)
+        from = to = count;
+
+    // And the one being edited or dragged (its name field, its fader…): it stays
+    const AKNode *focus { scene() ? scene()->keyboardFocus() : nullptr };
+    const AKNode *grab { scene() ? scene()->pointerGrab() : nullptr };
+
+    for (size_t i = m_rowsFrom; i < m_rowsTo && i < count; i++)
+        for (const AKNode *row : m_trackRows[i])
+            if ((focus && (focus == row || focus->isSubchildOf(row))) || (grab && (grab == row || grab->isSubchildOf(row))))
+            {
+                if (i < from)
+                    fromTop = p.trackTop(int(i));
+
+                from = std::min(from, i);
+                to = std::max(to, i + 1);
+            }
+
+    if (from != m_rowsFrom || to != m_rowsTo)
+    {
+        // Out: those no longer in range
+        for (size_t i = m_rowsFrom; i < m_rowsTo && i < count; i++)
+            if (i < from || i >= to)
+                for (AKNode *row : m_trackRows[i])
+                    row->setParent(nullptr);
+
+        const size_t keptFrom { std::max(from, m_rowsFrom) }, keptTo { std::min(to, m_rowsTo) };
+
+        if (keptFrom >= keptTo)
+        {
+            // None kept: all of them, in order
+            for (size_t i = from; i < to; i++)
+                for (AKNode *row : m_trackRows[i])
+                    row->setParent(&m_headersList);
+        }
+        else
+        {
+            // Those above the kept ones go before them, those below after them
+            AKNode *first { m_trackRows[keptFrom].front() };
+
+            for (size_t i = keptFrom; i-- > from; )
+                for (auto it = m_trackRows[i].rbegin(); it != m_trackRows[i].rend(); it++)
+                {
+                    (*it)->insertBefore(first);
+                    first = *it;
+                }
+
+            for (size_t i = keptTo; i < to; i++)
+                for (AKNode *row : m_trackRows[i])
+                    row->setParent(&m_headersList);
+        }
+
+        m_rowsFrom = from;
+        m_rowsTo = to;
+    }
+
+    m_headersList.layout().setPosition(YGEdgeTop, float(std::round(fromTop) - std::round(m_session.scrollY)));
+}
+
 
 int TracksArea::reorderGap(float y) const noexcept
 {
@@ -2565,7 +2733,7 @@ void TracksArea::applyScroll() noexcept
     const double content { m_session.project.trackTop(int(m_session.project.tracks().size())) + 24.0 };
     const double maxY { std::max(0.0, content - double(m_headersClip.worldRect().height())) };
     m_session.scrollY = std::clamp(m_session.scrollY, 0.0, maxY);
-    m_headersList.layout().setPosition(YGEdgeTop, float(-std::round(m_session.scrollY)));
+    updateVisibleHeaders();
 }
 
 void TracksArea::updatePlayhead() noexcept
@@ -2609,7 +2777,17 @@ void TracksArea::renameSelectedTrack() noexcept
 {
     for (auto &h : m_headers)
         if (h->trackId() == m_session.project.selectedTrackId())
+        {
+            // Out of view, its header isn't in the list: scrolled to it first
+            if (!h->isSubchildOf(&m_headersList))
+            {
+                const int index { m_session.project.trackIndex(h->trackId()) };
+                m_session.setScroll(m_session.scrollX, m_session.project.trackTop(index));
+                applyScroll();
+            }
+
             h->rename();
+        }
 }
 
 void TracksArea::layoutEvent(const CZLayoutEvent &e)

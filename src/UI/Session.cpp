@@ -1,4 +1,5 @@
 #include <UI/Session.h>
+#include <map>
 #include <UI/Widgets/Canvas.h>
 #include <Audio/AudioFile.h>
 #include <CZ/Core/CZTime.h>
@@ -287,6 +288,9 @@ bool Session::record() noexcept
     m_takes.clear();
     for (RecordedMidi stale[64]; engine.readRecordedMidi(stale, 64) > 0; ) {} // From a recording before, if any
 
+    // One buffer per input (and format): the tracks recording the same one share it, and its file
+    std::map<std::pair<int, int>, Take> byInput;
+
     for (const uint64_t id : ids)
     {
         const Track &t { *project.track(id) };
@@ -300,7 +304,21 @@ bool Session::record() noexcept
             take.from = playhead();
         }
         else
-            take.buffer = std::make_shared<RecordBuffer>(t.stereo ? 2 : 1, t.input.index, 1 << 19);
+        {
+            const std::pair<int, int> key { t.input.index, t.stereo ? 2 : 1 };
+            auto it { byInput.find(key) };
+
+            if (it == byInput.end())
+            {
+                Take shared;
+                shared.buffer = std::make_shared<RecordBuffer>(key.second, key.first, 1 << 19);
+                shared.audio = std::make_shared<TakeAudio>(key.second);
+                it = byInput.emplace(key, std::move(shared)).first;
+            }
+
+            take.buffer = it->second.buffer;
+            take.audio = it->second.audio;
+        }
 
         m_takes.emplace_back(std::move(take));
     }
@@ -396,39 +414,59 @@ void Session::AddMidi(Take &take, const MidiMessage &m, int64_t frame) noexcept
 
 void Session::Drain(std::vector<Take> &takes) noexcept
 {
+    // Each input's buffer is read once (its takes share what it recorded, see TakeAudio)
+    std::vector<const TakeAudio*> read;
+
     for (Take &take : takes)
     {
-        if (!take.buffer)
+        if (!take.buffer || !take.audio)
             continue;
 
-        const size_t before { take.data[0].size() };
-        take.buffer->read(take.data);
+        if (std::find(read.begin(), read.end(), take.audio.get()) != read.end())
+        {
+            if (take.start < 0)
+                take.start = take.buffer->start();
+            continue;
+        }
+
+        read.push_back(take.audio.get());
+        TakeAudio &audio { *take.audio };
+        const int64_t before { audio.samples.frames() };
+        take.buffer->read(audio.samples);
 
         if (take.start < 0)
             take.start = take.buffer->start();
 
         // The waveform's overview, a block at a time
-        const size_t total { take.data[0].size() };
-        size_t block { take.peaks.size() * TakeBlock };
+        const int64_t total { audio.samples.frames() };
+        int64_t block { int64_t(audio.peaks.size()) * TakeBlock };
 
         if (block > before)
             block -= TakeBlock; // The last one was partial: again
 
-        take.peaks.resize(block / TakeBlock);
+        audio.peaks.resize(size_t(block / TakeBlock));
 
         for (; block < total; block += TakeBlock)
         {
             float lo { 0.f }, hi { 0.f };
-            const size_t end { std::min(total, block + TakeBlock) };
+            const int64_t end { std::min(total, block + TakeBlock) };
 
-            for (int c = 0; c < take.buffer->channels; c++)
-                for (size_t i = block; i < end; i++)
+            for (int c = 0; c < audio.samples.channels(); c++)
+                for (int64_t i = block; i < end; )
                 {
-                    lo = std::min(lo, take.data[c][i]);
-                    hi = std::max(hi, take.data[c][i]);
+                    const float *p { audio.samples.at(c, i) };
+                    const int64_t n { audio.samples.span(i, end) };
+
+                    for (int64_t k = 0; k < n; k++)
+                    {
+                        lo = std::min(lo, p[k]);
+                        hi = std::max(hi, p[k]);
+                    }
+
+                    i += n;
                 }
 
-            take.peaks.emplace_back(lo, hi);
+            audio.peaks.emplace_back(lo, hi);
         }
     }
 }
@@ -477,67 +515,86 @@ void Session::finishRecording() noexcept
     if (std::any_of(takes.begin(), takes.end(), [](const Take &take){ return take.buffer != nullptr; }))
         std::filesystem::create_directories(folder, ec);
 
+    // Each input's audio is saved once (named after the first track recording it): the tracks
+    // that recorded it get a region of that same file
+    struct Saved { std::shared_ptr<const Source> source; int64_t position { 0 }, frames { 0 }; };
+    std::map<const TakeAudio*, Saved> saved;
+
     for (Take &take : takes)
     {
         const Track *t { project.track(take.trackId) };
 
-        if (!t || take.start < 0 || !take.buffer)
+        if (!t || take.start < 0 || !take.buffer || !take.audio)
             continue;
 
-        // The sound recorded at a frame was played along with what was heard delay frames earlier
-        const int64_t drop { std::max<int64_t>(0, delay) };
-        const int64_t position { take.start + std::max<int64_t>(0, -delay) };
+        auto it { saved.find(take.audio.get()) };
 
-        if (take.frames() <= drop + rate / 100)
-            continue;
-
-        std::vector<std::vector<float>> channels;
-
-        for (int c = 0; c < take.buffer->channels; c++)
-            channels.emplace_back(take.data[c].begin() + drop, take.data[c].end());
-
-        // "Audio 1#01", "Audio 1#02"… as Logic names them
-        const bool aiff { settings.fileType == Settings::FileType::Aiff };
-        std::string name;
-        std::filesystem::path file;
-
-        for (int n = 1; n < 10000; n++)
+        if (it == saved.end())
         {
-            char number[8];
-            std::snprintf(number, sizeof(number), "%02d", n);
-            name = t->name + "#" + number;
-            std::string safe { name };
-            std::replace(safe.begin(), safe.end(), '/', '-');
-            file = folder / (safe + (aiff ? ".aif" : ".wav"));
+            it = saved.emplace(take.audio.get(), Saved {}).first; // Stays empty if it can't be saved
 
-            if (!std::filesystem::exists(file, ec))
-                break;
+            // The sound recorded at a frame was played along with what was heard delay frames earlier
+            const int64_t drop { std::max<int64_t>(0, delay) };
+            const int64_t position { take.start + std::max<int64_t>(0, -delay) };
+
+            if (take.frames() <= drop + rate / 100)
+                continue;
+
+            std::vector<std::vector<float>> channels;
+
+            for (int c = 0; c < take.audio->samples.channels(); c++)
+                channels.push_back(take.audio->samples.copy(c, drop, take.frames()));
+
+            // "Audio 1#01", "Audio 1#02"… as Logic names them
+            const bool aiff { settings.fileType == Settings::FileType::Aiff };
+            std::string name;
+            std::filesystem::path file;
+
+            for (int n = 1; n < 10000; n++)
+            {
+                char number[8];
+                std::snprintf(number, sizeof(number), "%02d", n);
+                name = t->name + "#" + number;
+                std::string safe { name };
+                std::replace(safe.begin(), safe.end(), '/', '-');
+                file = folder / (safe + (aiff ? ".aif" : ".wav"));
+
+                if (!std::filesystem::exists(file, ec))
+                    break;
+            }
+
+            const float *data[2] { channels[0].data(), channels.size() > 1 ? channels[1].data() : nullptr };
+            std::string error;
+            const int64_t frames { int64_t(channels[0].size()) };
+            const bool written { aiff ? WriteAiff(file, data, int(channels.size()), frames, rate, settings.bitDepth, error)
+                                      : WriteWav(file, data, int(channels.size()), frames, rate, settings.bitDepth, error) };
+
+            if (!written)
+            {
+                errors += t->name + ": " + error + "\n";
+                continue;
+            }
+
+            auto source { Source::FromSamples(std::move(channels), rate, name) };
+
+            if (!source)
+                continue;
+
+            source->path = file;
+            it->second = { std::move(source), position, frames };
         }
 
-        const float *data[2] { channels[0].data(), channels.size() > 1 ? channels[1].data() : nullptr };
-        std::string error;
-        const int64_t frames { int64_t(channels[0].size()) };
-        const bool written { aiff ? WriteAiff(file, data, int(channels.size()), frames, rate, settings.bitDepth, error)
-                                  : WriteWav(file, data, int(channels.size()), frames, rate, settings.bitDepth, error) };
+        const Saved &audio { it->second };
 
-        if (!written)
-        {
-            errors += t->name + ": " + error + "\n";
-            continue;
-        }
-
-        auto source { Source::FromSamples(std::move(channels), rate, name) };
-
-        if (!source)
+        if (!audio.source)
             continue;
 
-        source->path = file;
         Project::Recording rec;
         rec.trackId = take.trackId;
-        rec.position = position;
-        rec.passes = passes(position, frames);
+        rec.position = audio.position;
+        rec.passes = passes(audio.position, audio.frames);
         rec.takeFolder = settings.takeFolders;
-        rec.source = std::move(source);
+        rec.source = audio.source;
         recordings.push_back(std::move(rec));
     }
 

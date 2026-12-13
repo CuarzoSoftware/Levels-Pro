@@ -139,6 +139,12 @@ private:
     /// The menu of session.sendTarget's send (or, for a new one, the buses).
     void showSendMenu(const CZ::CZInputEvent *event);
 
+    /// The selected tracks' color and icon (Track › Color, Track › Icon; the Inspector strip's icon)
+    void showTrackColorMenu(const CZ::CZInputEvent *event);
+    void showTrackIconMenu(const CZ::CZInputEvent *event);
+    std::vector<MenuItem> trackColorItems();
+    std::vector<MenuItem> trackIconItems();
+
     /// The buses, as items: those used (with the aux playing each) and a few free ones. @p current checked; @p exclude disabled.
     std::vector<MenuItem> busItems(int current, int exclude, std::function<void(int)> choose);
     void updateTitle();

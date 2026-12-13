@@ -8,6 +8,7 @@
 #include <CZ/Core/CZTime.h>
 #include <CZ/Ream/RPass.h>
 #include <linux/input-event-codes.h>
+#include <cmath>
 
 using namespace CZ;
 
@@ -29,34 +30,88 @@ void Canvas::bakeEvent(const AKBakeEvent &e)
     c->save();
     c->clipIRect(full);
     c->clear(SK_ColorTRANSPARENT);
+    m_opaque.setEmpty();
+    m_invisible = false;
     draw(*c, SkSize::Make(SkIntToScalar(full.width()), SkIntToScalar(full.height())));
     c->restore();
+
+    // What draw() said it painted (node coordinates, as the scene reads them)
+    m_opaque.op(full, SkRegion::kIntersect_Op);
+    opaqueRegion = m_opaque;
+
+    if (m_invisible)
+        invisibleRegion.setRect(full);
+    else
+        invisibleRegion.setEmpty();
     e.damage.op(full, SkRegion::kUnion_Op);
 }
 
-SkPoint Canvas::pointerPos() const noexcept
+void Canvas::setOpaque(float radius) noexcept
 {
-    const SkPoint p { AKApp::Get()->pointer().pos() };
-    return { p.x() - SkIntToScalar(worldRect().x()), p.y() - SkIntToScalar(worldRect().y()) };
+    setOpaque(SkRect::Make(SkIRect::MakeSize(worldRect().size())), radius);
 }
 
-void Canvas::grabPointer(bool grab) noexcept
+void Canvas::setOpaque(const SkRect &rect, float radius) noexcept
 {
-    if (!scene())
+    // The whole pixels inside it, without its corners: a cross (as AKRoundSolidColor's)
+    SkIRect in;
+    rect.roundIn(&in);
+    const int r { int(std::ceil(std::max(0.f, radius))) };
+
+    if (in.isEmpty())
+        return;
+
+    if (r == 0)
+    {
+        m_opaque.op(in, SkRegion::kUnion_Op);
+        return;
+    }
+
+    if (in.width() > 2 * r)
+        m_opaque.op(SkIRect::MakeLTRB(in.left() + r, in.top(), in.right() - r, in.bottom()), SkRegion::kUnion_Op);
+
+    if (in.height() > 2 * r)
+        m_opaque.op(SkIRect::MakeLTRB(in.left(), in.top() + r, in.right(), in.bottom() - r), SkRegion::kUnion_Op);
+}
+
+SkPoint PointerPos(const AKNode &node) noexcept
+{
+    const SkPoint p { AKApp::Get()->pointer().pos() };
+    return { p.x() - SkIntToScalar(node.worldRect().x()), p.y() - SkIntToScalar(node.worldRect().y()) };
+}
+
+void GrabPointer(AKNode &node, bool grab) noexcept
+{
+    if (!node.scene())
         return;
 
     if (grab)
-        scene()->setPointerGrab(this);
-    else if (scene()->pointerGrab() == this)
-        scene()->setPointerGrab(nullptr);
+        node.scene()->setPointerGrab(&node);
+    else if (node.scene()->pointerGrab() == &node)
+        node.scene()->setPointerGrab(nullptr);
 }
 
-bool Canvas::doubleClick() noexcept
+bool DoubleClick::operator()() noexcept
 {
     const UInt64 now { CZTime::Ms() };
     const bool twice { now - m_lastPressMs < CZMouseSettings::DoubleClickMs() };
     m_lastPressMs = twice ? 0 : now;
     return twice;
+}
+
+SkPoint Canvas::pointerPos() const noexcept
+{
+    return PointerPos(*this);
+}
+
+void Canvas::grabPointer(bool grab) noexcept
+{
+    GrabPointer(*this, grab);
+}
+
+bool Canvas::doubleClick() noexcept
+{
+    return m_doubleClick();
 }
 
 static bool Pressed(UInt32 a, UInt32 b) noexcept

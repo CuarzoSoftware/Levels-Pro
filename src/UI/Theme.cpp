@@ -154,109 +154,18 @@ void FillRect(SkCanvas &c, const SkRect &rect, SkColor color) noexcept
 
 /* -------------------------------------------- Plates ------------------------------------------- */
 
-namespace
-{
-
-// The plate image: light grays, so tinting it (multiplying) keeps its shading with any color
-constexpr float PlateScale { 4.f };   // Pixels per point: sharp at any screen scale up to 4
-constexpr float PlateMargin { 2.f };  // Room around the body for the shadow, in points
-constexpr float PlateMean { 0.9f };   // How light the body is on average: DrawPlate() divides by it
-
-struct PlateImage
-{
-    sk_sp<SkImage> image;
-    SkIRect center;     // In pixels
-    float size { 0.f }; // In points (square)
-};
-
-const PlateImage &PlateFor(float radius) noexcept
-{
-    static std::map<int, PlateImage> cache;
-    PlateImage &plate { cache[int(std::round(radius * 4.f))] };
-
-    if (plate.image)
-        return plate;
-
-    // Corners, the margin, and a little stretchable middle
-    const float corner { PlateMargin + radius + 1.f };
-    plate.size = corner * 2.f + 2.f;
-    const int px { int(std::ceil(plate.size * PlateScale)) };
-    auto surface { SkSurfaces::Raster(SkImageInfo::MakeN32Premul(px, px)) };
-    SkCanvas &c { *surface->getCanvas() };
-    c.clear(SK_ColorTRANSPARENT);
-    c.scale(PlateScale, PlateScale);
-
-    const SkRect body { SkRect::MakeLTRB(PlateMargin, PlateMargin, plate.size - PlateMargin, plate.size - PlateMargin) };
-    SkPaint paint;
-    paint.setAntiAlias(true);
-
-    // A soft shadow under it
-    paint.setColor(0x73000000);
-    paint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 0.6f));
-    c.drawRRect(SkRRect::MakeRectXY(body.makeOffset(0.f, 0.8f), radius, radius), paint);
-    paint.setMaskFilter(nullptr);
-
-    // The body: lighter at the top (an opaque paint: its alpha would scale the shader's)
-    paint.setColor(SK_ColorBLACK);
-    const SkPoint pts[2] { { 0.f, body.top() }, { 0.f, body.bottom() } };
-    const SkColor colors[] { 0xFFF4F4F4, 0xFFE6E6E6, 0xFFD2D2D2 };
-    const SkScalar stops[] { 0.f, 0.45f, 1.f };
-    paint.setShader(SkGradientShader::MakeLinear(pts, colors, stops, 3, SkTileMode::kClamp));
-    c.drawRRect(SkRRect::MakeRectXY(body, radius, radius), paint);
-    paint.setShader(nullptr);
-
-    // A light edge along the top: the body's outline, fading out by the middle
-    c.save();
-    c.clipRRect(SkRRect::MakeRectXY(body, radius, radius), true);
-    paint.setStyle(SkPaint::kStroke_Style);
-    paint.setStrokeWidth(0.6f);
-    const SkColor edgeColors[] { 0xB0FFFFFF, 0x00FFFFFF };
-    const SkPoint edgePts[2] { { 0.f, body.top() }, { 0.f, body.top() + radius + 1.f } };
-    paint.setShader(SkGradientShader::MakeLinear(edgePts, edgeColors, nullptr, 2, SkTileMode::kClamp));
-    c.drawRRect(SkRRect::MakeRectXY(body, radius, radius), paint);
-    paint.setShader(nullptr);
-    c.restore();
-
-    plate.image = surface->makeImageSnapshot();
-    const int edge { int(std::ceil(corner * PlateScale)) };
-    plate.center = SkIRect::MakeLTRB(edge, edge, px - edge, px - edge);
-    return plate;
-}
-
-}
-
 void DrawPlate(SkCanvas &c, const SkRect &rect, SkColor color, float radius, bool joinLeft, bool joinRight) noexcept
 {
-    const PlateImage &plate { PlateFor(radius) };
-
-    // The tint: the body averages PlateMean, so it comes out as @p color
-    const auto up = [](unsigned ch){ return unsigned(std::min(255.f, float(ch) / PlateMean + 0.5f)); };
-    const SkColor tint { SkColorSetARGB(SkColorGetA(color), up(SkColorGetR(color)), up(SkColorGetG(color)), up(SkColorGetB(color))) };
-
+    // Flat: a joined side is square
+    const SkVector left { joinLeft ? SkVector { 0.f, 0.f } : SkVector { radius, radius } };
+    const SkVector right { joinRight ? SkVector { 0.f, 0.f } : SkVector { radius, radius } };
+    const SkVector radii[4] { left, right, right, left };
+    SkRRect rrect;
+    rrect.setRectRadii(rect, radii);
     SkPaint paint;
-    // Multiplied channel by channel (a color matrix: no color space conversion of the tint)
-    const float m[20] { SkColorGetR(tint) / 255.f, 0.f, 0.f, 0.f, 0.f,
-                        0.f, SkColorGetG(tint) / 255.f, 0.f, 0.f, 0.f,
-                        0.f, 0.f, SkColorGetB(tint) / 255.f, 0.f, 0.f,
-                        0.f, 0.f, 0.f, SkColorGetA(tint) / 255.f, 0.f };
-    paint.setColorFilter(SkColorFilters::Matrix(m));
-
-    // A joined side is square: the plate goes on past it, cut at the rect
-    SkRect dst { rect.makeOutset(PlateMargin, PlateMargin) };
-    const float past { radius + PlateMargin + 1.f };
-    c.save();
-
-    if (joinLeft || joinRight)
-    {
-        c.clipRect(SkRect::MakeLTRB(joinLeft ? rect.left() : -1e6f, -1e6f, joinRight ? rect.right() : 1e6f, 1e6f));
-        if (joinLeft) dst.fLeft -= past;
-        if (joinRight) dst.fRight += past;
-    }
-
-    c.scale(1.f / PlateScale, 1.f / PlateScale);
-    const SkRect scaled { SkRect::MakeLTRB(dst.left() * PlateScale, dst.top() * PlateScale, dst.right() * PlateScale, dst.bottom() * PlateScale) };
-    c.drawImageNine(plate.image.get(), plate.center, scaled, SkFilterMode::kLinear, &paint);
-    c.restore();
+    paint.setAntiAlias(true);
+    paint.setColor(color);
+    c.drawRRect(rrect, paint);
 }
 
 void DrawCheckbox(SkCanvas &c, const SkRect &box, bool on, std::string_view label, bool enabled) noexcept

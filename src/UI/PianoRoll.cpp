@@ -161,6 +161,7 @@ NoteInspector::Part NoteInspector::partAt(const SkPoint &p) const noexcept
 void NoteInspector::draw(SkCanvas &c, const SkSize &s)
 {
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), InspectorBg);
+    setOpaque();
     const Layout l { layoutFor(s.width()) };
     const SkFont title { Font(12.5f, Weight::Semibold) }, small { Font(11.f) }, label { Font(11.5f) }, value { Font(11.5f, Weight::Medium) };
 
@@ -539,6 +540,7 @@ void PianoRuler::draw(SkCanvas &c, const SkSize &s)
     const float upper { s.height() - StripHeight };
     FillRect(c, SkRect::MakeWH(s.width(), upper), RulerUpper);
     FillRect(c, SkRect::MakeLTRB(0.f, upper, s.width(), s.height()), RulerLower);
+    setOpaque();
 
     const double beat { double(Ppq) * 4.0 / p.state().sigDen }, bar { beat * p.state().sigNum };
     const double pxPerBar { bar * m_roll.pxPerTick }, pxPerBeat { beat * m_roll.pxPerTick };
@@ -711,6 +713,7 @@ void NoteGrid::draw(SkCanvas &c, const SkSize &s)
     const float rh { m_roll.rowHeight };
     const int top { std::min(127, m_roll.yToPitch(0)) }, bottom { std::max(0, m_roll.yToPitch(s.height())) };
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), RowBlack);
+    setOpaque();
 
     // A row per key: lighter for white keys, a darker line between B and C and between E and F
     for (int pitch = bottom; pitch <= top; pitch++)

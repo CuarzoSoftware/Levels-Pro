@@ -3,7 +3,6 @@
 #include <UI/MixerView.h>
 #include <CZ/Core/CZTime.h>
 #include <CZ/AK/AKApp.h>
-#include <CZ/skia/effects/SkGradientShader.h>
 #include <CZ/AK/AKScene.h>
 #include <cstring>
 #include <CZ/Core/Events/CZLayoutEvent.h>
@@ -43,6 +42,23 @@ using namespace Theme;
 
 static const SkRegion NoInput;
 
+// The arrow of a slot's menu, centered at (cx, cy)
+static void DrawChevron(SkCanvas &c, float cx, float cy, SkColor color, float w = 2.5f, float h = 1.25f, float stroke = 1.2f)
+{
+    SkPaint pen;
+    pen.setAntiAlias(true);
+    pen.setStyle(SkPaint::kStroke_Style);
+    pen.setStrokeWidth(stroke);
+    pen.setStrokeCap(SkPaint::kRound_Cap);
+    pen.setStrokeJoin(SkPaint::kRound_Join);
+    pen.setColor(color);
+    SkPathBuilder path;
+    path.moveTo(cx - w, cy - h);
+    path.lineTo(cx, cy + h);
+    path.lineTo(cx + w, cy - h);
+    c.drawPath(path.detach(), pen);
+}
+
 static std::string FormatDb(float db) noexcept
 {
     if (db <= MinGainDb + 0.5f)
@@ -75,6 +91,7 @@ void ValueBox::setText(const std::string &text, SkColor color) noexcept
 void ValueBox::draw(SkCanvas &c, const SkSize &s)
 {
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), Theme::ValueBox);
+    setOpaque();
     const SkFont font { Font(10.f) };
     DrawText(c, m_text, s.width() * 0.5f, CenterBaseline(font, 0.f, s.height()), font, m_color, Align::Center);
 }
@@ -124,6 +141,9 @@ void StripLabel::set(const std::string &text, SkColor color) noexcept
 void StripLabel::draw(SkCanvas &c, const SkSize &s)
 {
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), m_color);
+
+    if (SkColorGetA(m_color) == 0xFF)
+        setOpaque();
 
     if (m_renaming)
         return;
@@ -183,10 +203,22 @@ void StripLabel::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 /* ------------------------------------------ SendSlots ------------------------------------------ */
 
+SendSlots::Row::Row(AKNode *parent) noexcept : AKContainer(YGFlexDirectionRow, false, parent)
+{
+    setInputRegion(&NoInput);
+    layout().setGap(YGGutterColumn, 1.f);
+    layout().setFlexShrink(0.f);
+    plate.layout().setFlexGrow(1.f);
+    plate.layout().setFlexShrink(1.f);
+    knob.layout().setWidth(KnobWidth);
+    knob.layout().setHeight(RowHeight);
+}
+
 SendSlots::SendSlots(Session &session, uint64_t trackId, AKNode *parent, bool placeholderText) noexcept :
-    Canvas(parent), m_session(session), m_id(trackId), m_placeholderText(placeholderText)
+    AKContainer(YGFlexDirectionColumn, false, parent), m_session(session), m_id(trackId), m_placeholderText(placeholderText)
 {
     layout().setFlexShrink(0.f);
+    layout().setGap(YGGutterRow, Gap);
     layout().setMargin(YGEdgeBottom, 8.f);
 
     QuickHelp::SetDynamic(this, [this]() -> HelpText {
@@ -258,13 +290,22 @@ void SendSlots::update() noexcept
     std::erase_if(shown, [](float v){ return v <= 0.f; });
 
     if (levels != shown)
-        redraw();
+        updateRows();
 }
 
 void SendSlots::sync() noexcept
 {
     layout().setHeight(float(Rows(m_session.project)) * (RowHeight + Gap) - Gap);
-    redraw();
+    updateRows();
+}
+
+void SendSlots::layoutEvent(const CZLayoutEvent &e)
+{
+    AKContainer::layoutEvent(e);
+
+    // The texts are shortened to fit
+    if (e.changes.has(CZLayoutChangeSize))
+        updateRows();
 }
 
 bool SendSlots::onKnob(float x) const noexcept
@@ -284,94 +325,67 @@ void SendSlots::setHovered(int row) noexcept
         return;
 
     m_hovered = row;
-    redraw();
+    updateRows();
 }
 
-void SendSlots::draw(SkCanvas &c, const SkSize &s)
+void SendSlots::updateRows() noexcept
 {
-    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
-        return; // A folder stack's main track: a VCA, no audio of its own
-
-    const auto *list { sends() };
-
-    if (!list) // Stereo Out has no sends: just the room, so the strips line up
-        return;
-
-    const SkFont font { Font(9.5f, Weight::Medium) };
-    const float buttonWidth { s.width() - KnobWidth - 1.f };
-    SkPaint paint;
-    paint.setAntiAlias(true);
     const Track *track { m_session.project.track(m_id) };
+    const auto *list { sends() };
+    size_t count { 0 };
+
+    // A folder stack's main track (a VCA) and Stereo Out have no sends: just the room, so the strips line up
+    if (track && !track->folder() && list)
+        count = list->empty() ? 1 : list->size() + 1;
+
+    while (m_rows.size() > count)
+        m_rows.pop_back();
+
+    while (m_rows.size() < count)
+        m_rows.push_back(std::make_unique<Row>(this));
+
     m_shownLevels.clear();
 
-    // What automation plays, else the level
-    const auto sendPos = [&](const Send &send) {
-        const AutoTarget target { AutoTarget::Kind::Send, send.id };
-        const float pos { track && m_session.autoPlays(*track, target) ? m_session.autoValueNow(*track, target) : DbToFader(send.levelDb) };
-        m_shownLevels.push_back(pos);
-        return pos;
-    };
-
-    // The level knob, like Logic's: a wide dark band with the level on it in green, around a light disc
-    const auto knob = [&](float y, const Send &send) {
-        const SkPoint centre { s.width() - KnobWidth * 0.5f, y + RowHeight * 0.5f - 0.5f };
-        const float r { 7.5f }, band { 2.6f };
-        paint.setStyle(SkPaint::kFill_Style);
-        paint.setColor(0xFF242424);
-        c.drawCircle(centre.x(), centre.y() + 0.6f, r, paint); // Its shadow
-        paint.setColor(0xFF2B2B2B);
-        c.drawCircle(centre, r, paint);
-
-        // The level: from the bottom left, the fader's law (0 dB at three quarters)
-        if (const float pos { sendPos(send) }; pos > 0.f)
-        {
-            const float mid { r - band * 0.5f };
-            paint.setStyle(SkPaint::kStroke_Style);
-            paint.setStrokeWidth(band);
-            paint.setStrokeCap(SkPaint::kButt_Cap);
-            paint.setColor(send.bypass ? 0xFF7A7A7A : MeterGreen);
-            c.drawArc(SkRect::MakeXYWH(centre.x() - mid, centre.y() - mid, mid * 2.f, mid * 2.f), 135.f, 270.f * pos, false, paint);
-            paint.setStyle(SkPaint::kFill_Style);
-        }
-
-        const float disc { r - band - 0.3f };
-        const SkPoint pts[2] { { 0.f, centre.y() - disc }, { 0.f, centre.y() + disc } };
-        const SkColor colors[] { 0xFFAAAAAA, 0xFF7E7E7E };
-        paint.setShader(SkGradientShader::MakeLinear(pts, colors, nullptr, 2, SkTileMode::kClamp));
-        c.drawCircle(centre, disc, paint);
-        paint.setShader(nullptr);
-    };
+    if (count == 0)
+        return;
 
     // No sends yet: an empty slot (saying "Sends" where there's no label column: the Inspector),
     // and an empty circle of its color where the knob goes
     if (list->empty())
     {
-        const SkRect rect { SkRect::MakeWH(buttonWidth, RowHeight) };
-        FillRRect(c, rect, 3.f, InsertEmpty);
-
-        if (m_placeholderText)
-            DrawText(c, "Sends", buttonWidth * 0.5f, CenterBaseline(font, 0.f, RowHeight), font, PlaceholderText, Align::Center);
-
-        paint.setColor(InsertEmpty);
-        c.drawCircle(s.width() - KnobWidth * 0.5f, RowHeight * 0.5f, 7.5f, paint);
+        Row &row { *m_rows.front() };
+        row.plate.setFill(InsertEmpty);
+        row.plate.setInsets(0.f, 0.f);
+        row.plate.setText(m_placeholderText ? "Sends" : "", PlaceholderText);
+        row.knob.setDraw([](SkCanvas &c, const SkSize &s) {
+            SkPaint paint;
+            paint.setAntiAlias(true);
+            paint.setColor(InsertEmpty);
+            c.drawCircle(s.width() * 0.5f, s.height() * 0.5f, 7.5f, paint);
+        });
         return;
     }
 
+    const SkFont font { Font(9.5f, Weight::Medium) };
+    const float buttonWidth { float(worldRect().width()) - KnobWidth - 1.f };
+
     for (size_t i = 0; i <= list->size(); i++)
     {
-        const float y { float(i) * (RowHeight + Gap) };
-        const SkRect rect { SkRect::MakeXYWH(0.f, y, buttonWidth, RowHeight) };
+        Row &row { *m_rows[i] };
 
         // The empty slot below the sends, to add another
         if (i == list->size())
         {
-            FillRRect(c, rect, 3.f, InsertEmpty);
+            row.plate.setFill(InsertEmpty);
+            row.plate.setInsets(0.f, 0.f);
+            row.plate.setText("", 0);
+            row.knob.setDraw(nullptr);
             break;
         }
 
         // The send's button: blue, gray while bypassed; its knob at the right, outside it
         const Send &send { (*list)[i] };
-        DrawPlate(c, rect.makeInset(0.f, 0.5f).makeOffset(0.f, -0.5f), send.bypass ? InsertBypassed : InsertOn);
+        row.plate.setFill(send.bypass ? InsertBypassed : InsertOn);
 
         // While its knob is dragged, the level (like Logic's). Hovered: room for its menu's arrow
         const bool arrow { m_hovered == int(i) && !m_dragging };
@@ -381,29 +395,48 @@ void SendSlots::draw(SkCanvas &c, const SkSize &s)
         if (TextWidth(text, font) > room)
             text = m_dragging == send.id ? FormatDb(send.levelDb) : "B" + std::to_string(send.bus + 1);
 
-        DrawText(c, Elide(text, font, room), (arrow ? buttonWidth - ArrowWidth + 3.f : buttonWidth) * 0.5f, CenterBaseline(font, y - 0.5f, RowHeight), font,
-                 send.bypass ? TextSecondary : Text, Align::Center);
+        const SkColor color { send.bypass ? TextSecondary : Text };
+        row.plate.setText(text, color);
+        row.plate.setInsets(0.f, arrow ? ArrowWidth : 0.f);
 
         if (arrow)
-        {
-            SkPaint pen;
-            pen.setAntiAlias(true);
-            pen.setStyle(SkPaint::kStroke_Style);
-            pen.setStrokeWidth(1.2f);
-            pen.setStrokeCap(SkPaint::kRound_Cap);
-            pen.setColor(send.bypass ? TextSecondary : Text);
-            const float ax { buttonWidth - ArrowWidth * 0.5f }, ay { y + RowHeight * 0.5f - 0.5f };
-            c.drawLine(ax - 2.5f, ay - 1.2f, ax, ay + 1.3f, pen);
-            c.drawLine(ax, ay + 1.3f, ax + 2.5f, ay - 1.2f, pen);
-        }
+            row.plate.right().setDraw([color](SkCanvas &c, const SkSize &s) {
+                DrawChevron(c, s.width() * 0.5f, s.height() * 0.5f, color);
+            });
 
-        knob(y, send);
+        // The level knob, like Logic's: a wide dark band with the level on it in green (what
+        // automation plays, else the level), around a light disc
+        const AutoTarget target { AutoTarget::Kind::Send, send.id };
+        const float pos { m_session.autoPlays(*track, target) ? m_session.autoValueNow(*track, target) : DbToFader(send.levelDb) };
+        m_shownLevels.push_back(pos);
+        row.knob.setDraw([pos, bypass = send.bypass](SkCanvas &c, const SkSize &s) {
+            const SkPoint centre { s.width() * 0.5f, s.height() * 0.5f - 0.5f };
+            const float r { 7.5f }, band { 2.6f };
+            SkPaint paint;
+            paint.setAntiAlias(true);
+            paint.setColor(0xFF2B2B2B);
+            c.drawCircle(centre, r, paint);
+
+            // From the bottom left, the fader's law (0 dB at three quarters)
+            if (pos > 0.f)
+            {
+                const float mid { r - band * 0.5f };
+                paint.setStyle(SkPaint::kStroke_Style);
+                paint.setStrokeWidth(band);
+                paint.setColor(bypass ? 0xFF7A7A7A : MeterGreen);
+                c.drawArc(SkRect::MakeXYWH(centre.x() - mid, centre.y() - mid, mid * 2.f, mid * 2.f), 135.f, 270.f * pos, false, paint);
+                paint.setStyle(SkPaint::kFill_Style);
+            }
+
+            paint.setColor(0xFF949494);
+            c.drawCircle(centre, r - band - 0.3f, paint);
+        });
     }
 }
 
 void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKContainer::pointerButtonEvent(e);
 
     if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
         return; // A folder stack's main track: a VCA, no audio of its own
@@ -419,8 +452,8 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
         {
             m_session.touchControl(m_id, { AutoTarget::Kind::Send, m_dragging }, false);
             m_dragging = 0;
-            grabPointer(false);
-            redraw();
+            GrabPointer(*this, false);
+            updateRows();
         }
         return;
     }
@@ -449,7 +482,7 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
             if (!m_session.shownSend(m_id, sendId))
                 m_session.toggleShownSend(m_id, sendId);
 
-            if (doubleClick() || Alt())
+            if (m_doubleClick() || Canvas::Alt())
             {
                 m_session.project.setSendLevel(m_id, sendId, 0.f);
                 return;
@@ -471,8 +504,8 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
                     m_dragStartPos = now;
             }
 
-            grabPointer(true);
-            redraw();
+            GrabPointer(*this, true);
+            updateRows();
             return;
         }
 
@@ -498,7 +531,7 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void SendSlots::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKContainer::pointerMoveEvent(e);
 
     if (!m_dragging)
     {
@@ -519,16 +552,16 @@ void SendSlots::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 void SendSlots::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
-    Canvas::pointerLeaveEvent(e);
+    AKContainer::pointerLeaveEvent(e);
     setHovered(-1);
 }
 
 /* ------------------------------------------- IOSlot -------------------------------------------- */
 
 IOSlot::IOSlot(Session &session, uint64_t trackId, bool input, AKNode *parent) noexcept :
-    Canvas(parent), m_session(session), m_id(trackId), m_input(input)
+    SlotPlate(Height, parent), m_session(session), m_id(trackId), m_input(input)
 {
-    layout().setHeight(Height);
+    setInputRegion(nullptr);
     layout().setFlexShrink(0.f);
     layout().setMargin(YGEdgeBottom, input ? 4.f : 8.f);
 
@@ -553,12 +586,30 @@ IOSlot::IOSlot(Session &session, uint64_t trackId, bool input, AKNode *parent) n
         return { "Output", "Where the channel's audio goes: Stereo Out, an output of the audio interface, or a bus. "
                            "Choosing a bus no aux plays yet adds one, playing it." };
     });
+
+    sync();
 }
 
-void IOSlot::draw(SkCanvas &c, const SkSize &s)
+void IOSlot::layoutEvent(const CZLayoutEvent &e)
 {
+    SlotPlate::layoutEvent(e);
+
+    // The text is shortened to fit
+    if (worldRect().width() != m_width)
+        sync();
+}
+
+void IOSlot::sync() noexcept
+{
+    m_width = worldRect().width();
+    const auto empty = [this]{
+        setFill(SK_ColorTRANSPARENT);
+        setText("", 0);
+        setInsets(0.f, 0.f);
+    };
+
     if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
-        return; // A folder stack's main track: a VCA, no audio of its own
+        return empty(); // A folder stack's main track: a VCA, no audio of its own
 
     Project &project { m_session.project };
     std::string text;
@@ -568,7 +619,7 @@ void IOSlot::draw(SkCanvas &c, const SkSize &s)
     {
         // Stereo Out: no input, its output is the interface's first pair
         if (m_input)
-            return;
+            return empty();
 
         text = "Output 1-2";
     }
@@ -576,27 +627,11 @@ void IOSlot::draw(SkCanvas &c, const SkSize &s)
     {
         // A software instrument track: its instrument, as a plug-in slot, with the arrow of its menu
         const InstrumentSlot &slot { t->instrument };
-        const SkRect rect { SkRect::MakeWH(s.width(), s.height() - 1.f) };
         const bool missing { !slot.instance && slot.type == Instrument::Type::Clap && !slot.clapId.empty() };
-
-        if (slot.instance || missing)
-            DrawPlate(c, rect, missing ? InsertMissing : InsertOn);
-        else
-            FillRRect(c, rect, 3.f, InsertEmpty);
-
-        const SkFont font { Font(9.5f, Weight::Medium) };
-        const std::string name { slot.instance || missing ? (slot.patch.empty() ? slot.name : slot.patch) : "" };
-        DrawText(c, Elide(name, font, s.width() - 18.f), (s.width() - 8.f) * 0.5f, CenterBaseline(font, 0.f, rect.height()), font, Text, Align::Center);
-
-        SkPaint pen;
-        pen.setAntiAlias(true);
-        pen.setStyle(SkPaint::kStroke_Style);
-        pen.setStrokeWidth(1.2f);
-        pen.setStrokeCap(SkPaint::kRound_Cap);
-        pen.setColor(TextSecondary);
-        const float ax { s.width() - 6.5f }, ay { rect.height() * 0.5f };
-        c.drawLine(ax - 2.5f, ay - 1.2f, ax, ay + 1.3f, pen);
-        c.drawLine(ax, ay + 1.3f, ax + 2.5f, ay - 1.2f, pen);
+        setFill(slot.instance || missing ? (missing ? InsertMissing : InsertOn) : InsertEmpty);
+        setText(slot.instance || missing ? (slot.patch.empty() ? slot.name : slot.patch) : "", Text);
+        setInsets(0.f, 13.f);
+        right().setDraw([](SkCanvas &c, const SkSize &s) { DrawChevron(c, s.width() * 0.5f, s.height() * 0.5f, TextSecondary); });
         return;
     }
     else if (const Track *t { project.track(m_id) })
@@ -606,51 +641,53 @@ void IOSlot::draw(SkCanvas &c, const SkSize &s)
         none = route.kind == Route::None;
     }
     else
-        return;
+        return empty();
 
-    const SkRect rect { SkRect::MakeWH(s.width(), s.height() - 1.f) }; // The shadow takes the bottom point
-    DrawPlate(c, rect, IOSlotFill);
+    setFill(IOSlotFill);
     float textLeft { 0.f };
 
     if (m_input && m_id != 0)
     {
         // The format button: ○ mono, ⚭ stereo
-        const Track *t { project.track(m_id) };
-        SkPaint pen;
-        pen.setAntiAlias(true);
-        pen.setStyle(SkPaint::kStroke_Style);
-        pen.setStrokeWidth(1.2f);
-        pen.setColor(TextSecondary);
-        const float cx { FormatWidth * 0.5f + 1.f }, cy { rect.height() * 0.5f }, r { 3.6f };
-
-        if (t->stereo)
-        {
-            c.drawCircle(cx - 2.4f, cy, r, pen);
-            c.drawCircle(cx + 2.4f, cy, r, pen);
-        }
-        else
-            c.drawCircle(cx, cy, r, pen);
-
-        FillRect(c, SkRect::MakeXYWH(FormatWidth + 1.f, 2.f, 1.f, rect.height() - 4.f), IOSlotDivider);
+        const bool stereo { project.track(m_id)->stereo };
         textLeft = FormatWidth + 2.f;
-    }
+        setInsets(textLeft, 0.f);
+        left().setDraw([stereo](SkCanvas &c, const SkSize &s) {
+            SkPaint pen;
+            pen.setAntiAlias(true);
+            pen.setStyle(SkPaint::kStroke_Style);
+            pen.setStrokeWidth(1.2f);
+            pen.setColor(TextSecondary);
+            const float cx { FormatWidth * 0.5f + 1.f }, cy { s.height() * 0.5f }, r { 3.6f };
 
-    const SkFont font { Font(9.5f, Weight::Medium) };
-    const float width { s.width() - textLeft };
+            if (stereo)
+            {
+                c.drawCircle(cx - 2.4f, cy, r, pen);
+                c.drawCircle(cx + 2.4f, cy, r, pen);
+            }
+            else
+                c.drawCircle(cx, cy, r, pen);
+
+            FillRect(c, SkRect::MakeXYWH(FormatWidth + 1.f, 2.f, 1.f, s.height() - 4.f), IOSlotDivider);
+        });
+    }
+    else
+        setInsets(0.f, 0.f);
 
     // Narrow strips: "In 1-2", "Out 3-4"
-    if (TextWidth(text, font) > width - 6.f)
+    const SkFont font { Font(9.5f, Weight::Medium) };
+
+    if (TextWidth(text, font) > float(m_width) - textLeft - 6.f)
         for (const auto &[from, to] : { std::pair { "Input ", "In " }, std::pair { "Output ", "Out " } })
             if (text.starts_with(from))
                 text = to + text.substr(strlen(from));
 
-    DrawText(c, Elide(text, font, width - 6.f), textLeft + width * 0.5f, CenterBaseline(font, 0.f, rect.height()), font,
-             none || m_id == 0 ? TextSecondary : Text, Align::Center);
+    setText(text, none || m_id == 0 ? TextSecondary : Text);
 }
 
 void IOSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    SlotPlate::pointerButtonEvent(e);
 
     if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
         return; // A folder stack's main track: a VCA, no audio of its own
@@ -698,8 +735,10 @@ void IOSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 /* ----------------------------------------- InsertSlots ----------------------------------------- */
 
-InsertSlots::InsertSlots(Session &session, uint64_t trackId, AKNode *parent, float width) noexcept : Canvas(parent), m_session(session), m_id(trackId)
+InsertSlots::InsertSlots(Session &session, uint64_t trackId, AKNode *parent, float width) noexcept :
+    AKContainer(YGFlexDirectionColumn, false, parent), m_session(session), m_id(trackId)
 {
+    layout().setGap(YGGutterRow, Gap);
     layout().setWidth(width);
     layout().setFlexShrink(0.f);
     layout().setMargin(YGEdgeBottom, 8.f);
@@ -738,79 +777,76 @@ int InsertSlots::Rows(Project &project) noexcept
 void InsertSlots::sync() noexcept
 {
     layout().setHeight(float(Rows(m_session.project)) * (RowHeight + Gap) - Gap);
-    redraw();
+    updateRows();
 }
 
-void InsertSlots::draw(SkCanvas &c, const SkSize &s)
+void InsertSlots::updateRows() noexcept
 {
-    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
-        return; // A folder stack's main track: a VCA, no audio of its own
-
+    const Track *ft { m_session.project.track(m_id) };
     const auto *slots { m_session.project.plugins(m_id) };
 
-    if (!slots)
-        return;
+    // A folder stack's main track: a VCA, no audio of its own
+    const size_t count { (ft && ft->folder()) || !slots ? 0 : slots->size() + 1 };
 
-    const SkFont font { Font(9.5f, Weight::Medium) };
+    while (m_rows.size() > count)
+        m_rows.pop_back();
 
-    for (size_t i = 0; i <= slots->size(); i++)
+    while (m_rows.size() < count)
+        m_rows.push_back(std::make_unique<SlotPlate>(RowHeight, this));
+
+    for (size_t i = 0; i < count; i++)
     {
-        const SkRect rect { SkRect::MakeXYWH(0.f, float(i) * (RowHeight + Gap), s.width(), RowHeight) };
+        SlotPlate &plate { *m_rows[i] };
 
         // The empty slot after the last plug-in
         if (i == slots->size())
         {
-            FillRRect(c, rect, 3.f, InsertEmpty);
+            plate.setFill(InsertEmpty);
+            plate.setText("", 0);
+            plate.setInsets(0.f, 0.f);
             break;
         }
 
         const PluginSlot &slot { (*slots)[i] };
-        const bool hover { int(i) == m_hoverRow };
-        const SkColor color { !slot.instance ? InsertMissing : slot.bypass ? InsertBypassed : InsertOn };
-        DrawPlate(c, rect.makeInset(0.f, 0.5f).makeOffset(0.f, -0.5f), color);
-        const SkColor text { slot.instance && !slot.bypass ? Text : TextSecondary };
+        const bool on { slot.instance && !slot.bypass };
+        plate.setFill(!slot.instance ? InsertMissing : slot.bypass ? InsertBypassed : InsertOn);
+        plate.setText(slot.name, on ? Text : TextSecondary);
 
-        if (!hover)
+        if (int(i) != m_hoverRow)
         {
-            DrawText(c, Elide(slot.name, font, s.width() - 8.f), s.width() * 0.5f, CenterBaseline(font, rect.top(), RowHeight), font, text, Align::Center);
+            plate.setInsets(0.f, 0.f);
             continue;
         }
 
         // Hovered: the power button and the arrow, each lit under the pointer, the name between them
-        const auto lit { [&](float left, Part part) {
-            if (m_hoverPart == part)
-                FillRect(c, SkRect::MakeLTRB(left, rect.top() + 1.f, left + ButtonWidth, rect.bottom() - 1.f), 0x26FFFFFF);
-        } };
+        plate.setInsets(ButtonWidth + 1.f, ButtonWidth + 1.f);
+        const bool litPower { m_hoverPart == Part::Bypass }, litArrow { m_hoverPart == Part::Replace };
 
-        lit(0.f, Part::Bypass);
-        lit(s.width() - ButtonWidth, Part::Replace);
-        FillRect(c, SkRect::MakeXYWH(ButtonWidth, rect.top() + 3.f, 1.f, RowHeight - 6.f), 0x40000000);
-        FillRect(c, SkRect::MakeXYWH(s.width() - ButtonWidth - 1.f, rect.top() + 3.f, 1.f, RowHeight - 6.f), 0x40000000);
+        plate.left().setDraw([litPower, on](SkCanvas &c, const SkSize &s) {
+            if (litPower)
+                FillRect(c, SkRect::MakeLTRB(0.f, 1.f, ButtonWidth, s.height() - 1.f), 0x26FFFFFF);
 
-        SkPaint stroke;
-        stroke.setAntiAlias(true);
-        stroke.setStyle(SkPaint::kStroke_Style);
-        stroke.setStrokeWidth(1.3f);
-        stroke.setStrokeCap(SkPaint::kRound_Cap);
-        stroke.setStrokeJoin(SkPaint::kRound_Join);
+            FillRect(c, SkRect::MakeXYWH(ButtonWidth, 3.f, 1.f, s.height() - 6.f), 0x40000000);
 
-        // Power: an open ring and a bar, white while it's processing
-        const SkPoint power { ButtonWidth * 0.5f, rect.centerY() };
-        stroke.setColor(slot.instance && !slot.bypass ? Text : TextSecondary);
-        c.drawArc(SkRect::MakeLTRB(power.x() - 4.f, power.y() - 3.5f, power.x() + 4.f, power.y() + 4.5f), -55.f, 290.f, false, stroke);
-        c.drawLine(power.x(), power.y() - 5.f, power.x(), power.y(), stroke);
+            // Power: an open ring and a bar, white while it's processing
+            SkPaint stroke;
+            stroke.setAntiAlias(true);
+            stroke.setStyle(SkPaint::kStroke_Style);
+            stroke.setStrokeWidth(1.3f);
+            stroke.setStrokeCap(SkPaint::kRound_Cap);
+            stroke.setColor(on ? Text : TextSecondary);
+            const SkPoint power { ButtonWidth * 0.5f, s.height() * 0.5f };
+            c.drawArc(SkRect::MakeLTRB(power.x() - 4.f, power.y() - 3.5f, power.x() + 4.f, power.y() + 4.5f), -55.f, 290.f, false, stroke);
+            c.drawLine(power.x(), power.y() - 5.f, power.x(), power.y(), stroke);
+        });
 
-        // The arrow down
-        const SkPoint arrow { s.width() - ButtonWidth * 0.5f, rect.centerY() };
-        SkPathBuilder chevron;
-        chevron.moveTo(arrow.x() - 3.f, arrow.y() - 1.5f);
-        chevron.lineTo(arrow.x(), arrow.y() + 1.5f);
-        chevron.lineTo(arrow.x() + 3.f, arrow.y() - 1.5f);
-        stroke.setColor(Text);
-        c.drawPath(chevron.detach(), stroke);
+        plate.right().setDraw([litArrow](SkCanvas &c, const SkSize &s) {
+            if (litArrow)
+                FillRect(c, SkRect::MakeLTRB(1.f, 1.f, s.width(), s.height() - 1.f), 0x26FFFFFF);
 
-        DrawText(c, Elide(slot.name, font, s.width() - 2.f * ButtonWidth - 4.f), s.width() * 0.5f, CenterBaseline(font, rect.top(), RowHeight), font,
-                 text, Align::Center);
+            FillRect(c, SkRect::MakeXYWH(0.f, 3.f, 1.f, s.height() - 6.f), 0x40000000);
+            DrawChevron(c, 1.f + ButtonWidth * 0.5f, s.height() * 0.5f, Text, 3.f, 1.5f, 1.3f);
+        });
     }
 }
 
@@ -834,7 +870,7 @@ InsertSlots::Part InsertSlots::partAt(SkPoint p, int *row) const noexcept
 
 void InsertSlots::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKContainer::pointerMoveEvent(e);
     int row;
     const Part part { partAt(pointerPos(), &row) };
 
@@ -845,25 +881,25 @@ void InsertSlots::pointerMoveEvent(const CZPointerMoveEvent &e)
     {
         m_hoverRow = row;
         m_hoverPart = part;
-        redraw();
+        updateRows();
     }
 }
 
 void InsertSlots::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
-    Canvas::pointerLeaveEvent(e);
+    AKContainer::pointerLeaveEvent(e);
 
     if (m_hoverRow >= 0)
     {
         m_hoverRow = -1;
         m_hoverPart = Part::None;
-        redraw();
+        updateRows();
     }
 }
 
 void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKContainer::pointerButtonEvent(e);
 
     if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
         return; // A folder stack's main track: a VCA, no audio of its own
@@ -917,7 +953,7 @@ void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
         break;
     }
 
-    redraw();
+    updateRows();
 }
 
 /* ----------------------------------------- ChannelStrip ---------------------------------------- */
@@ -925,30 +961,33 @@ void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
 /* ---------------------------------------- AutoModeSlot ----------------------------------------- */
 
 AutoModeSlot::AutoModeSlot(Session &session, uint64_t trackId, AKNode *parent) noexcept :
-    Canvas(parent), m_session(session), m_id(trackId)
+    SlotPlate(Height, parent), m_session(session), m_id(trackId)
 {
-    layout().setHeight(Height);
+    sync();
     layout().setFlexShrink(0.f);
     layout().setMargin(YGEdgeBottom, 4.f);
 
     // Stereo Out has none: just the room, so the strips line up
-    if (m_id == 0)
-        setInputRegion(&NoInput);
-    else
+    if (m_id != 0)
+    {
+        setInputRegion(nullptr);
         QuickHelp::Set(this, "Automation Mode", "How the channel's automation plays and records. Off: it's ignored. Read: it moves the controls. "
                                                 "Touch: moving a control while playing records it, and letting go goes back to what was there. "
                                                 "Latch: like Touch, but the last value stays until you stop. Write: records over everything as it plays.");
+    }
 }
 
-void AutoModeSlot::draw(SkCanvas &c, const SkSize &s)
+void AutoModeSlot::sync() noexcept
 {
-    if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
-        return; // A folder stack's main track: a VCA, no audio of its own
-
     const Track *t { m_id ? m_session.project.track(m_id) : nullptr };
 
-    if (!t)
+    // A folder stack's main track: a VCA, no audio of its own
+    if (!t || t->folder())
+    {
+        setFill(SK_ColorTRANSPARENT);
+        setText("", 0);
         return;
+    }
 
     // Like the header's popup: the mode's color (Read: green text without automation, a green box with it)
     const bool any { std::any_of(t->automation.begin(), t->automation.end(), [](const AutoLane &l){ return !l.points.empty(); }) };
@@ -968,15 +1007,13 @@ void AutoModeSlot::draw(SkCanvas &c, const SkSize &s)
     case AutoMode::Write: fill = AutoWrite; break;
     }
 
-    const SkRect rect { SkRect::MakeWH(s.width(), s.height() - 1.f) };
-    DrawPlate(c, rect, fill);
-    const SkFont font { Font(9.5f, Weight::Medium) };
-    DrawText(c, AutoModeName(t->autoMode), s.width() * 0.5f, CenterBaseline(font, 0.f, rect.height()), font, text, Align::Center);
+    setFill(fill);
+    setText(AutoModeName(t->autoMode), text);
 }
 
 void AutoModeSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    SlotPlate::pointerButtonEvent(e);
 
     if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
         return; // A folder stack's main track: a VCA, no audio of its own
@@ -1007,28 +1044,32 @@ void AutoModeSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
 /* ------------------------------------------ GroupSlot ------------------------------------------ */
 
 GroupSlot::GroupSlot(Session &session, uint64_t trackId, AKNode *parent) noexcept :
-    Canvas(parent), m_session(session), m_id(trackId)
+    SlotPlate(Height, parent), m_session(session), m_id(trackId)
 {
-    layout().setHeight(Height);
+    sync();
     layout().setFlexShrink(0.f);
     layout().setMargin(YGEdgeBottom, 4.f);
 
-    if (m_id == 0)
-        setInputRegion(&NoInput);
-    else
+    if (m_id != 0)
+        setInputRegion(nullptr);
+
+    if (m_id != 0)
         QuickHelp::Set(this, "Group", "The Mixer groups the channel is in: changing it changes the others (what's linked is in the group's settings, "
                                       "in the Inspector). Click to choose; Shift-click to put it in several. Hold G to change it alone.");
 }
 
-void GroupSlot::draw(SkCanvas &c, const SkSize &s)
+void GroupSlot::sync() noexcept
 {
     const Track *t { m_id ? m_session.project.track(m_id) : nullptr };
 
     if (!t)
+    {
+        setFill(SK_ColorTRANSPARENT);
+        setText("", 0);
         return;
+    }
 
-    const SkRect rect { SkRect::MakeWH(s.width(), s.height() - 1.f) };
-    DrawPlate(c, rect, IOSlotFill);
+    setFill(IOSlotFill);
     std::string text;
 
     if (t->groups.size() == 1)
@@ -1040,17 +1081,12 @@ void GroupSlot::draw(SkCanvas &c, const SkSize &s)
         for (const int id : t->groups)
             text += (text.empty() ? "" : ", ") + std::to_string(id);
 
-    if (text.empty())
-        return;
-
-    const SkFont font { Font(9.5f, Weight::Medium) };
-    const bool active { m_session.project.groupsActive() };
-    DrawText(c, Elide(text, font, s.width() - 6.f), s.width() * 0.5f, CenterBaseline(font, 0.f, rect.height()), font, active ? Text : TextSecondary, Align::Center);
+    setText(text, m_session.project.groupsActive() ? Text : TextSecondary);
 }
 
 void GroupSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    SlotPlate::pointerButtonEvent(e);
 
     if (!e.pressed || m_id == 0 || (e.button != BTN_LEFT && e.button != BTN_RIGHT))
         return;
@@ -1125,7 +1161,7 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
     const bool master { trackId == 0 };
     layout().setFlexShrink(0.f);
 
-    for (Canvas *slot : std::initializer_list<Canvas*> { &m_inputSlot, &m_inserts, &m_sends, &m_outputSlot, &m_groupSlot, &m_autoSlot })
+    for (AKNode *slot : std::initializer_list<AKNode*> { &m_inputSlot, &m_inserts, &m_sends, &m_outputSlot, &m_groupSlot, &m_autoSlot })
     {
         if (inInspector)
         {
@@ -1313,7 +1349,7 @@ void ChannelStrip::sync() noexcept
     const bool selected { project.trackSelected(m_id) };
     setColor(CZAdaptiveColor(selected && !m_inInspector ? StripSelected : Strip));
     m_icon.setColor(ColorsFull[t->color % ColorCount]);
-    m_icon.setKind(project.stackMain(*t) ? TrackIcon::Kind::Stack : TrackIcon::KindOf(*t));
+    m_icon.setKind(TrackIcon::KindOf(*t, project.stackMain(*t)));
     m_pan.setValue(t->pan);
     m_fader.setValue(DbToFader(t->gainDb));
     m_gainBox.setText(FormatDb(t->gainDb), Text);
@@ -1443,6 +1479,14 @@ void ChannelStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
     }
 
     SelectFromStrip(this, m_session, m_id);
+
+    // The Inspector's strip: a click on its icon chooses another one (Logic's)
+    if (m_inInspector && e.button == BTN_LEFT && m_icon.worldRect().contains(int(AKApp::Get()->pointer().pos().x()), int(AKApp::Get()->pointer().pos().y())))
+    {
+        m_session.menuBelow = m_icon.worldRect();
+        m_session.ask("track-icon-menu", &e);
+        return;
+    }
 
     // Presses reach the strip after the node pressed (its parents get them too): the slots and the
     // name have menus of their own

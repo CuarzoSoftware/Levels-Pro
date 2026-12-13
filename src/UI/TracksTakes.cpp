@@ -45,6 +45,7 @@ void TakeLanesHeader::draw(SkCanvas &c, const SkSize &s)
 {
     const bool selected { m_session.project.trackSelected(m_id) };
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), Mix(0xFF000000, selected ? HeaderSelected : Header, 0.18f));
+    setOpaque();
     FillRect(c, SkRect::MakeXYWH(0.f, s.height() - 1.f, s.width(), 1.f), LaneSeparator);
 }
 
@@ -53,7 +54,7 @@ void TakeLanesHeader::draw(SkCanvas &c, const SkSize &s)
 Workspace::FolderStrip Workspace::folderStrip(const SkRect &rect) const noexcept
 {
     FolderStrip strip;
-    const float left { std::max(rect.left(), 0.f) + 2.f };
+    const float left { rect.left() + 2.f }; // At the region's start, wherever the view is (drawn in tiles)
     strip.triangle = SkRect::MakeLTRB(left, rect.top(), left + 13.f, rect.top() + RegionNameStrip);
 
     if (rect.right() - left > 70.f)
@@ -64,51 +65,10 @@ Workspace::FolderStrip Workspace::folderStrip(const SkRect &rect) const noexcept
     return strip;
 }
 
-void Workspace::drawWave(SkCanvas &c, const Source &source, double x0, int64_t from, int64_t to, float mid, float amp, SkColor color, float width)
+void Workspace::drawWave(SkCanvas &c, const std::shared_ptr<const Source> &source, double x0, int64_t from, int64_t to, float mid, float amp, SkColor color, float)
 {
-    const double framesPerPx { double(m_session.project.sampleRate()) / m_session.pxPerSecond };
-    from = std::max<int64_t>(0, from);
-    to = std::min(to, source.frames);
-
-    if (to <= from || framesPerPx <= 0.0)
-        return;
-
-    const double xa { x0 + double(from) / framesPerPx }, xb { x0 + double(to) / framesPerPx };
-    const int first { int(std::floor(std::max(xa, 0.0))) }, last { int(std::ceil(std::min(xb, double(width)))) };
-    std::vector<SkPoint> top, bottom;
-
-    for (int px = first; px < last; px++)
-    {
-        const double f0 { (double(px) - x0) * framesPerPx };
-        const int64_t s { std::max(from, int64_t(f0)) };
-        const int64_t e { std::min(to, std::max(s + 1, int64_t(f0 + framesPerPx))) };
-
-        if (s >= e)
-            continue;
-
-        float mn, mx;
-        source.peak(s, e, mn, mx);
-        top.push_back({ float(px), mid - std::clamp(mx, -1.f, 1.f) * amp - 0.5f });
-        bottom.push_back({ float(px), mid - std::clamp(mn, -1.f, 1.f) * amp + 0.5f });
-    }
-
-    if (top.size() < 2)
-        return;
-
-    SkPathBuilder path;
-    path.moveTo(top.front());
-
-    for (size_t i = 1; i < top.size(); i++)
-        path.lineTo(top[i]);
-
-    for (size_t i = bottom.size(); i-- > 0; )
-        path.lineTo(bottom[i]);
-
-    path.close();
-    SkPaint wave;
-    wave.setAntiAlias(true);
-    wave.setColor(color);
-    c.drawPath(path.detach(), wave);
+    m_waves.draw(c, source, x0, false, from, to, mid - amp, mid + amp, color,
+                 double(m_session.project.sampleRate()) / m_session.pxPerSecond);
 }
 
 void Workspace::drawComp(SkCanvas &c, const Region &r, float top, float bottom, SkColor color, float width)
@@ -131,7 +91,7 @@ void Workspace::drawComp(SkCanvas &c, const Region &r, float top, float bottom, 
         if (b <= a)
             continue;
 
-        drawWave(c, *take->source, m_session.frameToX(origin + take->start - take->offset),
+        drawWave(c, take->source, m_session.frameToX(origin + take->start - take->offset),
                  take->offset + (a - take->start), take->offset + (b - take->start), mid, amp, color, width);
 
         // Where a section starts after another one: a line
@@ -193,9 +153,10 @@ void Workspace::drawTakeLanes(SkCanvas &c, const Track &track, float laneBottom,
 
             // Gray, its waveform lighter, its name light
             FillRect(c, rect, TakeGray);
-            drawWave(c, *take.source, xSource, take.offset + (a - take.start), take.offset + (b - take.start), mid, amp, TakeGrayWave, width);
-            const float tx { std::max(rect.left(), 0.f) + 5.f };
-            const std::string name { rect.width() > 24.f ? Elide(take.name, font, rect.right() - tx - 4.f) : std::string() };
+            drawWave(c, take.source, xSource, take.offset + (a - take.start), take.offset + (b - take.start), mid, amp, TakeGrayWave, width);
+            // From the take's own ends (drawn in tiles, see TileLayer)
+            const float tx { float(std::max(x0d, -1e7)) + 5.f }, tright { float(std::min(x1d, 1e7)) };
+            const std::string name { tright - tx > 19.f ? Elide(take.name, font, tright - tx - 4.f) : std::string() };
             const float baseline { CenterBaseline(font, rect.top(), TakeNameStrip) };
 
             if (!name.empty())
@@ -218,7 +179,7 @@ void Workspace::drawTakeLanes(SkCanvas &c, const Track &track, float laneBottom,
                 c.clipRect(part);
                 FillRect(c, part, base);
                 FillRect(c, SkRect::MakeLTRB(part.left(), part.top(), part.right(), part.top() + TakeNameStrip), pale);
-                drawWave(c, *take.source, xSource, take.offset + (sa - take.start), take.offset + (sb - take.start), mid, amp, pale, width);
+                drawWave(c, take.source, xSource, take.offset + (sa - take.start), take.offset + (sb - take.start), mid, amp, pale, width);
 
                 // Its name dark on the pale strip
                 if (!name.empty())

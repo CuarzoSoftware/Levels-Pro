@@ -27,6 +27,9 @@ std::shared_ptr<CZ::RImage> ToolIconImage(Tool tool);
 /// A menu icon: a rounded square of @p color (the Color menus).
 std::shared_ptr<CZ::RImage> SwatchImage(SkColor color);
 
+/// A track icon (TrackIcon::Kind @p kind, as an int) in @p color, for menus.
+std::shared_ptr<CZ::RImage> TrackIconImage(int kind, SkColor color);
+
 /**
  * @brief Sets the pointer to the tool's shape (an image; the Pointer tool clears it). The Marquee
  *        tool is a crosshair, the Text tool an I-beam and the Zoom tool a magnifier: standard shapes

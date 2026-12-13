@@ -1353,7 +1353,7 @@ int main()
         RecordBuffer rec { 2, 1, 1024 }; // Inputs 2-3
         std::vector<float> in0(300, 9.f), in1(300), in2(300);
         const float *in[3] { in0.data(), in1.data(), in2.data() };
-        std::vector<float> out[2];
+        RecordedAudio out { 2, 1024 }; // Small chunks: the reads cross their ends
         CHECK(rec.start() == -1);
         int64_t written { 0 };
 
@@ -1371,11 +1371,16 @@ int main()
         }
 
         CHECK(rec.start() == 5000 && rec.backlog() == 7 && rec.dropped() == 0);
-        CHECK(out[0].size() == 3000 && out[1].size() == 3000);
+        CHECK(out.frames() == 3000);
+        const std::vector<float> left { out.copy(0, 0, out.frames()) }, right { out.copy(1, 0, out.frames()) };
         bool ordered { true };
 
-        for (size_t i = 0; i < out[0].size(); i++)
-            ordered &= out[0][i] == float(i) && out[1][i] == -float(i);
+        for (size_t i = 0; i < left.size(); i++)
+            ordered &= left[i] == float(i) && right[i] == -float(i) && *out.at(0, int64_t(i)) == float(i);
+
+        // Copies across chunks
+        const std::vector<float> middle { out.copy(1, 1000, 2100) };
+        ordered &= middle.size() == 1100 && middle.front() == -1000.f && middle.back() == -2099.f;
 
         CHECK(ordered);
 

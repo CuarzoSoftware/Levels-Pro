@@ -178,6 +178,7 @@ const TypingView::KeyRect *TypingView::keyAt(SkPoint p, const std::vector<KeyRec
 void TypingView::draw(SkCanvas &c, const SkSize &s)
 {
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), Background);
+    setOpaque();
 
     // The modes: Keyboard (a piano) and Musical Typing (a key), as Logic's two buttons
     for (const Mode mode : { Mode::Keyboard, Mode::Typing })

@@ -4,6 +4,7 @@
 #include <Audio/Automation.h>
 #include <Audio/Instrument.h>
 #include <Audio/MidiInput.h>
+#include <Audio/RecordedAudio.h>
 #include <Audio/Source.h>
 #include <Plugins/ClapHost.h>
 #include <algorithm>
@@ -199,8 +200,8 @@ public:
     /// on the timeline). @p backlog: frames the input was late, kept with the first ones.
     void write(const float *const *in, int inChannels, int frames, int64_t pos, int backlog) noexcept;
 
-    /// Main thread: appends what was written since the last call to @p out (one vector per channel).
-    void read(std::vector<float> *out);
+    /// Main thread: appends what was written since the last call to @p out.
+    void read(RecordedAudio &out);
 
     /// Where the first frame recorded goes on the timeline (-1: nothing recorded yet).
     int64_t start() const noexcept { return m_start.load(std::memory_order_acquire); }

@@ -928,16 +928,21 @@ void RecordBuffer::write(const float *const *in, int inChannels, int frames, int
     m_write.store(w + n, std::memory_order_release);
 }
 
-void RecordBuffer::read(std::vector<float> *out)
+void RecordBuffer::read(RecordedAudio &out)
 {
     const uint64_t r { m_read.load(std::memory_order_relaxed) }, w { m_write.load(std::memory_order_acquire) };
 
-    for (int c = 0; c < channels; c++)
+    for (uint64_t i = r; i < w; )
     {
-        out[c].reserve(out[c].size() + size_t(w - r));
+        float *dst[2];
+        const int64_t n { out.prepare(int64_t(w - i), dst) };
 
-        for (uint64_t i = r; i < w; i++)
-            out[c].push_back(m_data[(i % m_capacity) * size_t(channels) + size_t(c)]);
+        for (int c = 0; c < channels && c < out.channels(); c++)
+            for (int64_t k = 0; k < n; k++)
+                dst[c][k] = m_data[((i + uint64_t(k)) % m_capacity) * size_t(channels) + size_t(c)];
+
+        out.commit(n);
+        i += uint64_t(n);
     }
 
     m_read.store(w, std::memory_order_release);
@@ -1591,11 +1596,28 @@ void Engine::process(float *out, int frames) noexcept
         m_mixer.setInputs(m_inBufs, m_inputs);
         m_mixer.process(*m_current, pos, n, m_bufs, m_channels, from, to);
 
-        // What the record enabled tracks get, as it's played
+        // What the record enabled tracks get, as it's played. Tracks recording the same input
+        // share a buffer (see Session::TakeAudio): written once
         if (recording && playing)
-            for (const MixTrack &t : m_current->tracks)
-                if (t.record)
-                    t.record->write(m_inBufs, m_inputs, n, pos, m_inBacklog);
+        {
+            const auto &tracks { m_current->tracks };
+
+            for (size_t i = 0; i < tracks.size(); i++)
+            {
+                const auto &buffer { tracks[i].record };
+
+                if (!buffer)
+                    continue;
+
+                bool written { false };
+
+                for (size_t j = 0; j < i && !written; j++)
+                    written = tracks[j].record == buffer;
+
+                if (!written)
+                    buffer->write(m_inBufs, m_inputs, n, pos, m_inBacklog);
+            }
+        }
 
         if (playing && m_metronome.load(std::memory_order_relaxed))
             click(pos, n, 0);

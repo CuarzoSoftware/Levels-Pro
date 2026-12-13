@@ -114,6 +114,7 @@ inline constexpr SkColor ClipRed            { 0xFFD0342C };
 inline constexpr SkColor PanArc             { 0xFF54D769 };
 inline constexpr SkColor PanRing            { 0xFF3C3C3C };
 inline constexpr SkColor PanCap             { 0xFF868686 };
+inline constexpr SkColor FaderCap           { 0xFFB0B2B3 };
 inline constexpr SkColor PeakText           { 0xFF66F27E };
 inline constexpr SkColor ScaleText          { 0xFF9FA0A0 };
 inline constexpr SkColor FaderTick          { 0xFF919191 };
@@ -208,10 +209,7 @@ float CenterBaseline(const SkFont &font, float top, float height) noexcept;
 void FillRRect(SkCanvas &c, const SkRect &rect, float radius, SkColor color) noexcept;
 void FillRect(SkCanvas &c, const SkRect &rect, SkColor color) noexcept;
 
-/// A raised button or slot: one light gray plate image (a gradient, a light top edge, a soft
-/// shadow below), stretched as a nine-patch and multiplied by @p color, which is what its body
-/// averages. Buttons, slots and plug-in slots all use it, in their own colors. A joined side is
-/// square (buttons side by side).
+/// A flat button or slot: a rounded rect in @p color. A joined side is square (buttons side by side).
 void DrawPlate(SkCanvas &c, const SkRect &rect, SkColor color, float radius = 3.f, bool joinLeft = false, bool joinRight = false) noexcept;
 
 /// A macOS checkbox (blue with a tick when on) and its label, centered vertically in @p box.

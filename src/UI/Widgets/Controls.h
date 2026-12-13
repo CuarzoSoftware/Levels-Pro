@@ -2,6 +2,8 @@
 #define LV_CONTROLS_H
 
 #include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKRoundSolidColor.h>
+#include <CZ/AK/Nodes/AKText.h>
 #include <UI/Theme.h>
 #include <CZ/Core/CZSignal.h>
 #include <functional>
@@ -11,12 +13,12 @@ namespace LV
 {
 
 /**
- * @brief A push button drawn as a rounded rectangle with a letter, a word or an icon.
+ * @brief A flat push button: a rounded rect (AKRoundSolidColor) with a label (AKText) or an icon.
  *
  * It doesn't toggle by itself: its owner calls setOn() when what it stands for changes (the mute of
  * a track, the transport playing…), so the button always shows the model's state.
  */
-class Button final : public Canvas
+class Button final : public CZ::AKRoundSolidColor
 {
 public:
     enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Editors, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar, Record, Metronome, CountIn, Automation, Catch, Link, NotePad };
@@ -33,27 +35,42 @@ public:
     void setColors(SkColor off, SkColor on) noexcept;
     /// Text or icon color while off and while on.
     void setGlyphColors(SkColor off, SkColor on) noexcept;
-    void setRadius(float radius) noexcept { m_radius = radius; redraw(); }
-    void setFont(float size, Theme::Weight weight) noexcept { m_fontSize = size; m_weight = weight; redraw(); }
+    void setRadius(float radius) noexcept { m_radius = radius; updateRadius(); }
+    void setFont(float size, Theme::Weight weight) noexcept;
 
     /// Which corners are rounded (pairs of joined buttons round only their outer ones).
-    void setJoin(bool left, bool right) noexcept { m_joinLeft = left; m_joinRight = right; redraw(); }
+    void setJoin(bool left, bool right) noexcept { m_joinLeft = left; m_joinRight = right; updateRadius(); }
 
     CZ::CZSignal<> onClick;
 
 protected:
-    void draw(SkCanvas &c, const SkSize &size) override;
     void pointerEnterEvent(const CZ::CZPointerEnterEvent &e) override;
     void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
 
 private:
-    std::string m_label;
+    /// The icon, drawn once into a texture (redrawn only when its color changes).
+    class Glyph final : public Canvas
+    {
+    public:
+        Glyph(Button &button) noexcept;
+        SkColor color { 0 };
+    protected:
+        void draw(SkCanvas &c, const SkSize &size) override;
+    private:
+        Button &m_button;
+    };
+
+    void init() noexcept;
+    void update() noexcept;
+    void updateRadius() noexcept;
+
     Icon m_icon { Icon::None };
+    CZ::AKText m_text;
+    Glyph m_glyph;
     SkColor m_off { Theme::HeaderButton }, m_onColor { Theme::Accent };
     SkColor m_glyphOff { Theme::Text }, m_glyphOn { Theme::Text };
-    float m_radius { 4.f }, m_fontSize { 11.f };
-    Theme::Weight m_weight { Theme::Weight::Medium };
+    float m_radius { 4.f };
     bool m_on { false }, m_hover { false }, m_pressed { false }, m_enabled { true };
     bool m_joinLeft { false }, m_joinRight { false };
 };
@@ -203,16 +220,34 @@ private:
 
 struct Track;
 
-/// The rounded tile that stands for a track, in its color: a waveform (audio), a keyboard (a
-/// software instrument) or a drum (a drum kit).
+/**
+ * @brief The rounded tile that stands for a track, in its color.
+ *
+ * By default the one of its kind: a waveform (audio), a keyboard (a software instrument), a drum
+ * (a drum kit) or layers (a stack). Like Logic's, another one can be chosen (Track › Icon, or a
+ * click on the icon in the Inspector's strip): a microphone, a guitar, a bass, a synth, strings,
+ * brass or a speaker. Stored by name in Track::icon.
+ */
 class TrackIcon final : public Canvas
 {
 public:
-    enum class Kind { Audio, Keyboard, Drums, Stack };
+    enum class Kind { Audio, Keyboard, Drums, Stack, Microphone, Guitar, Bass, Synth, Strings, Brass, Speaker, Count };
     explicit TrackIcon(CZ::AKNode *parent = nullptr) noexcept;
     void setColor(SkColor color) noexcept;
     void setKind(Kind kind) noexcept;
-    static Kind KindOf(const Track &track) noexcept;
+
+    /// The icon of @p track: the one chosen for it, else the one of its kind (@p stackMain: a stack's main track).
+    static Kind KindOf(const Track &track, bool stackMain = false) noexcept;
+
+    /// What Track::icon stores for @p kind, and its name in menus.
+    static const char *Name(Kind kind) noexcept;
+    static const char *Title(Kind kind) noexcept;
+
+    /// The kind named @p name (see Name()), or Count if none is.
+    static Kind FromName(const std::string &name) noexcept;
+
+    /// Draws the tile of @p kind in @p color filling @p size (menus draw it too).
+    static void Draw(SkCanvas &c, const SkSize &size, Kind kind, SkColor color) noexcept;
 
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;

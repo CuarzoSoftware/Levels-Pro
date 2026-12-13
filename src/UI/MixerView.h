@@ -3,6 +3,7 @@
 
 #include <UI/Session.h>
 #include <UI/Widgets/Controls.h>
+#include <UI/Widgets/Plate.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
 #include <CZ/AK/Nodes/AKText.h>
@@ -64,7 +65,7 @@ private:
  * an arrow at its right (its menu, as a right click shows it). A click elsewhere on it opens its window,
  * a right click its menu; a click on the empty slot opens the plug-in picker.
  */
-class InsertSlots final : public Canvas
+class InsertSlots final : public CZ::AKContainer
 {
 public:
     static constexpr float RowHeight { 17.f }, Gap { 2.f };
@@ -75,7 +76,6 @@ public:
     void sync() noexcept;
 
 protected:
-    void draw(SkCanvas &c, const SkSize &size) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
     void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
     void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
@@ -85,11 +85,16 @@ private:
     enum class Part { None, Bypass, Replace, Body };
     static constexpr float ButtonWidth { 15.f };
     Part partAt(SkPoint p, int *row) const noexcept;
+    /// Shows the plug-ins (a SlotPlate each, and the empty one) and the hovered one's buttons.
+    void updateRows() noexcept;
+    SkPoint pointerPos() const noexcept { return PointerPos(*this); }
+    SkSize size() const noexcept { return SkSize::Make(worldRect().width(), worldRect().height()); }
 
     Session &m_session;
     uint64_t m_id;
     int m_hoverRow { -1 };
     Part m_hoverPart { Part::None };
+    std::vector<std::unique_ptr<SlotPlate>> m_rows;
 };
 
 /**
@@ -104,7 +109,7 @@ private:
  * "send-menu"). A click on the empty slot (or the placeholder) opens the buses. The knob is dragged
  * up and down (the slot shows the level meanwhile); a double click or an Option click is 0 dB.
  */
-class SendSlots final : public Canvas
+class SendSlots final : public CZ::AKContainer
 {
 public:
     static constexpr float RowHeight { 17.f }, Gap { 2.f }, KnobWidth { 17.f }, ArrowWidth { 13.f };
@@ -117,12 +122,23 @@ public:
     void sync() noexcept;
 
 protected:
-    void draw(SkCanvas &c, const SkSize &size) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
     void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
     void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
+    void layoutEvent(const CZ::CZLayoutEvent &e) override;
 
 private:
+    /// A send: its button (a SlotPlate) and its level knob beside it.
+    struct Row final : public CZ::AKContainer
+    {
+        Row(CZ::AKNode *parent) noexcept;
+        SlotPlate plate { RowHeight, this };
+        Icon knob { this };
+    };
+
+    /// Shows the sends (a Row each, and the empty one), their levels and the hovered one's arrow.
+    void updateRows() noexcept;
+    SkPoint pointerPos() const noexcept { return PointerPos(*this); }
     const std::vector<Send> *sends() noexcept;
     bool onKnob(float x) const noexcept;
     bool onArrow(float x) const noexcept;
@@ -135,6 +151,8 @@ private:
     int m_hovered { -1 };      // The send whose button the pointer is over: it shows its menu's arrow
     float m_dragStartY { 0.f }, m_dragStartPos { 0.f };
     std::vector<float> m_shownLevels; // The knobs as drawn (automation moves them)
+    std::vector<std::unique_ptr<Row>> m_rows;
+    DoubleClick m_doubleClick;
 public:
     /// Redraws if automation moved a knob.
     void update() noexcept;
@@ -147,36 +165,36 @@ public:
  * mono, two: stereo; a click switches it); the output slot where its audio goes. A click on the
  * name opens the menu of choices (MainWindow builds it: "io-menu").
  */
-class IOSlot final : public Canvas
+class IOSlot final : public SlotPlate
 {
 public:
     static constexpr float Height { 17.f }, FormatWidth { 16.f };
     IOSlot(Session &session, uint64_t trackId, bool input, CZ::AKNode *parent) noexcept;
-    void sync() noexcept { redraw(); }
+    void sync() noexcept;
 
 protected:
-    void draw(SkCanvas &c, const SkSize &size) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void layoutEvent(const CZ::CZLayoutEvent &e) override;
 
 private:
     Session &m_session;
     uint64_t m_id;
     bool m_input;
+    int m_width { -1 }; // Synced for: narrow ones say "In 1-2"
 };
 
 /**
  * @brief A channel strip's automation mode, below its output slot (like Logic's): Off, Read,
  *        Touch, Latch or Write, in the mode's color. A click opens the menu of modes.
  */
-class AutoModeSlot final : public Canvas
+class AutoModeSlot final : public SlotPlate
 {
 public:
     static constexpr float Height { 17.f };
     AutoModeSlot(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
-    void sync() noexcept { redraw(); }
+    void sync() noexcept;
 
 protected:
-    void draw(SkCanvas &c, const SkSize &size) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
 
 private:
@@ -189,15 +207,14 @@ private:
  *        Mixer groups it's in ("Group 1", or "1, 2"). A click opens the menu: No Group, the groups
  *        (Shift: in several), a new one, Open Group Settings, Groups Active.
  */
-class GroupSlot final : public Canvas
+class GroupSlot final : public SlotPlate
 {
 public:
     static constexpr float Height { 17.f };
     GroupSlot(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
-    void sync() noexcept { redraw(); }
+    void sync() noexcept;
 
 protected:
-    void draw(SkCanvas &c, const SkSize &size) override;
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
 
 private:
