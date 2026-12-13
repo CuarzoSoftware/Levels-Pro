@@ -973,17 +973,7 @@ void Workspace::drawAutoHelpTag(SkCanvas &c, const SkSize &s)
         return;
 
     const AutoPoint &pt { l->points[size_t(m_autoGrab)] };
-    const auto &st { p.state() };
-    const int64_t ppq { Ppq };
-    const int64_t beat { ppq * 4 / std::max(1, st.sigDen) }, bar { beat * st.sigNum }, division { ppq / 4 };
-    int64_t tick { std::max<int64_t>(0, p.framesToTicks(pt.frame)) };
-    const int64_t bars { tick / bar };
-    tick -= bars * bar;
-    const int64_t beats { tick / beat };
-    tick -= beats * beat;
-    const int64_t divs { tick / division };
-    tick -= divs * division;
-    const std::string position { std::to_string(bars + 1) + " " + std::to_string(beats + 1) + " " + std::to_string(divs + 1) + " " + std::to_string(tick + 1) };
+    const std::string position { p.positionText(p.tickAt(double(pt.frame))) };
 
     std::string name { p.autoName(*t, m_autoTarget) };
     std::string value { p.autoText(*t, m_autoTarget, pt.value) };

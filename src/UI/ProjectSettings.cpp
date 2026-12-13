@@ -79,14 +79,31 @@ static void DrawSpeaker(SkCanvas &c, float cx, float cy, SkColor color)
         c.drawArc(SkRect::MakeXYWH(cx + 1.f - radius, cy - radius, radius * 2.f, radius * 2.f), -45.f, 90.f, false, wave);
 }
 
+// Smart Tempo's glyph: a metronome
+static void DrawMetronome(SkCanvas &c, float cx, float cy, SkColor color)
+{
+    SkPaint pen;
+    pen.setAntiAlias(true);
+    pen.setColor(color);
+    pen.setStyle(SkPaint::kStroke_Style);
+    pen.setStrokeWidth(1.8f);
+    pen.setStrokeJoin(SkPaint::kRound_Join);
+    pen.setStrokeCap(SkPaint::kRound_Cap);
+    SkPathBuilder body;
+    body.moveTo(cx - 4.f, cy - 10.f); body.lineTo(cx + 4.f, cy - 10.f); body.lineTo(cx + 9.f, cy + 10.f); body.lineTo(cx - 9.f, cy + 10.f); body.close();
+    c.drawPath(body.detach(), pen);
+    c.drawLine(cx, cy + 6.f, cx + 7.f, cy - 9.f, pen);
+}
+
 ProjectSettingsView::ProjectSettingsView(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
 {
     layout().setFlex(1.f);
-    QuickHelp::Set(this, "Project Settings", "Saved with the project. General: the tempo, the time signature, the key, and Project End, where playback stops. Audio: the sample rate (changing it converts the project's audio) and the playback volume.");
+    QuickHelp::Set(this, "Project Settings", "Saved with the project. General: the tempo, the time signature, the key, and Project End, where playback stops. "
+                   "Smart Tempo: what imported audio does to the tempo. Audio: the sample rate (changing it converts the project's audio) and the playback volume.");
 
     // The tempo or the end may change from the LCD, the Mixer or undo while it's shown
     m_session.project.onChanged.subscribe(this, [this](uint32_t changes){
-        if (changes & (Project::Tempo | Project::Regions | Project::MixerCh))
+        if (changes & (Project::Tempo | Project::Regions | Project::MixerCh | Project::Meta))
             redraw();
     });
 }
@@ -102,7 +119,7 @@ void ProjectSettingsView::select(Pane pane) noexcept
     m_pane = pane;
 
     if (onTitle)
-        onTitle(pane == Pane::General ? "General" : "Audio");
+        onTitle(pane == Pane::General ? "General" : pane == Pane::SmartTempo ? "Smart Tempo" : "Audio");
 
     redraw();
 }
@@ -111,8 +128,9 @@ ProjectSettingsView::Rects ProjectSettingsView::rects(const SkSize &s) const noe
 {
     Rects r;
     const float cx { s.width() * 0.5f };
-    r.general = SkRect::MakeXYWH(cx - 80.f, 6.f, 76.f, ToolbarHeight - 12.f);
-    r.audio = SkRect::MakeXYWH(cx + 4.f, 6.f, 76.f, ToolbarHeight - 12.f);
+    r.general = SkRect::MakeXYWH(cx - 132.f, 6.f, 76.f, ToolbarHeight - 12.f);
+    r.smartTempo = SkRect::MakeXYWH(cx - 52.f, 6.f, 104.f, ToolbarHeight - 12.f);
+    r.audio = SkRect::MakeXYWH(cx + 56.f, 6.f, 76.f, ToolbarHeight - 12.f);
 
     const float y { ContentTop };
     r.tempo = SkRect::MakeXYWH(ControlLeft, y, 96.f, 24.f);
@@ -128,6 +146,8 @@ ProjectSettingsView::Rects ProjectSettingsView::rects(const SkSize &s) const noe
         *up = SkRect::MakeXYWH(field->right() - 22.f, field->top(), 22.f, field->height());
     }
 
+    r.tempoMode = SkRect::MakeXYWH(ControlLeft + 60.f, y, 180.f, 24.f);
+    r.follow = SkRect::MakeXYWH(ControlLeft + 60.f, y + RowStep, 180.f, 24.f);
     r.rate = SkRect::MakeXYWH(ControlLeft, y, 140.f, 24.f);
     r.volume = SkRect::MakeXYWH(ControlLeft, y + RowStep * 2.5f, 170.f, 24.f);
     r.volumeValue = SkRect::MakeXYWH(r.volume.right() + 10.f, r.volume.top() + 1.f, 56.f, 22.f);
@@ -148,9 +168,9 @@ void ProjectSettingsView::draw(SkCanvas &c, const SkSize &s)
     FillRect(c, SkRect::MakeWH(s.width(), ToolbarHeight), 0xFF2E2E2E);
     FillRect(c, SkRect::MakeXYWH(0.f, ToolbarHeight, s.width(), 1.f), Divider);
 
-    for (const Pane pane : { Pane::General, Pane::Audio })
+    for (const Pane pane : { Pane::General, Pane::SmartTempo, Pane::Audio })
     {
-        const SkRect button { pane == Pane::General ? r.general : r.audio };
+        const SkRect button { pane == Pane::General ? r.general : pane == Pane::SmartTempo ? r.smartTempo : r.audio };
         const bool shown { m_pane == pane };
 
         if (shown)
@@ -160,10 +180,12 @@ void ProjectSettingsView::draw(SkCanvas &c, const SkSize &s)
 
         if (pane == Pane::General)
             DrawSwitchGlyph(c, button.centerX(), button.top() + 18.f, glyph);
+        else if (pane == Pane::SmartTempo)
+            DrawMetronome(c, button.centerX(), button.top() + 18.f, glyph);
         else
             DrawSpeaker(c, button.centerX(), button.top() + 18.f, glyph);
 
-        DrawText(c, pane == Pane::General ? "General" : "Audio", button.centerX(), button.bottom() - 6.f, small, shown ? Text : TextSecondary, Align::Center);
+        DrawText(c, pane == Pane::General ? "General" : pane == Pane::SmartTempo ? "Smart Tempo" : "Audio", button.centerX(), button.bottom() - 6.f, small, shown ? Text : TextSecondary, Align::Center);
     }
 
     // A value in a field, with ⌄ and ⌃ either side (like the Automation settings')
@@ -212,6 +234,24 @@ void ProjectSettingsView::draw(SkCanvas &c, const SkSize &s)
         DrawText(c, "Playback stops at Project End (unless recording, or with the cycle on), and looped regions", 24.f, y, small, TextSecondary);
         DrawText(c, "with nothing after them repeat up to it. It's never before the end of the last region.", 24.f, y + 15.f, small, TextSecondary);
         DrawText(c, "Shift-click the arrows: tenths of a bpm, or ten bars at a time.", 24.f, y + 30.f, small, TextSecondary);
+        return;
+    }
+
+    if (m_pane == Pane::SmartTempo)
+    {
+        const auto wideLabel { [&](const char *text, const SkRect &row){
+            DrawText(c, text, row.left() - 10.f, CenterBaseline(label, row.top(), row.height()), label, Text, Align::Right);
+        } };
+
+        wideLabel("Project Tempo Mode:", r.tempoMode);
+        DrawPopup(c, r.tempoMode, st.tempoMode == TempoMode::Keep ? "Keep Project Tempo" : st.tempoMode == TempoMode::Adapt ? "Adapt Project Tempo" : "Automatic");
+        wideLabel("Set imported audio to Flex & Follow:", r.follow);
+        DrawPopup(c, r.follow, st.followImported ? "On" : "Off");
+
+        const float y { r.follow.bottom() + 22.f };
+        DrawText(c, "Smart Tempo finds the tempo of audio you import. Keep: the project keeps its tempo (with Flex & Follow,", 24.f, y, small, TextSecondary);
+        DrawText(c, "the audio is stretched to it). Adapt: the project takes the audio's tempo, its first downbeat on a bar.", 24.f, y + 15.f, small, TextSecondary);
+        DrawText(c, "Automatic: Adapt while the project has nothing else in it, else Keep. Also in the LCD, under the tempo.", 24.f, y + 30.f, small, TextSecondary);
         return;
     }
 
@@ -284,6 +324,34 @@ void ProjectSettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (in(r.audio))
         return select(Pane::Audio);
+
+    if (in(r.smartTempo))
+        return select(Pane::SmartTempo);
+
+    if (m_pane == Pane::SmartTempo)
+    {
+        if (in(r.tempoMode) && showMenu)
+        {
+            std::vector<MenuItem> items;
+
+            for (const auto &[name, mode] : { std::pair { "Keep Project Tempo", TempoMode::Keep }, std::pair { "Adapt Project Tempo", TempoMode::Adapt },
+                                              std::pair { "Automatic", TempoMode::Auto } })
+                items.push_back({ name, [this, mode]{ m_session.project.setTempoMode(mode); redraw(); }, true, st.tempoMode == mode });
+
+            showMenu(items, r.tempoMode);
+        }
+        else if (in(r.follow) && showMenu)
+        {
+            std::vector<MenuItem> items;
+
+            for (const bool on : { false, true })
+                items.push_back({ on ? "On" : "Off", [this, on]{ m_session.project.setFollowImported(on); redraw(); }, true, st.followImported == on });
+
+            showMenu(items, r.follow);
+        }
+
+        return;
+    }
 
     if (m_pane == Pane::General)
     {

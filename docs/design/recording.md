@@ -103,6 +103,9 @@ Arming a track (R) never makes its input heard: only I does.
 - **When Beginning: Count-in** and its length, 1 to 6 bars (in Logic, a project setting).
 - **Overlapping Audio Recordings — Cycle On or Off**: *Create Take Folders* (default) or
   *Replace* (Logic's Record › Overlapping Audio Recordings). See [Take folders](#take-folders).
+- **Overlapping MIDI Recordings — Cycle On or Off**: *Merge* (default), *Create Tracks*, *Create
+  Tracks and Mute* or *Replace* (also Record › Overlapping MIDI Recordings). See *Overlapping
+  MIDI recordings* under Recording, below.
 
 ## Record Enable (R) and Input Monitoring (I)
 
@@ -146,6 +149,19 @@ Input Monitoring toggle them on the selected track.
   in, as Logic does; with no notes played, none. The sustain pedal is recorded into the notes'
   lengths (a note let go while it's down lasts until it's released), since instruments get no
   controllers yet. Notes are moved earlier by the output latency, to where they were heard.
+- **Overlapping MIDI recordings** (Logic's [Record › Overlapping MIDI Recordings](https://support.apple.com/guide/logicpro/lgcp2a428fed/mac),
+  and its Replace mode): what a MIDI recording over MIDI regions already on its track does.
+  - *Merge* (default): its notes join theirs in one region from the first one's start to the
+    last one's end, playing as the first region it was recorded over does (its quantize,
+    transpose…). Record the bass, then the chords in a second pass: one region with both.
+  - *Create Tracks*: it goes on a new track below (a copy of the track: its instrument and
+    plug-ins, no regions), the regions it was recorded over stay as they are.
+  - *Create Tracks and Mute*: the same, and the regions it was recorded over are muted.
+  - *Replace*: what it covers is cut away (as before).
+
+  Over nothing (or audio), it's a region of its own. Logic's *Create Take Folders* and *Merge
+  only in Cycle Record* aren't there: take folders are audio only, and cycle passes are always
+  merged.
 - **Latency compensation**: the take is moved by the output latency (from rendering to the
   speakers) plus the input latency (from the input to the engine) plus Recording Delay, so it
   lines up with what was heard while playing along.

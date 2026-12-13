@@ -181,6 +181,7 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     layout().setAlignItems(YGAlignCenter);
     layout().setFlexShrink(0.f);
     layout().setPadding(YGEdgeRight, 12.f);
+    layout().setPadding(YGEdgeLeft, GrooveStrip::Width); // The groove strip's column
 
     m_numberBox.layout().setWidth(24.f);
     m_numberBox.layout().setFlexShrink(0.f);
@@ -196,9 +197,16 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     m_column.layout().setFlex(1.f);
     m_column.layout().setMinWidth(0.f);
     m_column.layout().setGap(YGGutterRow, 6.f);
+    m_nameRow.layout().setAlignItems(YGAlignCenter);
+    m_nameRow.layout().setGap(YGGutterColumn, 6.f);
+    m_nameRow.layout().setHeight(16.f);
     StyleText(m_name, 12.5f, Text);
     m_name.setTruncates(true);
     m_name.layout().setHeight(16.f);
+    m_name.layout().setFlex(1.f);
+    m_name.layout().setMinWidth(0.f);
+    m_nameEdit.layout().setFlex(1.f);
+    m_nameEdit.layout().setMinWidth(0.f);
 
     m_nameEdit.setVisible(false);
     m_nameEdit.layout().setHeight(20.f);
@@ -233,6 +241,34 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     m_autoRow.layout().setHeight(AutoRow::Height);
     m_autoRow.layout().setMargin(YGEdgeRight, -4.f);
     m_autoRow.setVisible(m_session.project.autoView());
+
+    // The Track Flex button (blue while on); Shift-click: every audio track
+    m_flex.layout().setWidth(22.f);
+    m_flex.layout().setHeight(16.f);
+    m_flex.layout().setMargin(YGEdgeLeft, 5.f);
+    m_flex.setRadius(3.f);
+    m_flex.onClick.subscribe(this, [this]{
+        Project &p { m_session.project };
+        const Track *t { p.track(m_id) };
+
+        if (!t)
+            return;
+
+        std::vector<uint64_t> ids { m_id };
+
+        if (Canvas::Shift())
+        {
+            ids.clear();
+
+            for (const Track &x : p.tracks())
+                if (x.kind == Track::Kind::Audio)
+                    ids.push_back(x.id);
+        }
+
+        p.setTrackFlex(ids, !t->flexActive());
+    });
+    QuickHelp::Set(&m_flex, "Track Flex", "Turns Flex on or off for the track: its audio is stretched with the Flex mode beside its name (or its notes' "
+                                          "pitch edited, with Flex Pitch). Shift-click: every audio track.");
 
     m_separator.setInputRegion(&NoInput);
     m_separator.layout().setPositionType(YGPositionTypeAbsolute);
@@ -334,6 +370,12 @@ void TrackHeader::sync() noexcept
     m_stackArrow.sync();
     m_autoRow.setVisible(m_session.project.autoView());
     m_autoRow.redraw();
+    const bool flex { m_session.project.flexView() && t->kind == Track::Kind::Audio && !m_session.project.stackMain(*t) };
+    m_flex.setVisible(flex);
+    m_flex.setColors(selected ? HeaderButtonSel : HeaderButton, Accent);
+    m_flex.setOn(t->flexActive());
+    m_flexMenu.setVisible(flex && !m_renaming);
+    m_flexMenu.redraw();
     setColor(CZAdaptiveColor(selected ? HeaderSelected : Header));
     m_number.setText(std::to_string(m_session.project.trackIndex(m_id) + 1));
     m_icon.setColor(ColorsFull[t->color % ColorCount]);
@@ -410,6 +452,7 @@ void TrackHeader::rename() noexcept
 
     m_renaming = true;
     m_name.setVisible(false);
+    m_flexMenu.setVisible(false);
     m_nameEdit.setVisible(true);
     m_nameEdit.setText(t->name);
     m_nameEdit.editor.selectAll();
@@ -508,7 +551,7 @@ void TrackHeader::pointerButtonEvent(const CZPointerButtonEvent &e)
     // Taken by its name, icon, number or an empty spot (not a control): it can be dragged
     const AKNode *pressed { scene() ? scene()->pointerFocus() : nullptr };
     const bool free { pressed == this || pressed == &m_icon || pressed == &m_numberBox || pressed == &m_number || pressed == &m_name ||
-                      pressed == &m_column || pressed == &m_controls };
+                      pressed == &m_column || pressed == &m_controls || pressed == &m_nameRow };
 
     if (free && !m_renaming && onReorder && scene())
     {
@@ -574,9 +617,12 @@ void Ruler::draw(SkCanvas &c, const SkSize &s)
         }
     }
 
+    // Bars where the time map puts them (tempo and signature changes), sized by the first one in view
     const double rate { double(p.sampleRate()) };
-    const double bar { p.framesPerBar() }, beat { p.framesPerBeat() };
-    const double pxPerBar { bar / rate * m_session.pxPerSecond }, pxPerBeat { beat / rate * m_session.pxPerSecond };
+    const TimeMap &map { p.timeMap() };
+    const int64_t firstBar { std::max<int64_t>(0, p.barAtFrame(m_session.xToFrame(0.0))) };
+    const auto pxBetween { [&](double a, double b){ return (b - a) / rate * m_session.pxPerSecond; } };
+    const double pxPerBar { pxBetween(map.barFrame(firstBar), map.barFrame(firstBar + 1)) };
 
     // A number every so many bars, so they never touch
     int every { 1 };
@@ -585,11 +631,11 @@ void Ruler::draw(SkCanvas &c, const SkSize &s)
         every *= 2;
 
     const SkFont font { Font(11.f) };
-    const int64_t firstBar { std::max<int64_t>(0, int64_t(std::floor(double(m_session.xToFrame(0.0)) / bar))) };
 
     for (int64_t b = firstBar; ; b++)
     {
-        const float x { float(std::round(m_session.frameToX(int64_t(std::llround(double(b) * bar))))) };
+        const double barStart { map.barFrame(b) };
+        const float x { float(std::round(m_session.frameToX(int64_t(std::llround(barStart))))) };
 
         if (x > s.width())
             break;
@@ -603,14 +649,19 @@ void Ruler::draw(SkCanvas &c, const SkSize &s)
         else if (pxPerBar >= 6.0)
             FillRect(c, SkRect::MakeXYWH(x, s.height() - 9.f, 1.f, 9.f), RulerTickBar);
 
+        int num, den;
+        map.signatureOf(b, num, den);
+        const double barTick { double(map.barTick(b)) }, beatTicks { double(Ppq * 4 / den) };
+        const double pxPerBeat { pxBetween(barStart, map.frameAt(barTick + beatTicks)) };
+
         if (pxPerBeat < 7.0)
             continue;
 
         const int divisions { pxPerBeat / 4.0 >= 6.0 ? 4 : 1 };
 
-        for (int i = 1; i < st.sigNum * divisions; i++)
+        for (int i = 1; i < num * divisions; i++)
         {
-            const float tx { float(std::round(m_session.frameToX(int64_t(std::llround(double(b) * bar + double(i) * beat / divisions))))) };
+            const float tx { float(std::round(m_session.frameToX(int64_t(std::llround(map.frameAt(barTick + double(i) * beatTicks / divisions)))))) };
             const bool onBeat { i % divisions == 0 };
             FillRect(c, SkRect::MakeXYWH(tx, s.height() - (onBeat ? 6.f : 3.f), 1.f, onBeat ? 6.f : 3.f), onBeat ? RulerTickBeat : RulerTickDiv);
         }
@@ -801,7 +852,8 @@ void Workspace::viewChanged() noexcept
 bool Workspace::overlayActive() const noexcept
 {
     return !m_session.takes().empty() || !m_dropPreview.empty() || !m_session.marquee.empty() ||
-           m_toolDrag != ToolDrag::None || m_helpTag.has_value() || m_autoDrag != AutoDrag::None;
+           m_toolDrag != ToolDrag::None || m_helpTag.has_value() || m_autoDrag != AutoDrag::None ||
+           !m_flexGhost.empty() || m_flexDrag != FlexDrag::None;
 }
 
 void Workspace::drawTile(SkCanvas &c, const SkRect &rect)
@@ -976,7 +1028,7 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
     const int first { int(std::floor(std::max(x0d, 0.0))) }, last { int(std::ceil(std::min(x1d, double(width)))) };
 
     if (r.midi && content && waveBottom - waveTop > 4.f && last > first)
-        drawNotes(c, r, x0d, x1d, waveTop, waveBottom, muted || repetition ? Mix(pale, fill.getColor(), 0.55f) : pale);
+        drawNotes(c, track, r, x0d, x1d, waveTop, waveBottom, muted || repetition ? Mix(pale, fill.getColor(), 0.55f) : pale);
     else if (r.takeFolder() && content && amp > 2.f && last > first)
         drawComp(c, r, waveTop, waveBottom, muted ? Mix(pale, fill.getColor(), 0.55f) : pale, width);
     else if (r.source && content && amp > 2.f && last > first)
@@ -985,12 +1037,23 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
         // last shown frame mirrors to
         const double framesPerPx { double(m_session.project.sampleRate()) / m_session.pxPerSecond };
         const double origin { r.reverse ? x0d + double(r.offset + r.length) / framesPerPx : x0d - double(r.offset) / framesPerPx };
-        m_waves.draw(c, r.source, origin, r.reverse, r.offset, r.offset + r.length, waveTop, waveBottom,
-                     muted || repetition ? Mix(pale, fill.getColor(), 0.55f) : pale, framesPerPx);
+        SkColor ink { muted || repetition ? Mix(pale, fill.getColor(), 0.55f) : pale };
+
+        // Flex Pitch shown: faded, under its notes
+        if (track.flexMode == FlexMode::Pitch && flexShown(track) && !r.reverse)
+            ink = Mix(ink, fill.getColor(), 0.3f);
+
+        // Flexed: as it plays (TracksFlex.cpp)
+        if (!drawFlexWave(c, track, r, x0d, waveTop, waveBottom, ink, width))
+            m_waves.draw(c, r.source, origin, r.reverse, r.offset, r.offset + r.length, waveTop, waveBottom, ink, framesPerPx);
     }
 
     if (content && !repetition)
         drawFades(c, r, rect, x0d, x1d);
+
+    // The Flex view: its transients and flex markers, or its Flex Pitch notes
+    if (content && !repetition && r.source && !r.midi && !r.takeFolder() && !r.reverse && amp > 4.f && last > first && flexShown(track))
+        drawFlex(c, track, r, x0d, waveTop, waveBottom, pale, width);
 
     // Name (a muted region's after a dot, as in Logic). A take folder's after its disclosure
     // triangle, with what plays, and its Take Folder menu's button at its end
@@ -1074,15 +1137,19 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
     c.drawRRect(SkRRect::MakeRectXY(rect.makeInset(0.5f, 0.5f), 4.f, 4.f), border);
 }
 
-void Workspace::drawNotes(SkCanvas &c, const Region &r, double x0, double x1, float top, float bottom, SkColor color)
+void Workspace::drawNotes(SkCanvas &c, const Track &track, const Region &r, double x0, double x1, float top, float bottom, SkColor color)
 {
     if (r.notes.empty())
         return;
 
+    // Where they're played (Logic's): matching the groove track, quantized, transposed, their gate time
+    const Project &p { m_session.project };
+    const std::vector<Note> notes { p.playedNotes(track, r, &m_paintGroove) };
+
     // The pitches the region uses fill its height (a narrow range isn't stretched past a few rows each)
     int lo { 127 }, hi { 0 };
 
-    for (const Note &n : r.notes)
+    for (const Note &n : notes)
     {
         lo = std::min(lo, int(n.pitch));
         hi = std::max(hi, int(n.pitch));
@@ -1093,17 +1160,16 @@ void Workspace::drawNotes(SkCanvas &c, const Region &r, double x0, double x1, fl
     lo -= below;
     const float row { (bottom - top) / float(span) };
     const float thick { std::clamp(row * 0.8f, 1.5f, 4.f) };
-    const Project &p { m_session.project };
     const double pxPerFrame { m_session.pxPerSecond / double(p.sampleRate()) };
     const double width { size().width() };
     SkPaint paint;
     paint.setAntiAlias(true);
     paint.setColor(color);
 
-    for (const Note &n : r.notes)
+    for (const Note &n : notes)
     {
         // Frames from the region's start: what's before or after it isn't played, nor drawn
-        const int64_t start { p.ticksToFrames(n.start) - r.offset }, end { p.ticksToFrames(n.end()) - r.offset };
+        const int64_t start { p.contentFrame(r, n.start) - r.offset }, end { p.contentFrame(r, n.end()) - r.offset };
 
         if (end <= 0 || start >= int64_t(double(x1 - x0) / pxPerFrame) + 1 || start < 0)
             continue;
@@ -1370,39 +1436,52 @@ void Workspace::drawContent(SkCanvas &c, const SkSize &s)
     FillRect(c, SkRect::MakeWH(s.width(), s.height()), Theme::Workspace);
     const auto &tracks { p.tracks() };
 
+    // The groove track's hits, which the tracks matching it play at: worked out once for all their notes
+    m_paintGroove = std::any_of(tracks.begin(), tracks.end(), [&p](const Track &t){ return p.matchesGroove(t); })
+        ? p.groove() : Project::Groove {};
+
     // The selected tracks' lanes, a touch lighter
     for (const uint64_t id : p.selectedTrackIds())
         if (const int sel { p.trackIndex(id) }; sel >= 0 && p.laneHeight(tracks[size_t(sel)]) > 0.f)
             FillRect(c, SkRect::MakeXYWH(0.f, float(p.trackTop(sel) - m_session.scrollY), s.width(), p.laneHeight(tracks[size_t(sel)]) - 1.f), WorkspaceSelected);
 
-    // Grid: bars, beats and divisions, as the zoom lets them fit
-    const double rate { double(p.sampleRate()) };
-    const double bar { p.framesPerBar() }, beat { p.framesPerBeat() };
-    const double pxPerBar { bar / rate * m_session.pxPerSecond }, pxPerBeat { beat / rate * m_session.pxPerSecond };
-    int every { 1 };
-
-    while (pxPerBar * every < 9.0)
-        every *= 2;
-
-    const int divisions { pxPerBeat / 4.0 >= 9.0 ? 4 : 1 };
-    const int64_t firstBar { std::max<int64_t>(0, int64_t(std::floor(double(m_session.xToFrame(0.0)) / bar))) };
-
-    for (int64_t b = firstBar - firstBar % every; ; b += every)
+    // Grid: bars, beats and divisions, as the zoom lets them fit (where the time map puts them)
     {
-        const float x { float(std::round(m_session.frameToX(int64_t(std::llround(double(b) * bar))))) };
+        const double rate { double(p.sampleRate()) };
+        const TimeMap &map { p.timeMap() };
+        const auto pxBetween { [&](double a, double b){ return (b - a) / rate * m_session.pxPerSecond; } };
+        const int64_t firstBar { std::max<int64_t>(0, p.barAtFrame(m_session.xToFrame(0.0))) };
+        const double pxPerBar { pxBetween(map.barFrame(firstBar), map.barFrame(firstBar + 1)) };
+        int every { 1 };
 
-        if (x > s.width())
-            break;
+        while (pxPerBar * every < 9.0)
+            every *= 2;
 
-        FillRect(c, SkRect::MakeXYWH(x, 0.f, 1.f, s.height()), GridBar);
-
-        if (every > 1 || pxPerBeat < 9.0)
-            continue;
-
-        for (int i = 1; i < p.state().sigNum * divisions; i++)
+        for (int64_t b = firstBar - firstBar % every; ; b += every)
         {
-            const float tx { float(std::round(m_session.frameToX(int64_t(std::llround(double(b) * bar + double(i) * beat / divisions))))) };
-            FillRect(c, SkRect::MakeXYWH(tx, 0.f, 1.f, s.height()), i % divisions == 0 ? GridBeat : GridDiv);
+            const double barStart { map.barFrame(b) };
+            const float x { float(std::round(m_session.frameToX(int64_t(std::llround(barStart))))) };
+
+            if (x > s.width())
+                break;
+
+            FillRect(c, SkRect::MakeXYWH(x, 0.f, 1.f, s.height()), GridBar);
+
+            int num, den;
+            map.signatureOf(b, num, den);
+            const double barTick { double(map.barTick(b)) }, beatTicks { double(Ppq * 4 / den) };
+            const double pxPerBeat { pxBetween(barStart, map.frameAt(barTick + beatTicks)) };
+
+            if (every > 1 || pxPerBeat < 9.0)
+                continue;
+
+            const int divisions { pxPerBeat / 4.0 >= 9.0 ? 4 : 1 };
+
+            for (int i = 1; i < num * divisions; i++)
+            {
+                const float tx { float(std::round(m_session.frameToX(int64_t(std::llround(map.frameAt(barTick + double(i) * beatTicks / divisions)))))) };
+                FillRect(c, SkRect::MakeXYWH(tx, 0.f, 1.f, s.height()), i % divisions == 0 ? GridBeat : GridDiv);
+            }
         }
     }
 
@@ -1520,6 +1599,7 @@ void Workspace::drawOverlay(SkCanvas &c, const SkSize &s)
     drawDropPreview(c, s.width());
 
     drawToolOverlay(c, s);
+    drawFlexOverlay(c, s);
 
     if (p.autoView())
         drawAutoHelpTag(c, s);
@@ -1610,6 +1690,8 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &event)
         {
             if (m_compDrag != CompDrag::None)
                 takeRelease();
+            else if (m_flexDrag != FlexDrag::None)
+                flexRelease();
             else if (m_toolDrag != ToolDrag::None)
                 toolRelease();
             else if (m_autoDrag != AutoDrag::None)
@@ -1648,6 +1730,13 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &event)
     const bool twice { e.button == BTN_LEFT && doubleClick() };
     const Track *laneTrack { hit.track >= 0 && hit.track < int(project.tracks().size()) ? &project.tracks()[size_t(hit.track)] : nullptr };
     m_session.focus = Session::Focus::Tracks;
+
+    // Flex: markers and Flex Pitch's notes on the waveforms (TracksFlex.cpp)
+    if (flexPress(e, p, twice))
+    {
+        redraw();
+        return;
+    }
 
     if (e.button == BTN_RIGHT)
     {
@@ -1690,9 +1779,9 @@ void Workspace::pointerButtonEvent(const CZPointerButtonEvent &event)
         // A double click on a software instrument track's lane: an empty MIDI region, a bar long, there
         if (twice && laneTrack && laneTrack->instrumentTrack())
         {
-            const double bar { project.framesPerBar() };
-            const int64_t at { int64_t(std::floor(double(std::max<int64_t>(0, m_session.xToFrame(p.x()))) / bar) * bar) };
-            project.addMidiRegion(laneTrack->id, at, int64_t(std::llround(bar)));
+            const int64_t bar { project.barAtFrame(std::max<int64_t>(0, m_session.xToFrame(p.x()))) };
+            const int64_t at { project.barFrame(bar) };
+            project.addMidiRegion(laneTrack->id, at, project.barFrame(bar + 1) - at);
         }
 
         return;
@@ -1934,6 +2023,12 @@ void Workspace::pointerMoveEvent(const CZPointerMoveEvent &e)
         return;
     }
 
+    if (m_flexDrag != FlexDrag::None)
+    {
+        flexMove(p);
+        return;
+    }
+
     if (m_toolDrag != ToolDrag::None)
     {
         toolMove(p);
@@ -1950,7 +2045,9 @@ void Workspace::pointerMoveEvent(const CZPointerMoveEvent &e)
 
     if (m_drag == Drag::None)
     {
-        updateCursor(p);
+        if (!updateFlexCursor(p))
+            updateCursor(p);
+
         return;
     }
 
@@ -1970,6 +2067,12 @@ void Workspace::pointerMoveEvent(const CZPointerMoveEvent &e)
 void Workspace::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
     TileLayer::pointerLeaveEvent(e);
+
+    if (!m_flexGhost.empty())
+    {
+        m_flexGhost.clear();
+        redrawOverlay();
+    }
 
     if (m_drag == Drag::None && m_toolDrag == ToolDrag::None)
     {
@@ -2021,7 +2124,9 @@ GrooveStrip::GrooveStrip(Session &session, uint64_t trackId, AKNode *parent) noe
             return { "Groove Track", "This track is the groove track: the tracks that match it play with its timing. Click the star to turn it off." };
 
         if (any)
-            return { "Match Groove Track", "When checked, this track's MIDI regions play with the groove track's timing (their notes move to its hits)." };
+            return { "Match Groove Track", t && t->kind == Track::Kind::Audio
+                ? "When checked, this track's audio plays with the groove track's timing: Flex (turned on if it's off) moves its transients to the groove's hits."
+                : "When checked, this track's MIDI regions play with the groove track's timing (their notes move to its hits)." };
 
         return { "Set Groove Track", "Click the star to make this track the groove track: other tracks can then match its timing." };
     });
@@ -2056,33 +2161,40 @@ void GrooveStrip::draw(SkCanvas &c, const SkSize &s)
         return;
 
     const bool any { std::any_of(p.tracks().begin(), p.tracks().end(), [](const Track &x){ return x.groove; }) };
-    const float cx { s.width() * 0.5f + 0.5f }, cy { std::min(s.height() * 0.5f, 22.f) };
+    const float cx { s.width() * 0.5f }, cy { std::round(s.height() * 0.5f) };
     SkPaint paint;
     paint.setAntiAlias(true);
 
+    // A column of its own, a shade darker than the header (Logic's groove track column)
+    if (any || m_hover)
+        FillRect(c, SkRect::MakeWH(s.width(), s.height()), 0x22000000);
+
+    FillRect(c, SkRect::MakeXYWH(s.width() - 1.f, 0.f, 1.f, s.height()), 0x30000000);
+
+    // The groove track: a gold star. Without one, a gray star under the pointer: click to make it this one
     if (t->groove || (!any && m_hover && !t->aux()))
     {
-        FillRect(c, SkRect::MakeWH(s.width(), s.height()), t->groove ? 0xFF3A3A3A : 0x30000000);
-        paint.setColor(t->groove ? 0xFFE8B13A : 0xFF9A9A9A);
-        c.drawPath(StarPath(cx, cy, 4.6f), paint);
+        paint.setColor(t->groove ? 0xFFF2B53A : 0xFF8A8A8A);
+        c.drawPath(StarPath(cx, cy, 5.5f), paint);
         return;
     }
 
-    if (any && t->instrumentTrack())
+    // Match Groove Track
+    if (any && !t->aux())
     {
-        // Match Groove Track (MIDI regions: their notes move)
-        const SkRect box { SkRect::MakeXYWH(cx - 4.5f, cy - 4.5f, 9.f, 9.f) };
-        FillRRect(c, box, 2.f, t->matchGroove ? 0xFFE8B13A : 0xFF5E5E5E);
+        const SkRect box { SkRect::MakeXYWH(std::round(cx - 5.5f), cy - 5.5f, 11.f, 11.f) };
+        FillRRect(c, box, 2.5f, t->matchGroove ? Accent : 0xFF5A5A5A);
 
         if (t->matchGroove)
         {
             SkPathBuilder mark;
-            mark.moveTo(box.left() + 2.f, box.centerY());
-            mark.lineTo(box.left() + 3.8f, box.bottom() - 2.2f);
-            mark.lineTo(box.right() - 1.8f, box.top() + 2.f);
+            mark.moveTo(box.left() + 2.5f, box.centerY());
+            mark.lineTo(box.left() + 4.8f, box.bottom() - 2.8f);
+            mark.lineTo(box.right() - 2.3f, box.top() + 2.6f);
             paint.setStyle(SkPaint::kStroke_Style);
-            paint.setStrokeWidth(1.4f);
-            paint.setColor(0xFF202020);
+            paint.setStrokeWidth(1.6f);
+            paint.setStrokeCap(SkPaint::kRound_Cap);
+            paint.setColor(SK_ColorWHITE);
             c.drawPath(mark.detach(), paint);
         }
     }
@@ -2105,10 +2217,8 @@ void GrooveStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     if (t->groove)
         p.setGrooveTrack(0);
-    else if (any && t->instrumentTrack())
-        p.setMatchGroove(m_id, !t->matchGroove);
     else if (any)
-        return;
+        p.setMatchGroove(m_id, !t->matchGroove);
     else
         p.setGrooveTrack(m_id);
 }
@@ -2248,6 +2358,7 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     m_bar.layout().setPadding(YGEdgeHorizontal, 10.f);
     m_bar.layout().setGap(YGGutterColumn, 6.f);
     m_barSpacer.layout().setFlex(1.f);
+    m_headersParked.setVisible(false);
     m_barSpacer.setInputRegion(&NoInput);
     StyleText(m_zoomLabel, 11.5f, TextSecondary);
 
@@ -2257,6 +2368,13 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     m_autoButton.setColors(PaneBarButton, Accent);
     m_autoButton.setOn(m_session.project.autoView());
     m_autoButton.onClick.subscribe(this, [this]{ m_session.project.setAutoView(!m_session.project.autoView()); });
+
+    // Show/Hide Flex (⌃F; Logic's ⌘F), beside it as in Logic
+    m_flexButton.layout().setWidth(30.f);
+    m_flexButton.layout().setHeight(20.f);
+    m_flexButton.setColors(PaneBarButton, Accent);
+    m_flexButton.setOn(m_session.project.flexView());
+    m_flexButton.onClick.subscribe(this, [this]{ m_session.project.setFlexView(!m_session.project.flexView()); });
 
     // Catch (Logic's, at the left of its Tracks area's bar): the view follows the playhead
     m_catch.layout().setWidth(30.f);
@@ -2317,6 +2435,24 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     m_add.layout().setHeight(20.f);
     m_add.setColors(HeaderToolbarButton, Accent);
     m_add.onClick.subscribe(this, [this]{ m_session.ask("new-track"); });
+    m_headerSpacer.layout().setFlex(1.f);
+    m_globalButton.layout().setWidth(32.f);
+    m_globalButton.layout().setHeight(20.f);
+    m_globalButton.setColors(HeaderToolbarButton, Accent);
+    m_globalButton.setOn(m_session.project.globalTracksShown());
+    m_globalButton.onClick.subscribe(this, [this]{ m_session.project.setGlobalTracksShown(!m_session.project.globalTracksShown()); });
+    m_globalButton.onRightPress = [this](const CZPointerButtonEvent &e){
+        const SkIRect r { m_globalButton.worldRect() };
+        m_session.menuBelow = r;
+        ShowGlobalTracksMenu(m_session, &e);
+    };
+    m_session.project.onChanged.subscribe(this, [this](uint32_t changes){
+        if (changes & (Project::Global | Project::Layout))
+            m_globalButton.setOn(m_session.project.globalTracksShown());
+    });
+    QuickHelp::Set(&m_globalButton, "Global Tracks", "Shows or hides the global tracks over the tracks: Arrangement (the song's sections), "
+                   "Marker, Signature (time and key) and Tempo. Right click chooses which are shown. (⌥G)");
+    QuickHelp::SetTip(&m_globalButton, "Show/Hide Global Tracks", "⌥G");
     m_headersClip.layout().setFlex(1.f);
     m_headersClip.layout().setMinHeight(0.f);
     m_headersList.layout().setPositionType(YGPositionTypeAbsolute);
@@ -2332,12 +2468,14 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
             rebuildHeaders();
 
         m_autoButton.setOn(m_session.project.autoView());
+        m_flexButton.setOn(m_session.project.flexView());
 
-        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Layout | Project::Routing | Project::Automation | Project::Plugins))
+        if (changes & (Project::Structure | Project::MixerCh | Project::Selection | Project::Layout | Project::Routing | Project::Automation | Project::Plugins |
+                       Project::Flex))
             syncHeaders();
 
         if (changes & (Project::Structure | Project::Regions | Project::Selection | Project::Tempo | Project::Cycle | Project::MixerCh | Project::Layout |
-                       Project::Automation | Project::Plugins))
+                       Project::Automation | Project::Plugins | Project::Flex | Project::FlexAudio))
             m_workspace.redraw();
 
         if (changes & (Project::Tempo | Project::Cycle))
@@ -2444,6 +2582,10 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     QuickHelp::Set(&m_catch, "Catch", "When on, the Tracks area follows the playhead: the page turns when it reaches the right end. Scrolling by hand while playing turns it off; starting playback or moving the playhead turns it on again (Settings › General › Catch). (`)");
     QuickHelp::SetTip(&m_catch, "Catch Playhead Position", "`");
     QuickHelp::SetTip(&m_autoButton, "Show/Hide Automation", "A");
+    QuickHelp::Set(&m_flexButton, "Show/Hide Flex", "Shows Flex: each audio track's Flex button and Flex menu in its header, and on its regions the "
+                   "transients and flex markers (Flex Time) or the notes (Flex Pitch). Click a waveform's upper half to make a flex marker, its lower "
+                   "half to make three, then drag to stretch the audio. (⌃F)");
+    QuickHelp::SetTip(&m_flexButton, "Show/Hide Flex", "⌃F");
     QuickHelp::SetTip(&m_snap, "Snap", "⌃G");
     QuickHelp::SetTip(&m_zoomOut, "Zoom Out", "⌃←");
     QuickHelp::SetTip(&m_zoomIn, "Zoom In", "⌃→");
@@ -2588,7 +2730,7 @@ void TracksArea::updateVisibleHeaders() noexcept
         for (size_t i = m_rowsFrom; i < m_rowsTo && i < count; i++)
             if (i < from || i >= to)
                 for (AKNode *row : m_trackRows[i])
-                    row->setParent(nullptr);
+                    row->setParent(&m_headersParked);
 
         const size_t keptFrom { std::max(from, m_rowsFrom) }, keptTo { std::min(to, m_rowsTo) };
 

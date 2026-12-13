@@ -30,6 +30,10 @@ For now it does the basics:
   as curves on the tracks' lanes and sub-lanes, or recorded by moving the controls while playing,
   with the Off, Read, Touch, Latch and Write modes, and Logic's Automation settings (automation that
   moves with regions, snap, ramp time).
+- Flex Time and Flex Pitch, Logic style (⌃F shows them): transient detection, flex markers dragged
+  on the waveforms (or with the Flex tool), Slicing, Rhythmic, Monophonic, Polyphonic, Speed and
+  Tempophone, audio quantized like MIDI, each note's pitch, drift, vibrato, gain and formants, Pitch
+  Correction to a scale, and Create MIDI Track from Flex Pitch Data. Varispeed on the control bar.
 - Cycle playback, and bouncing to a WAVE file.
 
 ## Build

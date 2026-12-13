@@ -31,7 +31,8 @@ RegionInspector::RegionInspector(Session &session, AKNode *parent) noexcept : Ca
     layout().setHeight(TitleHeight);
 
     m_session.project.onChanged.subscribe(this, [this](uint32_t changes){
-        if (changes & (Project::Selection | Project::Regions | Project::Notes | Project::Tempo | Project::Structure))
+        // (FlexAudio: a tempo found)
+        if (changes & (Project::Selection | Project::Regions | Project::Notes | Project::Tempo | Project::Structure | Project::Flex | Project::FlexAudio))
             rebuild();
     });
 
@@ -55,6 +56,10 @@ RegionInspector::RegionInspector(Session &session, AKNode *parent) noexcept : Ca
             { "Dynamics", "Grows (over 100%) or shrinks the differences between soft and loud notes. Fixed: all at 64." },
             { "Gate Time", "Makes notes shorter or longer. Fix: very short; Legato: each lasts until the next one." },
             { "Delay", "Plays the region later (positive) or earlier, in ticks." },
+            { "Tempo", "The tempo of the region's audio, as Smart Tempo found it. Drag to correct it (Shift: finer); double-click to go back to what was found. "
+                       "Region › Tempo › Apply Region Tempo to Project Tempo gives it to the project." },
+            { "Flex & Follow", "Stretches the region with Flex from its own tempo to the project's, and moves it with tempo changes like MIDI. "
+                               "Bars: its downbeats also go on the project's bars; Beats: each of its beats on the project's beats." },
             { "Gain", "Makes the region louder or quieter (the Gain tool)." },
             { "Reverse", "Plays the region backwards." },
             { "Fade In", "Fades the region's start in (the Fade tool)." },
@@ -65,6 +70,10 @@ RegionInspector::RegionInspector(Session &session, AKNode *parent) noexcept : Ca
             { "Position", "Where it starts. Drag up or down to move it by 16ths." },
             { "Length", "How long it is. Drag up or down to change it by 16ths." },
             { "Lock", "Locks the region where it is: it can't be moved." },
+            { "Flex", "Plays the region flexed, with its track's Flex mode and its flex markers. Off: as recorded (its markers are kept)." },
+            { "Pitch Correction", "Flex Pitch: pulls each note this far to the nearest note of the scale (100: all the way)." },
+            { "Scale Quantize", "Flex Pitch: the scale Pitch Correction pulls the notes to (Chromatic: every semitone)." },
+            { "Key", "Flex Pitch: the key of the scale." },
         };
 
         for (const auto &[label, text] : Texts)
@@ -132,6 +141,43 @@ void RegionInspector::rebuild() noexcept
         check("Mute", &Region::muted);
         check("Loop", &Region::loop);
 
+        // Audio on a track with Flex: Logic's Flex checkbox, and its Quantize (the transients move to the grid)
+        Track *track {};
+        const_cast<Project&>(project).findRegion(r->id, &track);
+        const bool flexed { !m_midi && track && Project::Flexed(*track, *r) };
+
+        if (!m_midi && track && track->flexActive() && r->source && !r->takeFolder())
+            check("Flex", &Region::flex);
+
+        if (flexed)
+        {
+            std::vector<std::string> grids;
+
+            for (const auto &g : QuantizeGrids)
+                grids.emplace_back(g.name);
+
+            menu("Quantize", [](const Region &x){ return int64_t(x.quantize); }, [](Region &x, int64_t v){ x.quantize = int(v); }, grids);
+            number("Q-Swing", [](const Region &x){ return int64_t(x.qSwing); }, [](Region &x, int64_t v){ x.qSwing = int(v); },
+                   [](const Region &x){ return std::to_string(x.qSwing) + " %"; }, 0, 100, 50, 0.5);
+
+            // Flex Pitch: Pitch Correction and Scale Quantize
+            if (track->flexMode == FlexMode::Pitch)
+            {
+                std::vector<std::string> scales, keys;
+
+                for (const Scale &sc : Scales())
+                    scales.emplace_back(sc.name);
+
+                for (const char *k : { "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B" })
+                    keys.emplace_back(k);
+
+                number("Pitch Correction", [](const Region &x){ return int64_t(x.pitchCorrection); }, [](Region &x, int64_t v){ x.pitchCorrection = int(v); },
+                       [](const Region &x){ return std::to_string(x.pitchCorrection); }, 0, 100, 0, 0.5);
+                menu("Scale Quantize", [](const Region &x){ return int64_t(x.scaleQuantize); }, [](Region &x, int64_t v){ x.scaleQuantize = int(v); }, scales);
+                menu("Key", [](const Region &x){ return int64_t(x.scaleRoot); }, [](Region &x, int64_t v){ x.scaleRoot = int(v); }, keys);
+            }
+        }
+
         if (m_midi)
         {
             std::vector<std::string> grids;
@@ -166,10 +212,47 @@ void RegionInspector::rebuild() noexcept
                    [](const Region &x){ return Signed(x.fadeOutCurve); }, -99, 99, 0, 1.0);
         }
 
+        // Smart Tempo: its audio's tempo, and Flex & Follow
+        if (!m_midi && r->source && !r->takeFolder())
+        {
+            Project &p { const_cast<Project&>(project) };
+            number("Tempo", [&p](const Region &x){ return int64_t(std::llround(p.regionTempo(x) * 100.0)); }, [](Region &, int64_t){},
+                   [&p](const Region &x) -> std::string {
+                       const double bpm { p.regionTempo(x) };
+
+                       if (bpm <= 0.0)
+                           return x.source && !p.flexCache().tempo(x.source, p.state().sigNum) ? "…" : "—";
+
+                       char t[24];
+                       snprintf(t, sizeof(t), "%.2f", bpm);
+                       return std::string(t);
+                   }, 2000, 40000, 0, 5.0);
+            m_rows.back().apply = [&p](const std::vector<uint64_t> &regions, int64_t v, bool undo){ p.setRegionTempo(regions, double(v) / 100.0, undo); };
+
+            if (track && track->flexActive())
+            {
+                std::vector<std::string> follows;
+
+                for (const char *name : FlexFollowNames)
+                    follows.emplace_back(name);
+
+                menu("Flex & Follow", [](const Region &x){ return int64_t(x.follow); }, [](Region &, int64_t){}, follows);
+                m_rows.back().apply = [&p](const std::vector<uint64_t> &regions, int64_t v, bool){ p.setFlexFollow(regions, FlexFollow(v)); };
+            }
+        }
+
         m_rows.push_back({ K::More, "More" });
 
         if (m_more)
         {
+            if (flexed)
+            {
+                number("Q-Strength", [](const Region &x){ return int64_t(x.qStrength); }, [](Region &x, int64_t v){ x.qStrength = int(v); },
+                       [](const Region &x){ return std::to_string(x.qStrength) + " %"; }, 0, 100, 100, 0.5);
+                number("Q-Range", [](const Region &x){ return x.qRange; }, [](Region &x, int64_t v){ x.qRange = v; },
+                       [](const Region &x){ return Signed(x.qRange); }, -Ppq * 4, Ppq * 4, 0, 2.0);
+            }
+
             if (m_midi)
             {
                 number("Q-Strength", [](const Region &x){ return int64_t(x.qStrength); }, [](Region &x, int64_t v){ x.qStrength = int(v); },
@@ -197,30 +280,18 @@ void RegionInspector::rebuild() noexcept
 
         m_rows.push_back({ K::Swatch, "Color", [](const Region &x){ return int64_t(x.color); }, [](Region &x, int64_t v){ x.color = int(v); } });
 
-        // Position and length, by 16ths
-        const int64_t sixteenth { project.ticksToFrames(Ppq / 4) };
-        const auto bars { [&project](int64_t frames, bool length) {
-            const auto &st { project.state() };
-            const int64_t beat { Ppq * 4 / std::max(1, st.sigDen) }, bar { beat * st.sigNum }, division { Ppq / 4 };
-            int64_t tick { std::max<int64_t>(0, project.framesToTicks(frames)) };
-            const int64_t b { tick / bar };
-            tick -= b * bar;
-            const int64_t q { tick / beat };
-            tick -= q * beat;
-            const int64_t d { tick / division };
-            tick -= d * division;
-            const int64_t o { length ? 0 : 1 };
-            return std::to_string(b + o) + " " + std::to_string(q + o) + " " + std::to_string(d + o) + " " + std::to_string(tick + o);
-        } };
+        // Position and length, by 16ths (in bars and beats: where the time map puts them)
+        constexpr int64_t Sixteenth { Ppq / 4 };
+        const Project *pp { &project };
 
-        number("Position", [sixteenth](const Region &x){ return x.position / std::max<int64_t>(1, sixteenth); },
-               [sixteenth](Region &x, int64_t v){ if (!x.locked) x.position = std::max<int64_t>(0, v) * sixteenth; },
-               [bars](const Region &x){ return bars(x.position, false); }, 0, INT32_MAX, 0, 0.25);
-        number("Length", [sixteenth](const Region &x){ return std::max<int64_t>(1, (x.length + sixteenth / 2) / std::max<int64_t>(1, sixteenth)); },
-               [sixteenth](Region &x, int64_t v){
-                   const int64_t length { std::max<int64_t>(1, v) * sixteenth };
+        number("Position", [pp](const Region &x){ return pp->framesToTicks(x.position) / Sixteenth; },
+               [pp](Region &x, int64_t v){ if (!x.locked) x.position = std::max<int64_t>(0, pp->ticksToFrames(std::max<int64_t>(0, v) * Sixteenth)); },
+               [pp](const Region &x){ return pp->positionText(pp->tickAt(double(x.position))); }, 0, INT32_MAX, 0, 0.25);
+        number("Length", [pp](const Region &x){ return std::max<int64_t>(1, (pp->ticksBetween(x.position, x.end()) + Sixteenth / 2) / Sixteenth); },
+               [pp](Region &x, int64_t v){
+                   const int64_t length { std::max<int64_t>(1, pp->ticksToFrames(pp->framesToTicks(x.position) + std::max<int64_t>(1, v) * Sixteenth) - x.position) };
                    x.length = x.midi || !x.source ? length : std::min(length, x.source->frames - x.offset); },
-               [bars](const Region &x){ return bars(x.length, true); }, 1, INT32_MAX, 1, 0.25);
+               [pp](const Region &x){ return pp->lengthText(pp->ticksBetween(x.position, x.end()), pp->framesToTicks(x.position)); }, 1, INT32_MAX, 1, 0.25);
         check("Lock", &Region::locked);
     }
 
@@ -413,7 +484,11 @@ void RegionInspector::pointerButtonEvent(const CZPointerButtonEvent &e)
             if (!m_dragged && doubleClick() && size_t(row) < m_rows.size())
             {
                 const Row &r { m_rows[size_t(row)] };
-                project.editRegions(ids(), [&r](Track &, Region &x){ r.set(x, r.reset); });
+
+                if (r.apply)
+                    r.apply(ids(), r.reset, true);
+                else
+                    project.editRegions(ids(), [&r](Track &, Region &x){ r.set(x, r.reset); });
             }
 
             redraw();
@@ -467,8 +542,11 @@ void RegionInspector::pointerButtonEvent(const CZPointerButtonEvent &e)
 
         for (size_t k = 0; k < row.items.size(); k++)
         {
-            MenuItem item { row.items[k], [this, set, k]{
-                m_session.project.editRegions(ids(), [set, k](Track &, Region &x){ set(x, int64_t(k)); }); } };
+            MenuItem item { row.items[k], [this, set, k, apply = row.apply]{
+                if (apply)
+                    apply(ids(), int64_t(k), true);
+                else
+                    m_session.project.editRegions(ids(), [set, k](Track &, Region &x){ set(x, int64_t(k)); }); } };
             item.checked = int64_t(k) == current;
             items.push_back(std::move(item));
         }
@@ -551,6 +629,9 @@ void RegionInspector::pointerMoveEvent(const CZPointerMoveEvent &e)
     for (const auto &[id, origin] : m_origins)
     {
         const int64_t v { std::clamp((absolute ? firstOrigin : origin) + delta, row.min, row.max) };
-        project.editRegions({ id }, [&row, v](Track &, Region &x){ row.set(x, v); }, false);
+        if (row.apply)
+            row.apply({ id }, v, false);
+        else
+            project.editRegions({ id }, [&row, v](Track &, Region &x){ row.set(x, v); }, false);
     }
 }

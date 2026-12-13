@@ -52,7 +52,8 @@ Session::Session() noexcept
 
         // The tempo too: looped regions end at a bar. The selection: with input monitoring for
         // the selected track only
-        if (changes & (Project::Structure | Project::Regions | Project::Tempo | Project::Plugins | Project::Routing | Project::Notes | Project::Automation) ||
+        if (changes & (Project::Structure | Project::Regions | Project::Tempo | Project::Plugins | Project::Routing | Project::Notes | Project::Automation |
+                       Project::Flex | Project::FlexAudio) ||
             (changes & Project::Selection && settings.focusedMonitoring))
             publish();
 
@@ -66,6 +67,13 @@ Session::Session() noexcept
 
         if (changes & Project::Cycle)
             engine.setCycle(project.state().cycle, project.state().cycleStart, project.state().cycleEnd);
+
+        // Varispeed (a project's own, like Logic's)
+        if (changes & (Project::Flex | Project::Meta))
+        {
+            const Varispeed &v { project.varispeed() };
+            engine.setVarispeed(v.rate(), v.mode == Varispeed::Mode::SpeedOnly);
+        }
     });
 
     m_projectRate = project.sampleRate();
@@ -662,7 +670,11 @@ bool Session::previousPass(const Take &take, int64_t &start, int64_t &skip, int6
 void Session::finishMidiTakes(std::vector<Take> &takes, std::vector<Project::Recording> &recordings, int64_t latency) noexcept
 {
     const int64_t stop { engine.position() };
-    const double bar { project.framesPerBar() };
+    // The bar a frame is in, where it starts and where the next one does
+    const auto barStart { [this](int64_t frame){ return project.barFrame(project.barAtFrame(frame)); } };
+    const auto barEnd { [this](int64_t frame){
+        const int64_t bar { project.barAtFrame(frame) };
+        return project.barFrame(bar) == frame ? frame : project.barFrame(bar + 1); } };
 
     for (Take &take : takes)
     {
@@ -682,12 +694,12 @@ void Session::finishMidiTakes(std::vector<Take> &takes, std::vector<Project::Rec
         Project::Recording r;
         r.trackId = take.trackId;
         r.midi = true;
-        r.position = int64_t(std::floor(double(take.start) / bar) * bar);
+        r.position = barStart(take.start);
         int64_t last { stop };
 
         if (m_recWrapped)
         {
-            r.position = int64_t(std::floor(double(std::min(take.start, m_recCycle.start)) / bar) * bar);
+            r.position = barStart(std::min(take.start, m_recCycle.start));
             last = m_recCycle.end;
 
             // Held across the cycle's end: up to it
@@ -696,8 +708,9 @@ void Session::finishMidiTakes(std::vector<Take> &takes, std::vector<Project::Rec
                     n.end = m_recCycle.end;
         }
 
-        const int64_t end { std::max(int64_t(std::ceil(double(std::max(last, take.start + 1)) / bar) * bar), r.position + int64_t(bar)) };
+        const int64_t end { std::max(barEnd(std::max(last, take.start + 1)), project.barFrame(project.barAtFrame(r.position) + 1)) };
         r.length = end - r.position;
+        r.midiOverlap = settings.midiOverlap;
 
         // Played along with what was heard: the output's latency earlier than the engine had them
         for (const auto &n : take.notes)
@@ -705,8 +718,8 @@ void Session::finishMidiTakes(std::vector<Take> &takes, std::vector<Project::Rec
             const int64_t start { std::clamp<int64_t>(n.start - latency, r.position, end - 1) };
             const int64_t noteEnd { std::clamp<int64_t>(n.end - latency, start + 1, end) };
             Note note;
-            note.start = project.framesToTicks(start - r.position);
-            note.length = std::max<int64_t>(1, project.framesToTicks(noteEnd - start));
+            note.start = project.ticksBetween(r.position, start);
+            note.length = std::max<int64_t>(1, project.ticksBetween(start, noteEnd));
             note.pitch = n.pitch;
             note.velocity = std::max<uint8_t>(1, n.velocity);
             r.notes.push_back(note);
@@ -839,26 +852,56 @@ void Session::setScroll(double x, double y) noexcept
 
 double Session::gridStep() const noexcept
 {
-    const double beat { project.framesPerBeat() };
-    const double pxPerBeat { beat / project.sampleRate() * pxPerSecond };
+    // At the project's start (what the grid's lines are drawn and snapped by: gridTicks())
+    return double(gridTicks()) * project.framesPerTick();
+}
+
+int64_t Session::gridTicks() const noexcept
+{
+    const double beatTicks { double(Ppq * 4 / std::max(1, project.state().sigDen)) };
+    const double pxPerBeat { beatTicks * project.framesPerTick() / project.sampleRate() * pxPerSecond };
 
     if (pxPerBeat / 4.0 >= 9.0)
-        return beat / 4.0;
+        return Ppq / 4;
 
     if (pxPerBeat >= 9.0)
-        return beat;
+        return int64_t(beatTicks);
 
-    // Bars, then as many bars as needed for the lines not to crowd
-    double step { project.framesPerBar() };
+    // Bars, then as many bars as needed for the lines not to crowd (negative: bars)
+    int64_t bars { 1 };
     double px { pxPerBeat * project.state().sigNum };
 
     while (px < 9.0)
     {
-        step *= 2.0;
+        bars *= 2;
         px *= 2.0;
     }
 
-    return step;
+    return -bars;
+}
+
+int64_t Session::snapTicks(int64_t frame, int64_t step) const noexcept
+{
+    // From the start of the bar it's in (bars where the time map puts them); a negative step: bars
+    const TimeMap &map { project.timeMap() };
+    const double tick { project.tickAt(double(frame)) };
+    int64_t bar { map.barAt(tick) };
+    double at;
+
+    if (step < 0)
+    {
+        const int64_t every { -step };
+        bar -= ((bar % every) + every) % every;
+        const double a { double(map.barTick(bar)) }, b { double(map.barTick(bar + every)) };
+        at = tick - a <= b - tick ? a : b;
+    }
+    else
+    {
+        const double start { double(map.barTick(bar)) }, end { double(map.barTick(bar + 1)) };
+        at = std::min(end, start + std::round((tick - start) / double(std::max<int64_t>(1, step))) * double(step));
+    }
+
+    return int64_t(std::llround(map.frameAt(at)));
 }
 
 void Session::setMarquee(Marquee m) noexcept
@@ -900,8 +943,7 @@ int64_t Session::snapFrame(int64_t frame) const noexcept
     if (!snap || Canvas::Ctrl())
         return frame;
 
-    const double step { gridStep() };
-    return int64_t(std::llround(std::round(double(frame) / step) * step));
+    return snapTicks(frame, gridTicks());
 }
 
 void Session::tick() noexcept
@@ -909,6 +951,10 @@ void Session::tick() noexcept
     // A plug-in's latency changed: the mix is compensated again
     if (project.idlePlugins())
         publish();
+
+    // Flex: transients, pitch or flexed audio came (drawn, and played)
+    if (project.flexCache().poll())
+        project.onChanged.notify(Project::FlexAudio);
 
     const UInt64 now { CZTime::Us() };
     const float dt { m_lastTickUs ? std::min(0.25f, float(now - m_lastTickUs) * 1e-6f) : 0.016f };
@@ -1412,17 +1458,22 @@ void Session::regionsMoved(const std::vector<Project::AutoMove> &moves, bool cop
 
 double Session::autoGridStep() const noexcept
 {
+    const int64_t ticks { autoGridTicks() };
+    return ticks < 0 ? project.framesPerBar() * double(-ticks) : double(ticks) * project.framesPerTick();
+}
+
+int64_t Session::autoGridTicks() const noexcept
+{
     const int note { settings.snapAutomationNote };
 
     if (note <= 0)
-        return gridStep();
+        return gridTicks();
 
     if (note == 1)
-        return project.framesPerBar();
+        return -1;
 
     // A 1/n note: n of them in a whole note (four quarters); triplets, three in the space of two
-    const double quarter { project.framesPerTick() * double(Ppq) };
-    return quarter * 4.0 / double(note) * (settings.snapAutomationTriplet ? 2.0 / 3.0 : 1.0);
+    return std::max<int64_t>(1, Ppq * 4 / note * (settings.snapAutomationTriplet ? 2 : 3) / 3);
 }
 
 int64_t Session::snapAutoFrame(int64_t frame) const noexcept
@@ -1430,9 +1481,8 @@ int64_t Session::snapAutoFrame(int64_t frame) const noexcept
     if (!settings.snapAutomation || Canvas::Ctrl())
         return frame;
 
-    const double step { std::max(1.0, autoGridStep()) };
-    const int64_t snapped { int64_t(std::llround(std::round(double(frame) / step) * step)) };
-    return std::max<int64_t>(0, snapped + project.ticksToFrames(settings.snapAutomationOffset));
+    const int64_t snapped { snapTicks(frame, autoGridTicks()) };
+    return std::max<int64_t>(0, project.ticksToFrames(project.framesToTicks(snapped) + settings.snapAutomationOffset));
 }
 
 void Session::releaseStoppedHolds() noexcept

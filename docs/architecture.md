@@ -10,10 +10,13 @@ src/
   Audio/Instrument    instruments: the interface, the built-in patches, CLAP instruments
   Audio/Automation    automation points and lanes, the modes, a lane's value at a frame
   Audio/Synth, Drums  the built-in instruments
-  Audio/Engine        Mixer (the DSP) and Engine (PipeWire output and input, transport, recording, click)
+  Audio/Engine        Mixer (the DSP) and Engine (PipeWire output and input, transport, recording, click, Varispeed)
+  Audio/Flex          Flex Time and Flex Pitch: transients, pitch tracking, warps, the algorithms
   Audio/Bounce        offline render with the same Mixer
   Model/Project       the document: tracks, regions, plug-in slots, tempo, undo, file
   Model/Takes         take folders: comps, Quick Swipe Comping, flatten, merge, export, unpack
+  Model/Flex          the Project's Flex: modes, markers, quantize markers, notes, MIDI from pitch
+  Model/FlexCache     a worker thread finding transients and pitch and rendering flexed audio
   Model/Settings      the app's settings (devices, buffer, monitoring, recording, automation), as JSON
   Plugins/ClapHost    CLAP plug-ins: finding them, loading them, running them
 third_party/clap      CLAP's headers (MIT)
@@ -30,6 +33,7 @@ tests/core.cpp        headless checks of everything but the UI
   allocates or frees.
 - **Worker**: one background thread for decoding files and bouncing (`UI/Worker.h`); its results
   come back to the main thread.
+- **Flex**: `FlexCache`'s thread (see [Flex](#flex)).
 
 ## What was learned from Ardour
 
@@ -254,6 +258,52 @@ written, kept on the main thread and drawn live, written into the lane when it e
 (`Project::writeAutomation()`, one undo step). Plug-ins' own interfaces are heard through their
 CLAP output events (gestures and parameter values), queued by the audio thread and read on each
 tick (`ParamSource::takeEdits()`).
+
+## Flex
+
+Flexed audio isn't stretched on the audio thread: each flexed region is rendered offline into a
+new `Source` and `Project::makeSnapshot()` gives the engine that instead (`Project::flexedRegion()`),
+so the Mixer knows nothing of Flex, as with take folders.
+
+- A region's **flex markers** (`Region::flexMarkers`) are `{ src, dst, anchor }`: frame `src` of its
+  source plays at frame `dst` of its content. The first marker made adds anchors at the region's
+  edges (a marker moved stretches only up to its neighbours). Its **quantize markers** aren't
+  kept: `Project::quantizeMarkers()` computes them from its transients and its Quantize, Q-Swing,
+  Q-Strength and Q-Range each time. Editing a marker bakes them into the region's own (Quantize
+  Off). Together they are a `Warp` (piecewise linear; speed 1 past its points).
+- **Flex Pitch** notes (`Region::pitchNotes`, `FlexNote`) are the notes found in the source, as
+  edited; empty while unedited (then they're the detected ones). `soundingNotes()` adds the
+  region's Pitch Correction toward its Scale Quantize.
+- `FlexCache` (main thread API, one worker thread) finds a source's transients (spectral flux) and
+  pitch track (YIN on a decimated mono sum, 10 ms hops, segmented into notes), and renders
+  `FlexJob`s (`RenderFlex()`): a source, a mode and its parameters, a warp, the transients, the
+  notes, and the part of the content needed (the region and a second around it). Analysis goes
+  before renders; a new render for a region replaces the one waiting and cancels the one running.
+  Until it's done the snapshot plays the last rendering of that region, or the recording as it
+  was. When something is done, `Session::tick()` sends `Project::FlexAudio` (not an edit): the
+  Tracks area redraws and the snapshot is published again. Renders are kept by their job's hash
+  within a memory budget (768 MB, least recently used first). Bounces render what's missing first
+  (`makeSnapshot(true)`).
+- The algorithms copy what isn't changed and render only the changed spans (with a margin and
+  crossfades at the joins): **Slicing** moves each slice whole (gaps filled by its own tail, Fill
+  Gaps, Decay, Slice Length); **Rhythmic** loops each slice's end (Loop Length, Decay, Loop Offset);
+  **Monophonic** is WSOLA locked to the transients (Percussive keeps the attacks unstretched);
+  **Polyphonic** is a phase vocoder with identity phase locking and phase resets at transients
+  (Complex counts weaker transients); **Speed** resamples (pitch moves with speed); **Tempophone** is
+  granular (Grain Size, Crossfade); **Flex Pitch** is TD-PSOLA with each note's pitch, drift, vibrato,
+  gain and formant (Formant Track, Formant Shift).
+
+In the project file, a region's `flexMarkers` are `[src, dst]` (`[src, dst, 1]` for anchors),
+`pitchNotes` arrays of 10 numbers (start, end, detected, pitch, fine, drift start, drift end,
+vibrato, gain, formant), with `flex`, `pitchCorrection`, `scaleQuantize` and `scaleRoot`. A
+track's `flex` is `{ "on": true, "mode": "monophonic", … its parameters }`; the root has
+`flexShown` and `varispeed` (`{ "on": false, "percent": -10, "mode": "speedOnly" }`; also
+`varispeed`, `varispeedMidi`).
+
+**Varispeed** is the Engine's: while playing (not recording nor counting in), `Engine::process()`
+renders the timeline through `processDirect()` into a FIFO at the Varispeed rate and resamples it
+(Catmull-Rom) to the device's; Speed Only then shifts each channel's pitch back with a two-tap
+delay-line shifter.
 
 ## Undo
 

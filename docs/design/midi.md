@@ -55,7 +55,9 @@ the same sounds for the selected instrument track: a click loads one.
 
 Logic opens its editors in the same pane as the Mixer, under the Tracks area: X and E swap
 between them. The Piano Roll shows the selected MIDI regions of the selected track (all its MIDI
-regions if none is selected).
+regions if none is selected). Its bar has two tabs, **Piano Roll** and **Smart Tempo** (the Smart
+Tempo Editor, see [tracks-area.md](tracks-area.md#smart-tempo)); with Link on, selecting only
+audio regions shows Smart Tempo, selecting a MIDI region the Piano Roll.
 
 Two buttons at the left of its bar, as Logic's:
 
@@ -63,6 +65,22 @@ Two buttons at the left of its bar, as Logic's:
   keeps showing its regions whatever is selected in the Tracks area (View › Link too).
 - **Catch**: it follows the playhead, turning the page at its right edge, like the Tracks area's
   (see [tracks-area.md](tracks-area.md)); ` turns it on and off while the Piano Roll has the focus.
+- **Flex** (only while the track matches the groove track): Show Flex Pitch/Time (⌃F), see below.
+
+### Groove view
+
+On a track matching the groove track (see [tracks-area.md](tracks-area.md)), the notes are shown
+where they play: at the groove's hits. The notes as recorded are kept (the original MIDI): where
+a note plays elsewhere, an outline shows where it was recorded. Editing depends on **Flex**:
+
+- **Flex on**: moving or resizing a note changes where the groove plays it; its own timing (the
+  original) stays. Kept per note as ticks from where the groove puts it, so it follows the groove.
+- **Flex off**: a note moved or resized moves its own timing by as much, and the groove places it
+  again (at the hit nearest its new place), with its edits there kept.
+
+New and pasted notes go where they're put (with Flex off, their own timing is: the groove places
+them). **Reset to Groove Timing** (the context menu) drops the edits made with Flex on (of the
+selected notes, or all of them). Unticking Match Groove Track plays the originals.
 
 ```
 ┌ Piano Roll ─────────────────────────────────── C3  1 2 1 1 ┐ bar            30
@@ -93,7 +111,7 @@ Two buttons at the left of its bar, as Logic's:
 | Note edges | Drag | Changes the start or the length |
 | Grid | Drag on empty space | Rubber band selection |
 | Grid | Double click, or ⌃-click (Ctrl) | A new note, with the last length and velocity used; dragging sets its length |
-| Grid, note | Right click | Context menu: cut, copy, paste, delete, select all, quantize, transpose |
+| Grid, note | Right click | Context menu: cut, copy, paste, delete, select all, quantize, reset to groove timing, transpose |
 | Ruler | Click | Moves the playhead |
 | Anything | Hold Ctrl while dragging | No snapping |
 

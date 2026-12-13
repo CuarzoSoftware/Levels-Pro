@@ -2,7 +2,10 @@
 #define LV_PROJECT_H
 
 #include <Audio/Engine.h>
+#include <Audio/Flex.h>
 #include <Audio/Source.h>
+#include <Model/FlexCache.h>
+#include <Model/TimeMap.h>
 #include <CZ/Core/CZObject.h>
 #include <CZ/Core/CZSignal.h>
 #include <filesystem>
@@ -96,6 +99,27 @@ struct Comp
  * @p offset on, like an audio region plays its source: trimming its start hides notes instead of
  * moving them.
  */
+/// Smart Tempo's project tempo mode (Logic's, in the LCD by the tempo): what a recording or an
+/// imported audio file does to the project's tempo.
+enum class TempoMode : uint8_t
+{
+    Keep,  ///< Nothing: the project keeps its tempo
+    Adapt, ///< The project takes the audio's tempo (its first downbeat on a bar)
+    Auto   ///< Adapt while the project has nothing else to keep in time with, else Keep
+};
+
+/// Flex & Follow (Logic's Region inspector): how an audio region follows the project's tempo,
+/// stretched by Flex from its own (Smart Tempo's).
+enum class FlexFollow : uint8_t
+{
+    Off,   ///< It plays at its own speed wherever the tempo is
+    On,    ///< Stretched as a whole to the project's tempo (and moved with it, like MIDI)
+    Bars,  ///< … and each of its downbeats on the project's bars
+    Beats  ///< … and each of its beats on the project's beats
+};
+
+inline constexpr const char *FlexFollowNames[] { "Off", "On", "Bars", "Beats" };
+
 struct Region
 {
     uint64_t id { 0 };
@@ -134,6 +158,23 @@ struct Region
     FadeType fadeOutType { FadeType::Out };
     bool reverse { false };
 
+    /* Flex (audio regions on tracks with Flex on, see Audio/Flex.h): how its audio is stretched
+       and tuned, without changing its file */
+    bool flex { true };                   ///< The Region inspector's Flex: off, it plays as recorded (its markers are kept)
+    std::vector<FlexMarker> flexMarkers;  ///< Sorted, in its content's frames (they move and are trimmed with it)
+    std::vector<FlexNote> pitchNotes;     ///< Flex Pitch: its notes as edited (empty: as detected, unedited)
+    int pitchCorrection { 0 };            ///< Flex Pitch: percent of the way each note is pulled to the scale
+    int scaleQuantize { 0 };              ///< Flex Pitch: the scale notes are pulled to (index into Scales(): 0 chromatic)
+    int scaleRoot { 0 };                  ///< … and its key (0 C … 11 B)
+
+    /* Smart Tempo (audio regions) */
+    double tempo { 0.0 };                 ///< Its audio's tempo as set by hand (BPM; 0: as Smart Tempo finds it)
+    int64_t downbeat { -1 };              ///< Where a bar of its audio starts as set by hand (source frames; -1: as found)
+    FlexFollow follow { FlexFollow::Off };///< Flex & Follow (on a track with Flex)
+
+    /// Frames its content moved at its end: its last flex marker's shift (its content is that much longer).
+    int64_t flexShift() const noexcept { return flexMarkers.empty() ? 0 : flexMarkers.back().dst - flexMarkers.back().src; }
+
     /* Take folders (Logic's): audio regions with takes and no source of their own. What they play
        is the active comp's sections, or the whole active take. Never looped nor reversed */
     std::vector<Take> takes;  ///< In the order they were recorded (the Tracks area shows the newest on top)
@@ -167,10 +208,14 @@ struct Region
     }
 
     /// How far its content goes, from its content's start: its source's frames, or where its last take ends.
+    /// Following the tempo (Flex & Follow): as far as it can be stretched (it's silent past its audio).
     int64_t contentLength() const noexcept
     {
+        if (source && follow != FlexFollow::Off)
+            return source->frames * 4;
+
         if (source)
-            return source->frames;
+            return source->frames + std::max<int64_t>(0, flexShift());
 
         int64_t end { 0 };
 
@@ -254,8 +299,11 @@ struct Track
     std::vector<int> groups;    ///< The Mixer groups it's in (their ids)
     uint64_t stack { 0 };       ///< A subtrack of a track stack: its main track (right above its subtracks)
     bool stackOpen { true };    ///< A stack's main track: its subtracks are shown
+    bool flexOn { false };      ///< Audio tracks: the Track Flex button (Flex Time or Flex Pitch on, with flexMode)
+    FlexMode flexMode { FlexMode::Off }; ///< Its Flex mode (Off: none chosen yet)
+    FlexParams flexParams;      ///< The mode's parameters (the Track inspector's)
     bool groove { false };      ///< The groove track (one at most): the tracks matching it play with its timing
-    bool matchGroove { false }; ///< Its MIDI regions play with the groove track's timing
+    bool matchGroove { false }; ///< It plays with the groove track's timing: its MIDI regions' notes, or with Flex its audio's transients
     std::vector<Region> regions; ///< Sorted by position
     std::vector<PluginSlot> plugins; ///< Inserts, in the order the audio goes through them
     std::vector<Send> sends;
@@ -288,6 +336,9 @@ struct Track
 
     /// Audio tracks with an input: they record the audio interface.
     bool recordsAudio() const noexcept { return kind == Kind::Audio && input.kind == Route::Device; }
+
+    /// Its audio is flexed: an audio track with its Flex button on and a mode.
+    bool flexActive() const noexcept { return kind == Kind::Audio && flexOn && flexMode != FlexMode::Off; }
 
     /// Whether a region can go on it: audio ones on audio tracks, MIDI ones on instrument tracks.
     bool takes(const Region &r) const noexcept { return kind == Kind::Instrument ? r.midi : kind == Kind::Audio && !r.midi; }
@@ -325,6 +376,25 @@ struct Screenset
     bool operator==(const Screenset &) const = default;
 };
 
+/// Logic's Varispeed: the whole project played faster or slower (−50 % … +100 %).
+struct Varispeed
+{
+    enum class Mode : uint8_t
+    {
+        SpeedOnly, ///< The tempo changes, not the pitch (the output is pitched back)
+        Tape,      ///< Varispeed (Speed and Pitch): like a tape, everything higher when faster
+        TapeMidi   ///< Varispeed and MIDI: the same (software instruments go along with it here too)
+    };
+
+    bool on { false };
+    float percent { 0.f }; ///< −50 … 100: how much faster
+    Mode mode { Mode::SpeedOnly };
+
+    /// Timeline frames played per frame heard.
+    double rate() const noexcept { return on ? 1.0 + double(percent) / 100.0 : 1.0; }
+    bool operator==(const Varispeed &) const = default;
+};
+
 /// What undo and redo restore, and what a project file holds.
 struct ProjectState
 {
@@ -333,6 +403,14 @@ struct ProjectState
     int sigNum { 4 }, sigDen { 4 };
     int keyRoot { 0 };     ///< The key signature's tonic: 0 C, 1 C♯ … 11 B
     bool keyMinor { false };
+
+    /* The global tracks (Logic's): tempo and signature changes after the first ones (sorted), the
+       markers and the arrangement's sections (sorted, in ticks: they keep their place in bars) */
+    std::vector<TempoChange> tempoChanges;          ///< Ticks after 0
+    std::vector<SignatureChange> signatureChanges;  ///< Bars after the first
+    std::vector<KeyChange> keyChanges;              ///< Bars after the first
+    std::vector<Marker> markers;
+    std::vector<Section> arrangement;
     int endBars { 0 };     ///< Project End, in bars (0: MinEndBars). Never before the last region's end
     std::vector<Track> tracks;
     std::vector<Track> auxes; ///< In the Mixer, after the tracks
@@ -341,13 +419,30 @@ struct ProjectState
     bool cycle { false };
     int64_t cycleStart { 0 }, cycleEnd { 0 };
     bool autoView { false }; ///< Automation shown in the Tracks area (A)
+    bool flexView { false }; ///< Flex shown in the Tracks area (⌘F): the tracks' Flex buttons and menus, the markers
+    TempoMode tempoMode { TempoMode::Auto }; ///< Smart Tempo's project tempo mode (the LCD's KEEP, ADAPT, AUTO)
+    bool followImported { false };          ///< Project Settings › Smart Tempo: imported audio is set to Flex & Follow
     std::vector<Group> groups;
     bool groupsActive { true }; ///< Mix › Groups Active (⇧G): off, no group links anything
 
     /* Not part of the undo history (undo keeps them as they are) */
     std::string notes;                     ///< The project's Note Pad
+    Varispeed varispeed;                   ///< The control bar's Varispeed (Logic's)
     std::map<int, Screenset> screensets;   ///< By number (1 … 99)
     int screenset { 1 };                   ///< The one shown
+
+    /// The global tracks shown above the tracks (Logic's G), and which (GlobalLane bits).
+    bool globalTracks { false };
+    uint32_t globalLanes { 0b1111 };
+};
+
+/// The global tracks (bits of ProjectState::globalLanes), in the order they're shown.
+enum GlobalLane : uint32_t
+{
+    LaneArrangement = 1 << 0,
+    LaneMarker      = 1 << 1,
+    LaneSignature   = 1 << 2,
+    LaneTempo       = 1 << 3,
 };
 
 /**
@@ -374,7 +469,10 @@ public:
         Notes     = 1 << 10, ///< Notes of MIDI regions added, removed, moved or changed (or selected)
         Automation = 1 << 11, ///< Automation points, modes or the lanes shown
         NotePad   = 1 << 12, ///< Project or track notes
-        Everything = 0x1FFF
+        Flex      = 1 << 13, ///< Flex modes, markers, notes or the Flex view
+        FlexAudio = 1 << 14, ///< Not an edit: flexed audio, transients or pitch came from the FlexCache's thread
+        Global    = 1 << 15, ///< Markers, the arrangement's sections, or the global tracks shown
+        Everything = 0xFFFF
     };
 
     Project() noexcept;
@@ -409,6 +507,82 @@ public:
     /// "C major", "F♯ minor" (@p shortForm: "Cmaj", "F♯min").
     static std::string KeyName(int root, bool minor, bool shortForm = false);
 
+    /* ------------------------------- Global tracks (Global.cpp) ------------------------------- */
+
+    /// The global tracks shown above the tracks (Track › Global Tracks, G) and which of them.
+    bool globalTracksShown() const noexcept { return m_state.globalTracks; }
+    void setGlobalTracksShown(bool shown) noexcept;
+    bool globalLaneShown(GlobalLane lane) const noexcept { return m_state.globalLanes & lane; }
+    void setGlobalLaneShown(GlobalLane lane, bool shown) noexcept;
+
+    /**
+     * @brief The Tempo track: the tempo from @p tick on (a tempo point, Logic's). At 0 (or
+     *        before the first change), the project's tempo. MIDI regions, regions following the
+     *        tempo, automation and the cycle keep their place in bars and beats. An undo step
+     *        unless @p undo is false (a drag: pushed when it began).
+     */
+    void setTempoChange(int64_t tick, double bpm, bool undo = true);
+    /// Moves tempo change @p index (into tempoChanges) to @p tick with @p bpm (a drag: @p undo false after the first).
+    void moveTempoChange(size_t index, int64_t tick, double bpm, bool undo = true);
+    void removeTempoChange(size_t index);
+    /// The tempo of the segment @p tick is in, set to @p bpm (the LCD's tempo at the playhead).
+    void setTempoAt(int64_t tick, double bpm, bool undo = true);
+
+    /**
+     * @brief The Signature track: from bar @p bar (from 0) on, @p num / @p den. Bar 0: the
+     *        project's signature. An undo step.
+     */
+    void setSignatureChange(int64_t bar, int num, int den);
+    void removeSignatureChange(int64_t bar);
+    /// …and the key from bar @p bar on (bar 0: the project's key). An undo step.
+    void setKeyChange(int64_t bar, int root, bool minor);
+    void removeKeyChange(int64_t bar);
+    /// The key at bar @p bar.
+    void keyAt(int64_t bar, int &root, bool &minor) const noexcept;
+
+    /* Markers (the Marker track) */
+
+    /// A marker at @p tick ("Marker 1", "Marker 2"… unless @p name). Its id. An undo step.
+    uint64_t addMarker(int64_t tick, const std::string &name = {});
+    void renameMarker(uint64_t id, const std::string &name);
+    void setMarkerColor(uint64_t id, int color);
+    void moveMarker(uint64_t id, int64_t tick, bool undo = true);
+    void removeMarker(uint64_t id);
+    const Marker *marker(uint64_t id) const noexcept;
+    /// Where a marker ends: its length, or the next marker (the last one: 4 bars).
+    int64_t markerEnd(const Marker &marker) const noexcept;
+    /// The next marker after @p tick, or the one before it (null: none).
+    const Marker *nextMarker(int64_t tick) const noexcept;
+    const Marker *previousMarker(int64_t tick) const noexcept;
+
+    /* Arrangement (the Arrangement track, Logic's arrangement markers) */
+
+    /// Names offered for sections, in the order new ones get them (Logic's).
+    static const std::vector<std::string> &SectionNames();
+    /// A section's color by its name (Logic's: each name its own).
+    static int SectionColor(const std::string &name) noexcept;
+
+    /// A section of 8 bars after the last one (the first at bar 1), named after the ones there
+    /// (Intro, Verse, Chorus…). Its id. An undo step.
+    uint64_t addSection();
+    void renameSection(uint64_t id, const std::string &name);
+    /// Its length, in whole bars (never over the next section). An undo step unless @p undo is false.
+    void resizeSection(uint64_t id, int64_t bars, bool undo = true);
+    const Section *section(uint64_t id) const noexcept;
+    void selectSection(uint64_t id, bool add);
+    void clearSectionSelection() noexcept;
+
+    /**
+     * @brief Moves (or with @p copy, copies) a section and everything in it — the regions (cut at
+     *        its edges), automation and markers on every track — to @p tick (another section's
+     *        start, or the last one's end). Where it was closes up; where it goes opens up, what's
+     *        after moving later (Logic's). An undo step.
+     */
+    void moveSection(uint64_t id, int64_t tick, bool copy);
+
+    /// Deletes a section; with @p content, what's in it too, and what's after it moves up. An undo step.
+    void deleteSection(uint64_t id, bool content);
+
     /// Sets Project End to @p bars bars (0: the default, MinEndBars). An undo step.
     void setProjectEnd(int bars);
 
@@ -422,12 +596,46 @@ public:
      */
     void setSampleRate(int rate);
 
-    /// MIDI time: frames in a tick at the tempo, and the conversions.
-    double framesPerTick() const noexcept { return m_state.sampleRate * 60.0 / (m_state.tempo * double(Ppq)); }
-    int64_t ticksToFrames(int64_t ticks) const noexcept { return int64_t(std::llround(double(ticks) * framesPerTick())); }
-    int64_t framesToTicks(int64_t frames) const noexcept { return int64_t(std::llround(double(frames) / framesPerTick())); }
+    /* ------------------------------------------ Time ------------------------------------------ */
 
-    /// Frames in a beat (the signature's denominator) and in a bar.
+    /// Where ticks (musical time) are in frames, with the tempo and signature changes.
+    const TimeMap &timeMap() const noexcept;
+
+    /// The frame of an absolute tick (from the project's start) and the tick of a frame.
+    double frameAt(double tick) const noexcept { return timeMap().frameAt(tick); }
+    double tickAt(double frame) const noexcept { return timeMap().tickAt(frame); }
+    int64_t ticksToFrames(int64_t tick) const noexcept { return int64_t(std::llround(frameAt(double(tick)))); }
+    int64_t framesToTicks(int64_t frame) const noexcept { return int64_t(std::llround(tickAt(double(frame)))); }
+    /// The ticks between two frames, and the frames between two ticks.
+    int64_t ticksBetween(int64_t from, int64_t to) const noexcept { return framesToTicks(to) - framesToTicks(from); }
+    int64_t framesBetween(int64_t from, int64_t to) const noexcept { return ticksToFrames(to) - ticksToFrames(from); }
+    /// Where bar @p bar (from 0: bar 1) starts, in frames; and the bar @p frame is in.
+    int64_t barFrame(int64_t bar) const noexcept { return int64_t(std::llround(timeMap().barFrame(bar))); }
+    int64_t barAtFrame(int64_t frame) const noexcept { return timeMap().barAt(tickAt(double(frame))); }
+    /// The tempo at a frame (the LCD's, at the playhead).
+    double tempoAt(int64_t frame) const noexcept { return timeMap().bpmAt(tickAt(double(frame))); }
+
+    /// "3 1 1 1": the bar, beat, sixteenth and tick of an absolute tick (from 1, as Logic shows them).
+    std::string positionText(double tick) const;
+    /// "1 0 0 0": a length of @p ticks in bars, beats, sixteenths and ticks (from 0), with the
+    /// signature at @p fromTick.
+    std::string lengthText(int64_t ticks, int64_t fromTick = 0) const;
+
+    /// A MIDI region's content: the absolute tick its notes count from (its content's start), and
+    /// the part of it it plays [@p from, @p to) in its notes' ticks.
+    int64_t contentOrigin(const Region &r) const noexcept { return framesToTicks(r.position - r.offset); }
+    void contentTicks(const Region &r, int64_t &from, int64_t &to) const noexcept
+    {
+        const int64_t origin { contentOrigin(r) };
+        from = framesToTicks(r.position) - origin;
+        to = framesToTicks(r.end()) - origin;
+    }
+    /// Where a tick of a MIDI region's content plays, in frames from its content's start (position - offset).
+    int64_t contentFrame(const Region &r, int64_t tick) const noexcept { return ticksToFrames(contentOrigin(r) + tick) - (r.position - r.offset); }
+
+    /// At the project's start (its first tempo and signature): frames in a tick, a beat (the
+    /// signature's denominator) and a bar.
+    double framesPerTick() const noexcept { return m_state.sampleRate * 60.0 / (m_state.tempo * double(Ppq)); }
     double framesPerBeat() const noexcept { return m_state.sampleRate * 60.0 / m_state.tempo * 4.0 / m_state.sigDen; }
     double framesPerBar() const noexcept { return framesPerBeat() * m_state.sigNum; }
 
@@ -456,12 +664,36 @@ public:
 
     Groove groove() const;
 
+    /// Where @p tick (on the timeline) goes to play with @p groove: the groove track's hit nearest
+    /// its 16th, or that 16th's average offset. INT64_MIN: nowhere (it stays).
+    static int64_t GrooveTick(int64_t tick, const Groove &groove) noexcept;
+
     /**
      * @brief A MIDI region's notes as they play: its Region inspector parameters applied
      *        (quantize, or the groove track's timing if its track matches it; transpose, velocity,
      *        dynamics, gate time). In ticks from its content's start, sorted. Its delay isn't in them.
      */
     std::vector<Note> playedNotes(const Track &track, const Region &region, const Groove *groove = nullptr) const;
+
+    /// A note's timing: ticks from its region's content start.
+    struct NoteTime { int64_t start { 0 }, length { 0 }; };
+
+    /**
+     * @brief Where @p note plays (and the Piano Roll shows it): on a track matching the groove
+     *        track, at the groove's hit nearest it, as edited there by hand (its grooveShift and
+     *        grooveExtend); else its own timing. @p groove: groove(), worked out once.
+     */
+    NoteTime grooveTime(const Track &track, const Region &region, const Note &note, const Groove &groove) const noexcept;
+
+    /**
+     * @brief Moves (or resizes) @p note to play at @p time, as grooveTime() gives it. @p pressed:
+     *        the note when the edit began. Matching the groove track, @p flex (Flex shown) edits
+     *        where the groove plays it and its own timing stays as it was (the original); without
+     *        it, its own timing moves by as much as it's moved where it plays (and the groove
+     *        places it again). Not matching: its own timing.
+     */
+    void placeNote(const Track &track, const Region &region, Note &note, const Note &pressed, NoteTime time,
+                   const Groove &groove, bool flex) const noexcept;
 
     /// Where a grid point is: @p tick moved to the nearest point of @p grid, with its swing, strength, range.
     static int64_t QuantizeTick(int64_t tick, const QuantizeGrid &grid, int swing, int strength, int64_t range) noexcept;
@@ -676,12 +908,15 @@ public:
         /// Over audio regions already there (or with several passes): a take folder, each pass a
         /// take (Logic's Create Take Folders). Else what it covers is cut away.
         bool takeFolder { true };
+        /// MIDI over MIDI regions already on the track (see MidiOverlap)
+        MidiOverlap midiOverlap { MidiOverlap::Merge };
     };
 
     /// Recordings as new regions (selected; what they cover on their tracks is cut away), or as
     /// takes of take folders (see Recording::takeFolder): the folder covers all of what it was
     /// recorded over, the last take plays where it was recorded and the rest goes on playing as
-    /// before (in the comp that played, or a new one). One undo step ("Record").
+    /// before (in the comp that played, or a new one). MIDI over MIDI regions: merged in them, on
+    /// a new track or replacing them (see Recording::midiOverlap). One undo step ("Record").
     void addRecordings(const std::vector<Recording> &recordings);
 
     /// Where recordings of projects not saved yet go: they move into the project's Audio Files
@@ -1015,6 +1250,157 @@ public:
     /// The plug-in (or instrument, slot 0) a Plugin target is about, and its parameter's index (-1: gone).
     ParamSource *autoSource(const Track &track, const AutoTarget &target, int *index = nullptr) const;
 
+    /* ---------------------------------------- Flex (Flex.cpp) ----------------------------------- */
+
+    /// The Tracks area's Flex view (⌘F): the tracks' Flex buttons and menus, the regions' markers.
+    bool flexView() const noexcept { return m_state.flexView; }
+    void setFlexView(bool shown) noexcept;
+
+    /// The Track Flex button of the tracks @p ids (the first time: Automatic picks a mode). An undo step.
+    void setTrackFlex(const std::vector<uint64_t> &ids, bool on);
+
+    /// Sets their Flex mode (and turns Flex on, unless it's Off). @p automatic: Logic's Flex Time -
+    /// Automatic, the mode its audio asks for (analysed now). An undo step.
+    void setFlexMode(const std::vector<uint64_t> &ids, FlexMode mode, bool automatic = false);
+
+    /// The mode Automatic picks for a track: from its first audio region's source.
+    FlexMode automaticFlexMode(const Track &track);
+
+    void setFlexParams(uint64_t trackId, const FlexParams &params, bool undo = true);
+
+    /// What finds transients and pitch and renders flexed audio (the main thread's).
+    FlexCache &flexCache() const noexcept { return m_flexCache; }
+
+    /// A region's transients that count for its track's mode, in source frames (Polyphonic's
+    /// Complex: weaker ones too). Empty while they're being found (@p wait: found now).
+    std::vector<int64_t> regionTransients(const Track &track, const Region &region, bool wait = false) const;
+
+    /**
+     * @brief The quantize markers of an audio region with Flex: its transients moved to the grid
+     *        of its Quantize (Q-Swing, Q-Strength and Q-Range too), as Logic quantizes audio. Not
+     *        kept in the region: they follow its Quantize and where it is. With the region's edges
+     *        as anchors (unless it has its own).
+     */
+    std::vector<FlexMarker> quantizeMarkers(const Track &track, const Region &region, bool wait = false) const;
+
+    /// Whether a region's quantize markers follow the groove track (its track matches it) rather than its Quantize.
+    bool matchesGroove(const Track &track) const noexcept
+    {
+        return track.matchGroove && !track.groove && std::any_of(m_state.tracks.begin(), m_state.tracks.end(), [](const Track &t){ return t.groove; });
+    }
+
+    /// The markers a region plays with: its own (followed: Flex & Follow's), and its quantize ones where they don't clash.
+    std::vector<FlexMarker> playedMarkers(const Track &track, const Region &region, bool wait = false) const;
+
+    /// A region's own markers, as Flex & Follow stretches them, with its markers (computed): what quantizing starts from.
+    std::vector<FlexMarker> baseMarkers(const Track &track, const Region &region, bool wait = false) const;
+
+    /* ------------------------------------- Smart Tempo (SmartTempo.cpp) ------------------------------------ */
+
+    TempoMode tempoMode() const noexcept { return m_state.tempoMode; }
+    void setTempoMode(TempoMode mode) noexcept;
+    bool followImported() const noexcept { return m_state.followImported; }
+    void setFollowImported(bool on) noexcept;
+
+    /// An audio region's tempo: as set by hand, or as Smart Tempo found it in its audio. 0: it has
+    /// no steady beat, or it's being found (@p wait: found now).
+    double regionTempo(const Region &region, bool wait = false) const;
+
+    /// Where a bar of a region's audio starts (Smart Tempo's, or as set by hand), in its source's
+    /// frames. -1: unknown.
+    int64_t regionDownbeat(const Region &region, bool wait = false) const;
+
+    /**
+     * @brief The Smart Tempo Editor's Set Downbeat: where a bar of the region's audio starts (its
+     *        source's frames; -1: as Smart Tempo finds it). Unless the project keeps its tempo
+     *        (Keep) or the region follows it (Flex & Follow, which places its bars itself), the
+     *        region moves to have its downbeat on the nearest bar, as Logic's does. An undo step
+     *        unless @p undo is false.
+     */
+    void setRegionDownbeat(uint64_t regionId, int64_t downbeat, bool undo = true);
+
+    /// The Smart Tempo Editor's Reset: the region's tempo and downbeat as Smart Tempo finds them. An undo step.
+    void resetRegionTempo(uint64_t regionId);
+
+    /// The tempo and downbeat Smart Tempo found in a region's audio (not those set by hand). Null
+    /// while it's being found (@p wait: found now).
+    const TempoAnalysis *detectedTempo(const Region &region, bool wait = false) const;
+
+    /// Sets regions' tempo by hand (0: as Smart Tempo finds it). An undo step unless @p undo is
+    /// false (a drag: the step was pushed when it started).
+    void setRegionTempo(const std::vector<uint64_t> &ids, double bpm, bool undo = true);
+
+    /**
+     * @brief Flex & Follow (Logic's): audio regions stretched by Flex from their tempo to the
+     *        project's, moved and resized with it. On, their track's Flex is turned on (its mode
+     *        picked if it had none) and they get as long as their audio is at the project's tempo.
+     *        An undo step.
+     */
+    void setFlexFollow(const std::vector<uint64_t> &ids, FlexFollow follow);
+
+    /// Flex & Follow's markers: the region's beats (On: only its ends) where they play at the
+    /// project's tempo, in its content's frames as if it had no markers of its own. Computed, not kept.
+    std::vector<FlexMarker> followMarkers(const Track &track, const Region &region, bool wait = false) const;
+
+    /**
+     * @brief Tempo › Apply Region Tempo to Project Tempo (Logic's): the project takes an audio
+     *        region's tempo, and the region moves (unless locked) to have its downbeat on the
+     *        nearest bar. An undo step. False if the region has no tempo.
+     */
+    bool applyRegionTempo(uint64_t regionId);
+
+    /// Tempo › Apply Project Tempo to Region: the regions' tempo set to the project's (with Flex &
+    /// Follow they then play as recorded). An undo step.
+    void applyProjectTempoToRegions(const std::vector<uint64_t> &ids);
+
+    /**
+     * @brief What Smart Tempo does with an audio file just imported as @p regionId, @p tempo found
+     *        while it was read: Adapt (Auto: if nothing else in the project keeps time) applies its
+     *        tempo to the project; Keep sets it to Flex & Follow if Project Settings say so.
+     * @return Whether the project's tempo changed.
+     */
+    bool smartTempoImport(uint64_t regionId, const TempoAnalysis &tempo);
+
+    /// Its warp: where each frame of its content comes from in its source (as recorded without Flex).
+    Warp regionWarp(const Track &track, const Region &region, bool wait = false) const;
+
+    /// Whether a region plays flexed: on a track with Flex, its Flex on, an audio region.
+    static bool Flexed(const Track &track, const Region &region) noexcept
+    {
+        return track.flexActive() && region.flex && region.source && !region.takeFolder() && !region.midi;
+    }
+
+    /// Flex Pitch: a region's notes (its own edits, or as detected), in source frames. Empty while
+    /// the pitch is being found.
+    std::vector<FlexNote> pitchNotes(const Region &region, bool wait = false) const;
+
+    /// The same, as they sound: with the region's Pitch Correction and Scale Quantize.
+    std::vector<FlexNote> soundingNotes(const Region &region, bool wait = false) const;
+
+    /// What a flexed region plays, as rendered (null while it's rendered, or if it plays as recorded).
+    FlexCache::Rendered flexAudio(const Track &track, const Region &region, bool wait = false) const;
+
+    /// Replaces a region's flex markers (sorted, anchors added at its edges the first time). An
+    /// undo step unless @p undo is false (a drag: the step was pushed when it started).
+    void setFlexMarkers(uint64_t regionId, std::vector<FlexMarker> markers, bool undo = true);
+
+    /// Deletes the region's flex markers: all of them (and its Quantize), or only those made by hand.
+    void deleteFlexMarkers(uint64_t regionId, bool manualOnly);
+
+    /// Splits the regions at their transient markers (Logic's Slice at Transient Markers).
+    void sliceAtTransients(const std::vector<uint64_t> &ids);
+
+    /// Replaces a region's Flex Pitch notes (as edited). An undo step unless @p undo is false.
+    void setPitchNotes(uint64_t regionId, std::vector<FlexNote> notes, bool undo = true);
+
+    /// Logic's Create MIDI Track from Flex Pitch Data: a software instrument track under the
+    /// audio track, a MIDI region for each of its regions with their notes. Its id (0: no notes).
+    uint64_t createMidiFromFlexPitch(uint64_t trackId);
+
+    /// The control bar's Varispeed (not an undo step).
+    const Varispeed &varispeed() const noexcept { return m_state.varispeed; }
+    void setVarispeed(const Varispeed &v) noexcept;
+
     /* ------------------------------------------ Cycle ------------------------------------------ */
 
     void setCycle(bool enabled, int64_t start, int64_t end) noexcept;
@@ -1112,7 +1498,8 @@ public:
 
     /* ------------------------------------------ Engine ----------------------------------------- */
 
-    std::unique_ptr<MixSnapshot> makeSnapshot() const;
+    /// What the engine plays. @p complete: flexed audio is rendered now if it isn't yet (bounces).
+    std::unique_ptr<MixSnapshot> makeSnapshot(bool complete = false) const;
 
     /// Tells the views (and marks the project as changed unless only the selection did).
     void changed(uint32_t changes) noexcept;
@@ -1126,11 +1513,24 @@ private:
     void sortRegions(Track &track) noexcept;
     /// An audio recording on its track: a region, or takes of a take folder. Its id.
     uint64_t addTakes(const Recording &recording);
+    uint64_t addMidiRecording(const Recording &recording); ///< addRecordings(): a MIDI recording
+    /// Moves @p region (unless locked) to have its downbeat on the nearest bar (its tempo the project's).
+    void alignDownbeat(Track &track, Region &region);
     std::string m_compUndoName; // Duplicate Comp's undo step (it's newComp())
     /// Splits the region @p index of @p track at @p frame (inside it): the right piece is a new region after it.
     bool splitRegion(Track &track, size_t index, int64_t frame);
     void cutUnder(Track &track, const std::vector<uint64_t> &ids);
     void restore(ProjectState &&state);
+    /// After the tempo changed (it was @p before): MIDI regions, regions following the tempo,
+    /// automation and the cycle keep their place in bars and beats.
+    void retime(const TimeMap &before) noexcept;
+    /// Moves what's from @p from on (frames: regions starting there, automation, markers and
+    /// sections from the tick) @p ticks later (earlier if negative), in bars and beats.
+    void shiftTime(int64_t fromTick, int64_t ticks, bool sections);
+    mutable TimeMap m_timeMap;
+    struct TimeKey { int rate; double tempo; int num, den; std::vector<TempoChange> tempos; std::vector<SignatureChange> signatures;
+                     bool operator==(const TimeKey &) const = default; };
+    mutable TimeKey m_timeKey { 0, 0.0, 0, 0, {}, {} };
 
     ProjectState m_state;
     uint64_t m_selectedTrack { 0 };
@@ -1160,6 +1560,9 @@ private:
     std::map<int, Screenset> m_savedScreensets;
     std::vector<Region> m_clipboard;
     std::vector<std::string> m_pluginErrors;
+    mutable FlexCache m_flexCache;
+    /// What a region plays in the snapshot: itself, or with its flexed audio as its source.
+    Region flexedRegion(const Track &track, const Region &region, bool complete) const;
     void loadPlugins(std::vector<PluginSlot> &slots);
     void loadInstrument(Track &track);
 

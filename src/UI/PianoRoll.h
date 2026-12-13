@@ -2,6 +2,7 @@
 #define LV_PIANOROLL_H
 
 #include <UI/Session.h>
+#include <UI/SmartTempoEditor.h>
 #include <UI/Widgets/Controls.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
@@ -124,8 +125,9 @@ private:
     {
         uint64_t regionId;
         size_t index;
-        int64_t start, length; // Absolute ticks
+        int64_t start, length; // Absolute ticks, where it's shown
         int pitch;
+        Note note;             // As it was
     };
 
     Hit hitTest(const SkPoint &p) const noexcept;
@@ -215,6 +217,35 @@ public:
     /// Makes the regions long enough for their notes (a note added or moved past one's end).
     void fitRegions() noexcept;
 
+    /* --------------------------------------- Groove view --------------------------------------- */
+
+    /**
+     * @brief The regions shown are on a track matching the groove track: their notes are shown
+     *        where they play (the groove's), and the notes as recorded (the original, kept) are
+     *        outlined where they differ.
+     */
+    bool grooveView() const noexcept;
+
+    /// Editing in the groove view changes where the groove plays the notes (Flex shown, ⌃F); else
+    /// their own timing (the original), and the groove places them again.
+    bool grooveEdit() const noexcept;
+
+    /// The groove the notes follow (worked out once per change of the project).
+    const Project::Groove &groove() const noexcept;
+
+    /// Where a note is shown (and plays): its start in ticks from the project's start, and its length.
+    double noteStart(const Region &region, const Note &note) const noexcept;
+    int64_t noteLength(const Region &region, const Note &note) const noexcept;
+
+    /// Moves @p note (of @p region) to be shown at @p start (ticks from the project's start) for
+    /// @p length: Project::placeNote(). @p pressed: the note before the edit.
+    void placeNote(const Region &region, Note &note, const Note &pressed, double start, int64_t length) noexcept;
+
+    /// The groove view's notes edited where the groove plays them go back to where it puts them
+    /// (the selected ones, or all of them).
+    void resetGrooveTiming() noexcept;
+    bool hasGrooveEdits() const noexcept;
+
     /* ------------------------------------------ Notes ------------------------------------------ */
 
     int64_t quantize { Ppq / 4 }; ///< Time Quantize, in ticks (0: off)
@@ -248,6 +279,18 @@ public:
     /// What the Piano Roll's parts draw changed: all of them are drawn again.
     void redrawAll() noexcept;
 
+    /* -------------------------------------------- Tabs ------------------------------------------- */
+
+    /**
+     * @brief What the editor pane shows, by its tabs: the Piano Roll, or the Smart Tempo Editor
+     *        (Logic's). Selecting only audio regions shows the Smart Tempo Editor, selecting a
+     *        MIDI region the Piano Roll (while Link is on).
+     */
+    enum class Tab { PianoRoll, SmartTempo };
+    void setTab(Tab tab) noexcept;
+    Tab tab() const noexcept { return m_tabShown; }
+    SmartTempoEditor &smartTempo() noexcept { return m_smartTempo; }
+
 protected:
     void pointerScrollEvent(const CZ::CZPointerScrollEvent &e) override;
     void layoutEvent(const CZ::CZLayoutEvent &e) override;
@@ -257,6 +300,7 @@ private:
     void updateRegions() noexcept;
     void updatePlayhead() noexcept;
     void updateBar() noexcept;
+    void updateFlexButton() noexcept;
     void applyKeysWidth() noexcept;
 
     std::vector<uint64_t> m_regions;
@@ -268,13 +312,19 @@ private:
     double m_infoTick { -1.0 };
     double m_playheadX { -1e9 };
     bool m_revealPending { true };
+    mutable Project::Groove m_groove;
+    mutable bool m_grooveDirty { true };
 
     CZ::AKSolidColor m_line { Theme::Divider, this };
     CZ::AKSolidColor m_bar { Theme::PaneBar, this };
     CZ::AKContainer m_barLeft { YGFlexDirectionRow, false, &m_bar };
     Button m_linkButton { Button::Icon::Link, &m_barLeft };
     Button m_catch { Button::Icon::Catch, &m_barLeft };
-    Button m_tab { "Piano Roll", &m_bar };
+    Button m_flex { Button::Icon::Flex, &m_barLeft };
+    CZ::AKContainer m_tabs { YGFlexDirectionRow, false, &m_bar };
+    Button m_tab { "Piano Roll", &m_tabs };
+    Button m_tempoTab { "Smart Tempo", &m_tabs };
+    Tab m_tabShown { Tab::PianoRoll };
     CZ::AKContainer m_barRight { YGFlexDirectionRow, false, &m_bar };
     CZ::AKText m_info { "", &m_barRight };
     CZ::AKSolidColor m_barLine { Theme::Divider, this };
@@ -289,6 +339,7 @@ private:
     PianoRuler m_ruler { *this, &m_right };
     NoteGrid m_grid { *this, &m_right };
     CZ::AKSolidColor m_playhead { Theme::Playhead, &m_right };
+    SmartTempoEditor m_smartTempo { session, this };
 };
 
 /// The color of a note of @p velocity (1 … 127), as Logic's: violet and blue soft, green and

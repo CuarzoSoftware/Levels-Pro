@@ -40,7 +40,7 @@ protected:
     void pointerScrollEvent(const CZ::CZPointerScrollEvent &e) override;
 
 private:
-    enum class Field { None, Position, Tempo, Signature };
+    enum class Field { None, Position, Tempo, TempoMode, Signature };
     Field fieldAt(float x) const noexcept;
 
     /// The position's digits, over the LCD: the part redrawn while playing (the rest only when
@@ -65,6 +65,7 @@ private:
     int m_sigNum { 4 }, m_sigDen { 4 };
     int m_keyRoot { 0 };
     bool m_keyMinor { false };
+    TempoMode m_tempoMode { TempoMode::Auto };
     float m_dragY { 0.f };
     bool m_draggingTempo { false };
     Digits m_digits { *this };
@@ -75,6 +76,34 @@ private:
  *
  * [ (library)(inspector)(?)(toolbar) (mixer)    (<<)(>>)(stop)(play)(rec)(cycle)  [ LCD ] (1234)(metronome)   (==master volume==o) (note pad) ]
  */
+/**
+ * @brief Logic's Varispeed, at the right of the LCD: the whole project played faster or slower
+ *        (−50 % … +100 %), its value orange while it's on.
+ *
+ * [ VARISPEED ]
+ * [  +5.0 %   ]
+ *
+ * A click turns it on or off; dragged up or down it changes the speed (Shift: finer) and turns it
+ * on; a double click sets it back to 0. Its menu (right-click, or the label): Speed Only (the
+ * pitch stays), Varispeed (Speed and Pitch, like a tape), Varispeed and MIDI.
+ */
+class VarispeedControl final : public Canvas
+{
+public:
+    VarispeedControl(Session &session, CZ::AKNode *parent) noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+
+private:
+    void showMenu(const CZ::CZInputEvent *event);
+    Session &m_session;
+    bool m_pressed { false }, m_dragged { false };
+    float m_pressY { 0.f }, m_from { 0.f };
+};
+
 class ControlBar final : public CZ::AKSolidColor
 {
 public:
@@ -119,6 +148,7 @@ private:
     CZ::AKRoundSolidColor m_modesPlate;
     Button m_countIn { Button::Icon::CountIn, &m_modesPlate };
     Button m_metronome { Button::Icon::Metronome, &m_modesPlate };
+    VarispeedControl m_varispeed { m_session, &m_center };
 
     CZ::AKContainer m_rightBox { YGFlexDirectionRow, false, this };
     VolumeSlider m_master { &m_rightBox };

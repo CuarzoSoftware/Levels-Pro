@@ -5,6 +5,7 @@
 #include <UI/QuickHelp.h>
 #include <UI/Session.h>
 #include <UI/RegionInspector.h>
+#include <UI/FlexInspector.h>
 #include <UI/GroupInspector.h>
 #include <UI/Widgets/Controls.h>
 #include <CZ/AK/Nodes/AKContainer.h>
@@ -109,6 +110,7 @@ private:
     CZ::AKContainer m_stripsBox { YGFlexDirectionColumn, false, this };
     RegionInspector m_region { m_session, &m_stripsBox };
     GroupInspector m_group { m_session, &m_stripsBox };
+    FlexInspector m_flex { m_session, &m_stripsBox }; ///< The selected audio track's Flex mode and parameters
     CZ::AKSolidColor m_trackHeader { Theme::PanelHeader, &m_stripsBox };
     CZ::AKText m_trackTitle { "", &m_trackHeader };
     CZ::AKSolidColor m_headerLine { Theme::Divider, &m_stripsBox };

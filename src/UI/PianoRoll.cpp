@@ -542,19 +542,21 @@ void PianoRuler::draw(SkCanvas &c, const SkSize &s)
     FillRect(c, SkRect::MakeLTRB(0.f, upper, s.width(), s.height()), RulerLower);
     setOpaque();
 
-    const double beat { double(Ppq) * 4.0 / p.state().sigDen }, bar { beat * p.state().sigNum };
-    const double pxPerBar { bar * m_roll.pxPerTick }, pxPerBeat { beat * m_roll.pxPerTick };
+    // Bars where the time map puts them (signature changes)
+    const TimeMap &map { p.timeMap() };
+    const int64_t firstBar { std::max<int64_t>(0, map.barAt(m_roll.xToTick(0.0))) };
+    const double pxPerBar { double(map.barTicks(firstBar)) * m_roll.pxPerTick };
     int every { 1 };
 
     while (pxPerBar * every < 40.0)
         every *= 2;
 
     const SkFont font { Font(11.f) };
-    const int64_t firstBar { std::max<int64_t>(0, int64_t(std::floor(m_roll.xToTick(0.0) / bar))) };
 
     for (int64_t b = firstBar; ; b++)
     {
-        const float x { float(std::round(m_roll.tickToX(double(b) * bar))) };
+        const double barTick { double(map.barTick(b)) };
+        const float x { float(std::round(m_roll.tickToX(barTick))) };
 
         if (x > s.width())
             break;
@@ -565,14 +567,18 @@ void PianoRuler::draw(SkCanvas &c, const SkSize &s)
             DrawText(c, std::to_string(b + 1), x + 4.f, 14.f, font, RulerText);
         }
 
+        int num, den;
+        map.signatureOf(b, num, den);
+        const double beat { double(Ppq * 4 / den) }, pxPerBeat { beat * m_roll.pxPerTick };
+
         if (every > 1 || pxPerBeat < 8.0)
             continue;
 
         const int divisions { pxPerBeat / 4.0 >= 8.0 ? 4 : 1 };
 
-        for (int i = 1; i < p.state().sigNum * divisions; i++)
+        for (int i = 1; i < num * divisions; i++)
         {
-            const float tx { float(std::round(m_roll.tickToX(double(b) * bar + double(i) * beat / divisions))) };
+            const float tx { float(std::round(m_roll.tickToX(barTick + double(i) * beat / divisions))) };
             const bool onBeat { i % divisions == 0 };
             FillRect(c, SkRect::MakeXYWH(tx, upper - (onBeat ? 7.f : 4.f), 1.f, onBeat ? 7.f : 4.f), onBeat ? RulerTickBeat : RulerTickDiv);
         }
@@ -682,8 +688,6 @@ NoteGrid::Hit NoteGrid::hitTest(const SkPoint &p) const noexcept
         if (!r)
             continue;
 
-        const double origin { m_roll.originTick(*r) };
-
         for (size_t i = r->notes.size(); i-- > 0; )
         {
             const Note &n { r->notes[i] };
@@ -691,7 +695,8 @@ NoteGrid::Hit NoteGrid::hitTest(const SkPoint &p) const noexcept
             if (n.pitch != pitch)
                 continue;
 
-            const double x0 { m_roll.tickToX(origin + double(n.start)) }, x1 { std::max(x0 + 4.0, m_roll.tickToX(origin + double(n.end()))) };
+            const double start { m_roll.noteStart(*r, n) };
+            const double x0 { m_roll.tickToX(start) }, x1 { std::max(x0 + 4.0, m_roll.tickToX(start + double(m_roll.noteLength(*r, n)))) };
 
             if (p.x() < x0 || p.x() >= x1)
                 continue;
@@ -727,21 +732,31 @@ void NoteGrid::draw(SkCanvas &c, const SkSize &s)
             FillRect(c, SkRect::MakeXYWH(0.f, y + rh - 1.f, s.width(), 1.f), RowLine);
     }
 
-    // The grid: bars, beats and divisions, as the zoom lets them fit
-    const double beat { double(Ppq) * 4.0 / p.state().sigDen }, bar { beat * p.state().sigNum };
-    const double step { double(m_roll.gridStep()) };
-    const int64_t firstLine { int64_t(std::floor(m_roll.xToTick(0.0) / step)) };
-
-    for (int64_t i = std::max<int64_t>(0, firstLine); ; i++)
+    // The grid: bars, beats and divisions, as the zoom lets them fit (bars where the time map puts them)
     {
-        const double tick { double(i) * step };
-        const float x { float(std::round(m_roll.tickToX(tick))) };
+        const TimeMap &map { p.timeMap() };
+        const double step { double(m_roll.gridStep()) };
 
-        if (x > s.width())
-            break;
+        for (int64_t b = std::max<int64_t>(0, map.barAt(m_roll.xToTick(0.0))); ; b++)
+        {
+            const double start { double(map.barTick(b)) }, end { double(map.barTick(b + 1)) };
 
-        const bool onBar { std::fmod(tick + 0.5, bar) < 1.0 }, onBeat { std::fmod(tick + 0.5, beat) < 1.0 };
-        FillRect(c, SkRect::MakeXYWH(x, 0.f, 1.f, s.height()), onBar ? LineBar : onBeat ? LineBeat : LineDiv);
+            if (m_roll.tickToX(start) > s.width())
+                break;
+
+            const double beat { double(map.beatTicks(b)) };
+
+            for (double tick = start; tick < end - 0.5; tick += std::max(step, 1.0))
+            {
+                const float x { float(std::round(m_roll.tickToX(tick))) };
+
+                if (x > s.width())
+                    break;
+
+                const bool onBar { tick == start }, onBeat { std::fmod(tick - start + 0.5, beat) < 1.0 };
+                FillRect(c, SkRect::MakeXYWH(x, 0.f, 1.f, s.height()), onBar ? LineBar : onBeat ? LineBeat : LineDiv);
+            }
+        }
     }
 
     // What's outside the regions shown is darker
@@ -775,6 +790,7 @@ void NoteGrid::draw(SkCanvas &c, const SkSize &s)
     line.setStrokeWidth(rh >= 10.f ? 1.6f : 1.f);
     line.setStrokeCap(SkPaint::kRound_Cap);
     const bool muted { m_roll.track() && m_roll.track()->mute };
+    const bool grooveView { m_roll.grooveView() };
 
     for (const uint64_t id : m_roll.regions())
     {
@@ -786,12 +802,36 @@ void NoteGrid::draw(SkCanvas &c, const SkSize &s)
         const double origin { m_roll.originTick(*r) };
         const double shownFrom { m_roll.regionStartTick(*r) }, shownTo { m_roll.regionEndTick(*r) };
 
+        // The groove view: the notes as recorded (the original, kept) outlined where they aren't played
+        if (grooveView)
+            for (const Note &n : r->notes)
+            {
+                const double start { m_roll.noteStart(*r, n) };
+
+                if (n.pitch < bottom || n.pitch > top || (std::abs(start - (origin + double(n.start))) < 1.0 && m_roll.noteLength(*r, n) == n.length))
+                    continue;
+
+                const double x0 { m_roll.tickToX(origin + double(n.start)) }, x1 { std::max(x0 + 3.0, m_roll.tickToX(origin + double(n.end()))) };
+
+                if (x1 < 0.0 || x0 > s.width())
+                    continue;
+
+                const float y { m_roll.pitchToY(n.pitch) };
+                SkPaint ghost;
+                ghost.setAntiAlias(true);
+                ghost.setStyle(SkPaint::kStroke_Style);
+                ghost.setStrokeWidth(1.f);
+                ghost.setColor(SkColorSetA(VelocityColor(n.velocity), 0x90));
+                c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeLTRB(float(std::max(x0, -4.0)) + 0.5f, y + 1.5f,
+                    float(std::min(x1, double(s.width()) + 4.0)) - 0.5f, y + rh - 1.5f), 2.f, 2.f), ghost);
+            }
+
         for (const Note &n : r->notes)
         {
             if (n.pitch < bottom || n.pitch > top)
                 continue;
 
-            const double start { origin + double(n.start) }, end { origin + double(n.end()) };
+            const double start { m_roll.noteStart(*r, n) }, end { start + double(m_roll.noteLength(*r, n)) };
             const double x0 { m_roll.tickToX(start) }, x1 { std::max(x0 + 3.0, m_roll.tickToX(end)) };
 
             if (x1 < 0.0 || x0 > s.width())
@@ -845,7 +885,7 @@ void NoteGrid::drawHelpTag(SkCanvas &c, const SkSize &s)
         return;
 
     const Note &n { r->notes[m_grabbed.index] };
-    const double start { m_roll.originTick(*r) + double(n.start) };
+    const double start { m_roll.noteStart(*r, n) };
     std::vector<std::pair<std::string, std::string>> lines;
 
     if (m_drag == Drag::Move)
@@ -858,7 +898,7 @@ void NoteGrid::drawHelpTag(SkCanvas &c, const SkSize &s)
     {
         lines.push_back({ "Resize Event", "" });
         lines.push_back({ "Position", m_roll.formatPosition(start) });
-        lines.push_back({ "Length", m_roll.formatPosition(double(n.length), true) });
+        lines.push_back({ "Length", m_roll.formatPosition(double(m_roll.noteLength(*r, n)), true) });
     }
 
     const SkFont label { Font(10.5f) }, value { Font(10.5f, Weight::Semibold) };
@@ -940,6 +980,7 @@ void NoteGrid::pointerButtonEvent(const CZPointerButtonEvent &e)
             { "Select All", [this]{ m_roll.selectAll(); }, !m_roll.regions().empty() },
             {},
             { "Quantize", [this]{ m_roll.quantizeNotes(); }, !m_roll.regions().empty() && m_roll.quantize > 0 },
+            { "Reset to Groove Timing", [this]{ m_roll.resetGrooveTiming(); }, m_roll.hasGrooveEdits() },
             { "Transpose +1 Semitone", [this]{ m_roll.transpose(1); }, selected },
             { "Transpose −1 Semitone", [this]{ m_roll.transpose(-1); }, selected },
             { "Transpose +1 Octave", [this]{ m_roll.transpose(12); }, selected },
@@ -985,6 +1026,11 @@ void NoteGrid::pointerButtonEvent(const CZPointerButtonEvent &e)
             n.pitch = uint8_t(pitch);
             n.velocity = uint8_t(m_roll.lastVelocity);
             n.selected = true;
+
+            // Editing where the groove plays: there, where it's clicked (else its own timing is)
+            if (m_roll.grooveEdit())
+                m_roll.placeNote(*r, n, Note { n }, at, n.length);
+
             r->notes.push_back(n);
             m_roll.fitRegions();
             project.commitNotes(false, false);
@@ -1045,7 +1091,7 @@ void NoteGrid::pointerButtonEvent(const CZPointerButtonEvent &e)
     }
 
     // Like Logic: a note clicked is heard, and new notes get its length and velocity
-    m_roll.lastLength = note.length;
+    m_roll.lastLength = m_roll.noteLength(*r, note);
     m_roll.lastVelocity = note.velocity;
     session.playNote(note.pitch, note.velocity);
     m_sounding = note.pitch;
@@ -1088,13 +1134,9 @@ void NoteGrid::beginDrag() noexcept
 
     for (const uint64_t id : m_roll.regions())
         if (Region *r { project.findRegion(id) })
-        {
-            const double origin { m_roll.originTick(*r) };
-
             for (size_t i = 0; i < r->notes.size(); i++)
-                if (r->notes[i].selected)
-                    m_origins.push_back({ id, i, int64_t(std::llround(origin + double(r->notes[i].start))), r->notes[i].length, r->notes[i].pitch });
-        }
+                if (const Note &n { r->notes[i] }; n.selected)
+                    m_origins.push_back({ id, i, int64_t(std::llround(m_roll.noteStart(*r, n))), m_roll.noteLength(*r, n), n.pitch, n });
 
     m_drag = m_pressPart == Part::Left ? Drag::Left : m_pressPart == Part::Right ? Drag::Right : Drag::Move;
 }
@@ -1113,12 +1155,11 @@ void NoteGrid::updateDrag() noexcept
         for (auto &[id, base] : m_rubberBase)
             if (Region *r { project.findRegion(id) })
             {
-                const double origin { m_roll.originTick(*r) };
-
                 for (size_t i = 0; i < r->notes.size() && i < base.size(); i++)
                 {
                     Note &n { r->notes[i] };
-                    const bool inside { n.pitch >= pitchBottom && n.pitch <= pitchTop && origin + double(n.end()) > t0 && origin + double(n.start) < t1 };
+                    const double start { m_roll.noteStart(*r, n) }, end { start + double(m_roll.noteLength(*r, n)) };
+                    const bool inside { n.pitch >= pitchBottom && n.pitch <= pitchTop && end > t0 && start < t1 };
                     n.selected = base[i] || inside;
                 }
             }
@@ -1155,7 +1196,7 @@ void NoteGrid::updateDrag() noexcept
             if (Region *r { project.findRegion(o.regionId) }; r && o.index < r->notes.size())
             {
                 Note &n { r->notes[o.index] };
-                n.start = std::max<int64_t>(0, int64_t(std::llround(double(o.start + shift) - m_roll.originTick(*r))));
+                m_roll.placeNote(*r, n, o.note, double(o.start + shift), o.length);
                 n.pitch = uint8_t(o.pitch + dp);
             }
 
@@ -1181,7 +1222,7 @@ void NoteGrid::updateDrag() noexcept
 
         for (const Origin &o : m_origins)
             if (Region *r { project.findRegion(o.regionId) }; r && o.index < r->notes.size())
-                r->notes[o.index].length = std::max(minLength, o.length + delta);
+                m_roll.placeNote(*r, r->notes[o.index], o.note, double(o.start), std::max(minLength, o.length + delta));
     }
     else if (m_drag == Drag::Left)
     {
@@ -1193,8 +1234,7 @@ void NoteGrid::updateDrag() noexcept
                 const double origin { m_roll.originTick(*r) };
                 const int64_t end { o.start + o.length };
                 const int64_t start { std::clamp(o.start + delta, int64_t(std::ceil(origin)), end - minLength) };
-                r->notes[o.index].start = std::max<int64_t>(0, int64_t(std::llround(double(start) - origin)));
-                r->notes[o.index].length = end - start;
+                m_roll.placeNote(*r, r->notes[o.index], o.note, double(start), end - start);
             }
     }
 
@@ -1230,7 +1270,7 @@ void NoteGrid::endDrag() noexcept
     else if (drag == Drag::Move || drag == Drag::Left || drag == Drag::Right || m_created)
     {
         if (const Region *r { project.findRegion(m_grabbed.regionId) }; r && m_grabbed.index < r->notes.size())
-            m_roll.lastLength = r->notes[m_grabbed.index].length;
+            m_roll.lastLength = m_roll.noteLength(*r, r->notes[m_grabbed.index]);
 
         m_roll.fitRegions();
         project.commitNotes(false);
@@ -1302,7 +1342,7 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     m_barLeft.layout().setGap(YGGutterColumn, 6.f);
 
     // Link and Catch, as at the left of Logic's Piano Roll bar
-    for (Button *b : { &m_linkButton, &m_catch })
+    for (Button *b : { &m_linkButton, &m_catch, &m_flex })
     {
         b->layout().setWidth(30.f);
         b->layout().setHeight(20.f);
@@ -1321,16 +1361,29 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     });
     QuickHelp::Set(&m_linkButton, "Link", "When on (yellow), the Piano Roll shows the MIDI regions selected in the Tracks area. Off, it keeps showing its regions whatever is selected.");
     QuickHelp::SetTip(&m_linkButton, "Link", "");
+    // Flex (shown with a track matching the groove track): edits change where the groove plays the notes
+    m_flex.onClick.subscribe(this, [this]{ session.project.setFlexView(!session.project.flexView()); });
+    QuickHelp::Set(&m_flex, "Flex", "Shown when the track matches the groove track: its notes are shown where they play, the groove's "
+                   "(outlined: where they were played, kept as they are). On, moving or resizing a note changes where the groove plays it and "
+                   "the original stays. Off, it moves the original, and the groove places it again. (⌃F)");
+    QuickHelp::SetTip(&m_flex, "Flex", "⌃F");
     QuickHelp::Set(&m_catch, "Catch", "When on, the Piano Roll follows the playhead: the page turns when it reaches the right end. Scrolling by hand while playing turns it off. (`)");
     QuickHelp::SetTip(&m_catch, "Catch Playhead Position", "`");
     m_barRight.layout().setFlex(1.f);
     m_barRight.layout().setJustifyContent(YGJustifyFlexEnd);
     m_barRight.setInputRegion(&NoInput);
-    m_tab.layout().setWidth(100.f);
-    m_tab.layout().setHeight(20.f);
-    m_tab.setColors(PaneBarButton, Accent);
-    m_tab.setFont(11.5f, Weight::Medium);
+    m_tabs.layout().setGap(YGGutterColumn, 4.f);
+
+    for (Button *b : { &m_tab, &m_tempoTab })
+    {
+        b->layout().setWidth(100.f);
+        b->layout().setHeight(20.f);
+        b->setColors(PaneBarButton, Accent);
+        b->setFont(11.5f, Weight::Medium);
+    }
+
     m_tab.setOn(true);
+    m_smartTempo.setVisible(false);
     m_info.setFontSize(11.5f);
     m_info.setTextColor(CZAdaptiveColor(TextSecondary));
     m_info.setInputRegion(&NoInput);
@@ -1358,14 +1411,39 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
 
     QuickHelp::Set(&m_tab, "Piano Roll", "Shows the notes of the selected MIDI regions on a grid of keys over time. (E shows or hides it)");
     QuickHelp::SetTip(&m_tab, "Piano Roll", "E");
-    m_tab.onClick.subscribe(this, [this]{ m_tab.setOn(true); });
+    m_tab.onClick.subscribe(this, [this]{ setTab(Tab::PianoRoll); });
+    QuickHelp::Set(&m_tempoTab, "Smart Tempo", "Shows the beats Smart Tempo found in the selected audio region, to correct its tempo and downbeat.");
+    m_tempoTab.onClick.subscribe(this, [this]{ setTab(Tab::SmartTempo); });
 
     session.project.onChanged.subscribe(this, [this](uint32_t changes){
+        // The groove the notes follow (its track's regions, its hits found)
+        m_grooveDirty = true;
+
         if (changes & (Project::Selection | Project::Regions | Project::Structure | Project::Notes | Project::Plugins))
             updateRegions();
 
-        if (changes & (Project::Selection | Project::Regions | Project::Structure | Project::Notes | Project::Tempo | Project::MixerCh | Project::Plugins))
+        // The tab of what was selected: audio regions only, Smart Tempo; a MIDI region, the Piano Roll
+        if ((changes & Project::Selection) && m_link)
+        {
+            bool audio { false }, midi { false };
+
+            for (const Track &t : session.project.tracks())
+                for (const Region &r : t.regions)
+                    if (r.selected)
+                        (r.midi ? midi : audio) = true;
+
+            if (midi)
+                setTab(Tab::PianoRoll);
+            else if (audio)
+                setTab(Tab::SmartTempo);
+        }
+
+        if (changes & (Project::Selection | Project::Regions | Project::Structure | Project::Notes | Project::Tempo | Project::MixerCh |
+                       Project::Plugins | Project::Flex | Project::FlexAudio))
+        {
+            updateFlexButton();
             redrawAll();
+        }
     });
 
     session.onTick.subscribe(this, [this]{ updatePlayhead(); });
@@ -1373,6 +1451,7 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
 
     updateRegions();
     updateBar();
+    updateFlexButton();
 }
 
 void PianoRoll::setLink(bool link) noexcept
@@ -1394,17 +1473,100 @@ const Track *PianoRoll::track() const noexcept
 
 double PianoRoll::originTick(const Region &r) const noexcept
 {
-    return double(r.position - r.offset) / session.project.framesPerTick();
+    return double(session.project.contentOrigin(r));
 }
 
 double PianoRoll::regionStartTick(const Region &r) const noexcept
 {
-    return double(r.position) / session.project.framesPerTick();
+    return session.project.tickAt(double(r.position));
 }
 
 double PianoRoll::regionEndTick(const Region &r) const noexcept
 {
-    return double(r.end()) / session.project.framesPerTick();
+    return session.project.tickAt(double(r.end()));
+}
+
+bool PianoRoll::grooveView() const noexcept
+{
+    const Track *t { track() };
+    return t && session.project.matchesGroove(*t) && !groove().empty();
+}
+
+bool PianoRoll::grooveEdit() const noexcept
+{
+    return grooveView() && session.project.state().flexView;
+}
+
+const Project::Groove &PianoRoll::groove() const noexcept
+{
+    if (m_grooveDirty)
+    {
+        const Track *t { track() };
+        m_groove = t && session.project.matchesGroove(*t) ? session.project.groove() : Project::Groove {};
+        m_grooveDirty = false;
+    }
+
+    return m_groove;
+}
+
+double PianoRoll::noteStart(const Region &r, const Note &n) const noexcept
+{
+    const Track *t { track() };
+    return originTick(r) + double(t ? session.project.grooveTime(*t, r, n, groove()).start : n.start);
+}
+
+int64_t PianoRoll::noteLength(const Region &r, const Note &n) const noexcept
+{
+    const Track *t { track() };
+    return t ? session.project.grooveTime(*t, r, n, groove()).length : n.length;
+}
+
+void PianoRoll::placeNote(const Region &r, Note &n, const Note &pressed, double start, int64_t length) noexcept
+{
+    const Track *t { track() };
+    const Project::NoteTime time { int64_t(std::llround(start - originTick(r))), length };
+
+    if (t)
+        session.project.placeNote(*t, r, n, pressed, time, groove(), grooveEdit());
+    else
+    {
+        n.start = std::max<int64_t>(0, time.start);
+        n.length = std::max<int64_t>(1, length);
+    }
+}
+
+bool PianoRoll::hasGrooveEdits() const noexcept
+{
+    if (!grooveView())
+        return false;
+
+    const bool selectedOnly { hasSelectedNotes() };
+
+    for (const uint64_t id : m_regions)
+        if (const Region *r { const_cast<Project&>(session.project).findRegion(id) })
+            for (const Note &n : r->notes)
+                if ((!selectedOnly || n.selected) && (n.grooveShift || n.grooveExtend))
+                    return true;
+
+    return false;
+}
+
+void PianoRoll::resetGrooveTiming() noexcept
+{
+    if (!hasGrooveEdits())
+        return;
+
+    Project &p { session.project };
+    const bool selectedOnly { hasSelectedNotes() };
+    p.pushUndo();
+
+    for (const uint64_t id : m_regions)
+        if (Region *r { p.findRegion(id) })
+            for (Note &n : r->notes)
+                if (!selectedOnly || n.selected)
+                    n.grooveShift = n.grooveExtend = 0;
+
+    p.commitNotes();
 }
 
 int64_t PianoRoll::gridStep() const noexcept
@@ -1433,8 +1595,17 @@ int64_t PianoRoll::snap(double tick, bool floor) const noexcept
     if (!session.snap || Canvas::Ctrl())
         return int64_t(floor ? std::floor(tick) : std::llround(tick));
 
+    // From the start of the bar it's in (bars where the time map puts them)
+    const TimeMap &map { session.project.timeMap() };
+    const int64_t bar { map.barAt(tick) };
+    const double start { double(map.barTick(bar)) }, end { double(map.barTick(bar + 1)) };
     const double step { double(gridStep()) };
-    return int64_t(std::llround((floor ? std::floor(tick / step) : std::round(tick / step)) * step));
+
+    if (step >= end - start)
+        return int64_t(floor || tick - start < end - tick ? start : end);
+
+    const double at { start + (floor ? std::floor((tick - start) / step) : std::round((tick - start) / step)) * step };
+    return int64_t(std::llround(std::min(at, end)));
 }
 
 void PianoRoll::setScroll(double x, double y) noexcept
@@ -1472,10 +1643,8 @@ void PianoRoll::reveal() noexcept
         if (const Region *r { session.project.findRegion(id) })
         {
             startTick = startTick < 0.0 ? regionStartTick(*r) : std::min(startTick, regionStartTick(*r));
-            const double origin { originTick(*r) };
-
             for (const Note &n : r->notes)
-                if (origin + double(n.start) >= regionStartTick(*r) - 0.5)
+                if (noteStart(*r, n) >= regionStartTick(*r) - 0.5)
                 {
                     lo = std::min(lo, int(n.pitch));
                     hi = std::max(hi, int(n.pitch));
@@ -1507,20 +1676,19 @@ Region *PianoRoll::regionFor(double tick) noexcept
 void PianoRoll::fitRegions() noexcept
 {
     Project &p { session.project };
-    const double bar { p.framesPerBar() };
-
     for (const uint64_t id : m_regions)
         if (Region *r { p.findRegion(id) })
         {
             int64_t last { 0 };
 
             for (const Note &n : r->notes)
-                last = std::max(last, p.ticksToFrames(n.end()) - r->offset);
+                last = std::max(last, p.contentFrame(*r, int64_t(std::llround(noteStart(*r, n) - originTick(*r))) + noteLength(*r, n)) - r->offset);
 
             // Up to the end of the bar where its last note ends
             if (last > r->length)
             {
-                const int64_t end { int64_t(std::llround(std::ceil(double(r->position + last) / bar - 1e-9) * bar)) };
+                const int64_t lastBar { p.barAtFrame(r->position + last - 1) };
+                const int64_t end { p.barFrame(lastBar + 1) };
                 r->length = std::max(r->length, end - r->position);
                 r->loop = false;
                 r->loopSpan = 0;
@@ -1699,15 +1867,15 @@ void PianoRoll::quantizeNotes() noexcept
                     continue;
 
                 // To the closest note value; every second one later with swing; as far as Strength says
-                const double at { origin + double(n.start) };
+                const double at { noteStart(*r, n) };
                 const double index { std::round(at / q) };
                 double target { index * q };
 
                 if (std::fmod(std::abs(index), 2.0) == 1.0)
                     target += (double(swing) - 50.0) / 100.0 * q;
 
-                const double moved { at + (target - at) * double(strength) / 100.0 };
-                n.start = std::max<int64_t>(0, int64_t(std::llround(moved - origin)));
+                const double moved { std::max(origin, at + (target - at) * double(strength) / 100.0) };
+                placeNote(*r, n, Note { n }, moved, noteLength(*r, n));
             }
         }
 
@@ -1724,9 +1892,13 @@ void PianoRoll::copyNotes() noexcept
             for (const Note &n : r->notes)
                 if (n.selected)
                 {
-                    const int64_t at { int64_t(std::llround(originTick(*r) + double(n.start))) };
+                    // As shown: where it plays
+                    const int64_t at { int64_t(std::llround(noteStart(*r, n))) };
                     first = std::min(first, at);
-                    m_clipboard.emplace_back(at, n);
+                    Note copy { n };
+                    copy.length = noteLength(*r, n);
+                    copy.grooveShift = copy.grooveExtend = 0;
+                    m_clipboard.emplace_back(at, copy);
                 }
 
     for (auto &[at, n] : m_clipboard)
@@ -1746,7 +1918,7 @@ void PianoRoll::pasteNotes() noexcept
 
     // At the playhead, in the region there (or the last one before it, or the first one)
     Project &p { session.project };
-    const double tick { double(session.playhead()) / p.framesPerTick() };
+    const double tick { p.tickAt(double(session.playhead())) };
     Region *r { regionFor(tick) };
 
     if (!r)
@@ -1772,6 +1944,10 @@ void PianoRoll::pasteNotes() noexcept
         Note n { note };
         n.start = std::max<int64_t>(0, int64_t(std::llround(at + double(offset) - origin)));
         n.selected = true;
+
+        if (grooveEdit())
+            placeNote(*r, n, Note { n }, at + double(offset), n.length);
+
         r->notes.push_back(n);
     }
 
@@ -1781,17 +1957,8 @@ void PianoRoll::pasteNotes() noexcept
 
 std::string PianoRoll::formatPosition(double tick, bool length) const
 {
-    const auto &st { session.project.state() };
-    const int64_t beat { Ppq * 4 / std::max(1, st.sigDen) }, bar { beat * st.sigNum }, division { Ppq / 4 };
-    int64_t t { std::max<int64_t>(0, int64_t(std::llround(tick))) };
-    const int64_t bars { t / bar };
-    t -= bars * bar;
-    const int64_t beats { t / beat };
-    t -= beats * beat;
-    const int64_t divisions { t / division };
-    t -= divisions * division;
-    const int64_t base { length ? 0 : 1 };
-    return std::to_string(bars + base) + " " + std::to_string(beats + base) + " " + std::to_string(divisions + base) + " " + std::to_string(t + base);
+    const Project &p { session.project };
+    return length ? p.lengthText(std::max<int64_t>(0, int64_t(std::llround(tick)))) : p.positionText(std::max(0.0, tick));
 }
 
 void PianoRoll::setPointerInfo(int pitch, double tick) noexcept
@@ -1817,6 +1984,30 @@ void PianoRoll::updateBar() noexcept
     m_info.setText(text);
 }
 
+void PianoRoll::setTab(Tab tab) noexcept
+{
+    m_tab.setOn(tab == Tab::PianoRoll);
+    m_tempoTab.setOn(tab == Tab::SmartTempo);
+
+    if (m_tabShown == tab)
+        return;
+
+    m_tabShown = tab;
+    m_body.setVisible(tab == Tab::PianoRoll);
+    m_smartTempo.setVisible(tab == Tab::SmartTempo);
+    m_info.setVisible(tab == Tab::PianoRoll);
+    m_catch.setVisible(tab == Tab::PianoRoll);
+    m_smartTempo.updateRegion();
+    updateFlexButton();
+    m_smartTempo.redraw();
+}
+
+void PianoRoll::updateFlexButton() noexcept
+{
+    m_flex.setVisible(m_tabShown == Tab::PianoRoll && grooveView());
+    m_flex.setOn(session.project.flexView());
+}
+
 void PianoRoll::redrawAll() noexcept
 {
     m_inspector.redraw();
@@ -1838,7 +2029,7 @@ void PianoRoll::updatePlayhead() noexcept
     }
 
     const double width { double(m_right.worldRect().width()) };
-    double x { tickToX(double(session.playhead()) / session.project.framesPerTick()) };
+    double x { tickToX(session.project.tickAt(double(session.playhead()))) };
 
     // Catch: while playing, the view turns the page when the playhead reaches its right end; moved
     // out of view, the view goes to it
@@ -1881,6 +2072,12 @@ void PianoRoll::pointerScrollEvent(const CZPointerScrollEvent &e)
     const bool finger { e.source == CZPointerScrollEvent::Finger };
     const double speed { wheel ? 4.0 : finger ? double(AKTheme::ScrollKineticSpeed) : 1.0 };
     const double dx { e.hasX ? double(e.axes.x()) * speed : 0.0 }, dy { e.hasY ? double(e.axes.y()) * speed : 0.0 };
+
+    if (m_tabShown == Tab::SmartTempo)
+    {
+        m_smartTempo.scroll(dx, dy, Canvas::Ctrl());
+        return;
+    }
     const double pointerX { double(AKApp::Get()->pointer().pos().x() - SkIntToScalar(m_grid.worldRect().x())) };
 
     // Control: zoom in time around the pointer. Option: taller or shorter rows

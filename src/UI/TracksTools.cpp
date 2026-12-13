@@ -33,20 +33,7 @@ Tool Workspace::currentTool() const noexcept
 std::string Workspace::barsText(int64_t frames, bool length) const
 {
     const Project &p { m_session.project };
-    const auto &st { p.state() };
-    const int64_t beat { Ppq * 4 / std::max(1, st.sigDen) }, bar { beat * st.sigNum }, division { Ppq / 4 };
-    int64_t tick { p.framesToTicks(frames) };
-    const bool negative { tick < 0 };
-    tick = std::abs(tick);
-    const int64_t bars { tick / bar };
-    tick -= bars * bar;
-    const int64_t beats { tick / beat };
-    tick -= beats * beat;
-    const int64_t divs { tick / division };
-    tick -= divs * division;
-    const int64_t first { length ? 0 : 1 };
-    return std::string(negative ? "-" : "") + std::to_string(bars + first) + " " + std::to_string(beats + first) + " " +
-           std::to_string(divs + first) + " " + std::to_string(tick + first);
+    return length ? p.lengthText(p.framesToTicks(frames)) : p.positionText(p.tickAt(double(frames)));
 }
 
 void Workspace::drawHelpTag(SkCanvas &c, const SkSize &s, const TagInfo &tag, const SkPoint &at)
@@ -220,7 +207,10 @@ bool Workspace::toolPress(const CZPointerButtonEvent &e, const SkPoint &p, const
 
         // An empty MIDI region, a bar long, where it's clicked (on a software instrument track)
         if (laneTrack && laneTrack->instrumentTrack())
-            project.addMidiRegion(laneTrack->id, m_session.snapFrame(frame), int64_t(std::llround(project.framesPerBar())));
+        {
+            const int64_t at { m_session.snapFrame(frame) }, bar { project.barAtFrame(at) };
+            project.addMidiRegion(laneTrack->id, at, project.barFrame(bar + 1) - project.barFrame(bar));
+        }
 
         return true;
 
@@ -383,6 +373,11 @@ bool Workspace::toolPress(const CZPointerButtonEvent &e, const SkPoint &p, const
                 m_toolOrigins.push_back(*o);
 
         return begin(ToolDrag::Gain);
+
+    case Tool::Flex:
+        // Not on an audio region (on one, Workspace::flexPress() took it)
+        m_session.setMarquee({});
+        return true;
 
     case Tool::Marquee:
     {
@@ -617,7 +612,7 @@ void Workspace::toolMove(const SkPoint &p)
         if (m_toolDrag == ToolDrag::Slip)
             project.slipRegions(m_toolIds, snapped);
         else
-            project.rotateRegions(m_toolIds, project.framesToTicks(snapped));
+            project.rotateRegions(m_toolIds, project.framesToTicks(snapped) - project.framesToTicks(0));
 
         m_toolValue = snapped;
         m_helpTag = TagInfo { m_toolDrag == ToolDrag::Slip ? "Slip" : "Rotate", { { "Delta", barsText(snapped, true) } } };

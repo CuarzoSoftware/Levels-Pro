@@ -21,7 +21,7 @@ namespace LV
 class Button final : public CZ::AKRoundSolidColor
 {
 public:
-    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Editors, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar, Record, Metronome, CountIn, Automation, Catch, Link, NotePad };
+    enum class Icon { None, Play, Stop, Rewind, Forward, ToStart, Cycle, Mixer, Editors, Plus, Tracks, Magnet, Library, Inspector, QuickHelp, Toolbar, Record, Metronome, CountIn, Automation, Catch, Link, NotePad, Flex, GlobalTracks };
 
     Button(const std::string &label, CZ::AKNode *parent = nullptr) noexcept;
     Button(Icon icon, CZ::AKNode *parent = nullptr) noexcept;
@@ -42,6 +42,8 @@ public:
     void setJoin(bool left, bool right) noexcept { m_joinLeft = left; m_joinRight = right; updateRadius(); }
 
     CZ::CZSignal<> onClick;
+    /// A right press (a menu of options, like the Global Tracks button's): unset, nothing.
+    std::function<void(const CZ::CZPointerButtonEvent &e)> onRightPress;
 
 protected:
     void pointerEnterEvent(const CZ::CZPointerEnterEvent &e) override;
@@ -74,6 +76,9 @@ private:
     bool m_on { false }, m_hover { false }, m_pressed { false }, m_enabled { true };
     bool m_joinLeft { false }, m_joinRight { false };
 };
+
+/// Logic's Flex icon (the Show/Hide Flex and Track Flex buttons' bow tie), centered at @p cx, @p cy.
+void DrawFlexIcon(SkCanvas &c, float cx, float cy, SkColor color);
 
 /**
  * @brief The pan knob: a ring open at the bottom, lit in green from the top to its value.

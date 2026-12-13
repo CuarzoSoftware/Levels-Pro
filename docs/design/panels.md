@@ -67,7 +67,10 @@ to the default.
   under More: Q-Strength, Q-Range, Q-Flam, Dynamics, Gate Time, Delay. They change how the region
   plays, not its notes.
 - **Audio**: Mute, Loop, Gain, Reverse, Fade In and its Curve, Fade Out, its Type (Out, X, EqP,
-  X S: the last three crossfade with the next region) and Curve; under More: Delay.
+  X S: the last three crossfade with the next region) and Curve, its **Tempo** (Smart Tempo's:
+  drag to correct it, double click to go back to what was found; "—" without a steady beat,
+  "…" while it's found) and, on a track with Flex, **Flex & Follow** (Off, On, Bars, Beats); under
+  More: Delay.
 - Both: Color (the track's, or one of the palette), Position, Length, Lock (it can't be moved).
 
 ### Group Settings

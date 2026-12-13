@@ -4,7 +4,7 @@ Code: `src/UI/TracksArea.cpp`.
 
 ## Bar (30 pt)
 
-Show/Hide Automation and **Catch** on the left (both blue while on), `Snap`, then Logic's tool
+Show/Hide Automation, **Show/Hide Flex** (⌃F) and **Catch** on the left (blue while on), `Snap`, then Logic's tool
 menus: the **Left-click tool** and the **Control-click tool** (the one used while ⌃ is held), each a
 button with the tool's icon and an arrow. A third, the **Right-click tool**, shows when Settings ›
 General › Right Mouse Button is *Is Assignable to a Tool* (see [Right mouse button](#right-mouse-button)). Resting the pointer on one for a second shows a pale yellow help tag (Logic's, Marco's `MHelpTag`)
@@ -35,11 +35,21 @@ it never takes the pointer or the keyboard. The zoom buttons are on the right.
   the project.
 - The selected header is lighter (`#737373`). Shift-click selects the range from the selected track to
   the one clicked; ⌃-click adds a track to the selection or takes it out (Track Stacks are made of the selected tracks). Over the headers, a toolbar with
-  **+** (new track).
-- **Groove track** strip (11 pt, at the header's left edge, Logic's): a star on the groove track;
-  with one, the other instrument tracks show a **Match** checkbox (their MIDI regions play with
-  its timing). Without one, a star shows under the pointer: a click makes that track the groove
-  track. One per project.
+  **+** (new track) and, at its right, the **Global Tracks** button (see [Global tracks](#global-tracks)).
+- **Groove track** column (14 pt, at the header's left edge, Logic's, a shade darker while there's a
+  groove track): a gold star on the groove track; with one, every other track shows a **Match
+  Groove Track** checkbox. A software instrument track's MIDI regions then play with its timing (and
+  show their notes where they play, as they show Quantize, Transpose and Gate Time); an
+  audio track follows it through Flex (turned on with the checkbox if it's off): its transients
+  move to the groove track's hits (its quantize markers, drawn in the Flex view). Without a groove
+  track, a gray star shows under the pointer: a click makes that track the groove track. One per
+  project. An audio groove track's hits are its transients (as Flex finds them), so MIDI tracks
+  can follow a recorded drum loop (at the project's tempo: one of another tempo drifts off the
+  grid, so set it to Flex & Follow, see Smart Tempo). Also in the Track menu and the header's
+  shortcut menu: **Groove Track** (the selected track) and **Match Groove Track**. The Piano Roll
+  shows a matching track's notes where they play (see [midi.md](midi.md#groove-view)).
+- **Flex** shown (⌃F): an audio track's **Track Flex** button after M S R I, and its **Flex pop-up**
+  beside its name (see [Flex](#flex)).
 
 ## Track stacks (Logic's)
 
@@ -132,6 +142,7 @@ the Pointer). Each tool has its own cursor. The Pointer covers what the others d
 | Automation Select | U | Selects automation points without adding any |
 | Automation Curve | W | Bends a segment; ⌥-click makes it a step |
 | Marquee | R | Selects a range of time on tracks: ⌫ deletes it, ⌃T splits at its edges, Mute mutes it |
+| Flex | X | Drags flex markers without the Flex view (turns the track's Flex on; see [Flex](#flex)) |
 
 ### Right mouse button
 
@@ -156,6 +167,122 @@ the page when the playhead reaches its right edge; moved out of view (Go to Begi
 the Piano Roll's ruler), the view goes to it. Scrolling along the timeline by hand while playing
 turns it off; starting playback or moving the playhead turns it on again (Settings › General ›
 Catch, both on by default). The Piano Roll has its own Catch.
+
+## Flex
+
+Logic's Flex Time and Flex Pitch (code: `src/UI/TracksFlex.cpp`; the DSP in `src/Audio/Flex.cpp`).
+**Show Flex Pitch/Time** (⌃F, Logic's ⌘F, or the bar's button) adds to each audio track's header
+the **Track Flex** button (after M S R I, blue while on) and, beside its name, the **Flex pop-up**: Off, Flex Pitch,
+Automatic (picks Monophonic, Slicing or Polyphonic by listening), Slicing, Rhythmic, Monophonic,
+Polyphonic, Speed (FX), Tempophone (FX). Shift-click: every audio track. The Inspector's **Flex**
+section has the mode's parameters; the Region inspector has the region's **Flex** checkbox and,
+flexed, its Quantize, Q-Swing, Q-Strength and Q-Range (audio quantized like MIDI: its transients
+move to the grid).
+
+### Smart Tempo
+
+Logic's (code: `src/Model/SmartTempo.cpp`, detection in `src/Audio/Flex.cpp`). Imported audio's
+tempo is found while it's read (60 … 200 BPM, to a hundredth, and its first downbeat; a loop too
+short for that: the tempo from its length, as whole bars). Regions of other audio get it in the
+background. Without a steady beat (speech, a pad) it has none.
+
+- **Project tempo mode** (the LCD, under the tempo, and Project Settings › Smart Tempo): **Keep**,
+  the project keeps its tempo; **Adapt**, an imported file gives the project its tempo, and
+  moves to have its first downbeat on a bar (its start trimmed if that would put it before bar
+  1); **Automatic** (the default), Adapt while nothing else is in the project, else Keep.
+- **Set imported audio to Flex & Follow** (Project Settings › Smart Tempo): with Keep, imported
+  audio gets Flex & Follow On.
+- **Flex & Follow** (the Region inspector, on a track with Flex; set on, it turns the track's
+  Flex on): the region is stretched from its own tempo to the project's, and moves and resizes
+  with tempo changes, like MIDI. **On**: as a whole. **Bars**: each of its downbeats (the hit
+  nearest it) on the project's bars; **Beats**: each of its beats on the project's beats. Both
+  put its first beat on the project's nearest beat. It's what makes a loop of another tempo
+  keep time, and what a groove track should be when it isn't at the project's tempo.
+- **Tempo** (the Region shortcut menu and Edit › Tempo): **Apply Region Tempo to Project Tempo**
+  (the project takes it, the region's downbeat on the nearest bar), **Apply Project Tempo to
+  Region** (the region's tempo set to the project's), **Show Smart Tempo Editor**.
+- **Smart Tempo Editor** (a tab of the editor pane, next to Piano Roll; selecting only audio
+  regions shows it, a MIDI region the Piano Roll): the selected audio region's whole file, the
+  part it plays lighter, with the beats at its tempo over the waveform: downbeats orange with
+  their bar numbers in the ruler, the others gray (zoomed out, only the downbeats). Its local
+  inspector shows the tempo (with ×2 and ÷2), the tempo Smart Tempo found, the downbeat and Flex &
+  Follow, and **Reset** (back to what was found) and **Apply** (to the project's tempo).
+  - The **downbeat's flag** (bar 1) dragged moves the bars along the audio: *Set Downbeat*. Unless
+    the project keeps its tempo (Keep) or the region follows it (Flex & Follow places its bars
+    itself), the region moves to have the new downbeat on the nearest bar, as Logic's does.
+  - **Another beat** dragged stretches the beats from the downbeat: the region's tempo changes
+    (with Flex & Follow, the region resizes and plays at the new reading).
+  - **Right click**: Set Downbeat Here (on the beat under the pointer, or where it is), Double and
+    Halve Tempo, Reset to Detected Tempo, Apply Region Tempo to Project Tempo.
+
+  Edits are kept in the project (the region's tempo and downbeat) and never change the file; each
+  is an undo step. Scrolling moves along the file, ⌃ scroll zooms.
+
+A flexed region's waveform is drawn as it plays (as rendered; while it renders, the recording
+through the warp, a column at a time). In Flex Time, on its waveform:
+
+- **Transient markers**: faded gray lines where each attack plays.
+- **Flex markers**: white lines with an orange handle on top. **Quantize markers** (its Quantize's):
+  white, without a handle.
+- A click on the waveform's **upper half** makes a marker there (on a transient within 8 pt); on its
+  **lower half**, three: there and on the transients before and after it. Ghost lines show where
+  while the pointer moves. Then dragging moves it: the audio between it and its neighbours (or the
+  region's edges) stretches and squeezes, shaded **orange** where it's expanded and **green** where
+  it's compressed. Past a neighbour, the neighbour jumps to the next transient (the previous one,
+  leftward). ⌥-drag moves a marker without moving the audio. Markers snap to the grid with Snap.
+  Dragging a quantize marker makes the region's quantize markers its own (its Quantize goes Off).
+- Double-click or the Eraser deletes a marker. Its shortcut menu: Delete Flex Marker, Set to
+  Neutral Position, Delete All Flex Markers, Delete Manually Created Flex Markers, Slice at
+  Transient Markers (also in Edit › Flex, and in the region's menu while it's flexed).
+
+In **Flex Pitch**, the waveform fades and the notes found in it are drawn as bars at their pitch
+(those moved off their sung pitch keep a faint line there), with the pitch curve through them.
+Click selects a note (Shift adds); dragging it up or down moves it by semitones; double-click puts it
+on the nearest semitone. A selected note shows six **hotspots**, dragged up or down: upper left
+Pitch Drift at its start, upper middle Vibrato, upper right Pitch Drift at its end, lower left Gain
+(−30 … +30 dB), lower middle Fine Pitch (cents), lower right Formant Shift. Edit › Flex: Quantize
+Pitch, Set to Original Pitch, **Create MIDI Track from Flex Pitch Data** (a software instrument
+track below, a MIDI region per audio region). The Region inspector's **Pitch Correction**, **Scale
+Quantize** and **Key** pull every note toward the scale.
+
+## Global tracks
+
+Logic's global tracks: lanes over the tracks for things that belong to the whole project, not to
+one track. Code: `src/UI/GlobalTracks.cpp`, model in `src/Model/Global.cpp` and `TimeMap.cpp`.
+
+- **Show/Hide Global Tracks** (⌥G, the button at the right of the headers' **+**, or Track ›
+  Global Tracks). Right-clicking the button or a global header opens the lanes menu: each lane
+  shown or hidden on its own (Arrangement, Marker, Signature, Tempo). What's shown is saved with the
+  project, not undone.
+- They sit under the ruler and don't scroll vertically with the tracks. Headers on the left, lanes
+  on the right, sharing the tracks' zoom and horizontal scroll.
+
+| Lane | Height | What it's for |
+|---|---|---|
+| Arrangement | 26 pt | The song's sections (Intro, Verse, Chorus…): move or copy whole parts of the song |
+| Marker | 22 pt | Named places to jump to and to remember (Logic's markers) |
+| Signature | 22 pt | Time signature and key changes |
+| Tempo | 64 pt | Tempo changes, as a stepped line |
+
+- **Arrangement**: the header's **+** adds an 8-bar section after the last one, named with the next
+  unused of Intro, Verse, Chorus, Bridge, Outro… and colored by name. A click selects a section and
+  the regions that start in it; dragging moves it with its content (regions split at its edges,
+  automation and markers too) and the sections after close the gap and open one where it lands;
+  Option-drag copies it. The right edge resizes it. A double click renames it; the shortcut menu
+  has Name (the usual names), Rename…, Delete (with its content) and Delete Marker Only. Track ›
+  Add Arrangement Marker.
+- **Marker**: the header's **+** (or Navigate › Create Marker) adds one at the bar nearest the
+  playhead, "Marker N"; each lasts until the next one. A click moves the playhead to it; dragging
+  moves it (snapped); a double click renames it (on empty space, adds one). The shortcut menu has
+  Rename…, Color and Delete Marker. Navigate › Go to Previous / Next Marker.
+- **Signature**: the time signature and key in effect from each change, at its bar ("3/4", "A
+  minor"). A click opens a menu to set the time signature or key at that bar, or delete the change.
+  The first ones are the project's (as the control bar's).
+- **Tempo**: the tempo at the playhead in the header. A line steps at each change, with its points
+  and bpm; guide values at the right. Dragging a point moves it in time and tempo; dragging the line
+  between two points changes that stretch's tempo; a double click adds a point; the shortcut menu
+  deletes one. MIDI regions, Flex & Follow audio, automation and the cycle keep their bars and beats
+  when tempos change; other audio keeps its time. The metronome follows tempo and signature changes.
 
 ## Zoom and scroll
 

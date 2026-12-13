@@ -16,7 +16,7 @@ Apple-only features are at the end, as out of scope.
 - [x] **P2** Right-click tool (a third tool, besides the Left-click and Control-click ones), and
       Settings › General › Right Mouse Button's other choices (Tool menu, Tool and Shortcut menu)
 - [x] **P2** Automation Select tool (the Text, Scissors, Join, Solo, Mute, Zoom, Fade, Gain,
-      Marquee, Pencil, Eraser and Automation Curve tools are there; the Flex tool is under Flex Time)
+      Marquee, Pencil, Eraser, Automation Curve and Flex tools are there)
 - [x] **P2** Catch: the view follows the playhead, with Catch buttons in the Tracks area and the
       Piano Roll (`), and Settings › General › Catch
 - [x] **P2** Undo History window (⌃⌥Z), steps named by what they changed, Delete Undo History
@@ -51,7 +51,8 @@ Apple-only features are at the end, as out of scope.
 - [ ] **P2** Track alternatives: several playlists per track, sharing its channel strip
 - [ ] **P2** Track icons chosen by the user
 - [ ] **P2** Export tracks or regions as audio files; MIDI regions as MIDI files
-- [ ] **P2** Track inspector parameters: MIDI channel, transpose, velocity, Q-Reference, Flex mode
+- [ ] **P2** Track inspector parameters: MIDI channel, transpose, velocity, Q-Reference (Flex mode
+      and its parameters are there)
 - [ ] **P3** Replace or double drum sounds from an audio track's transients
 - [ ] **P3** Selection-based processing: apply plug-ins to selected regions or a marquee selection
 - [ ] **P3** Articulation sets (keyswitches) and the Articulation Set editor
@@ -66,6 +67,8 @@ Apple-only features are at the end, as out of scope.
 - [ ] **P3** Take folders, the rest: Quick Swipe Comping off (takes edited as regions, dragged
       between lanes), MIDI take folders, Unpack to Track Alternatives, Select Previous/Next Take or
       Comp key commands, Option-click preview of a take
+- [x] **P1** Overlapping MIDI recordings: Merge (default), Create Tracks (and Mute), Replace
+- [ ] **P2** Overlapping MIDI recordings: Create Take Folders, Merge only in Cycle Record
 - [ ] **P2** Overlapping audio recordings: Create New Tracks (and Create New Tracks and Mute)
 - [ ] **P2** MIDI recording modes: merge (overdub) into the region, new takes, Replace mode
 - [x] **P2** Replace mode for audio recording (Settings › Recording › Overlapping Audio Recordings)
@@ -107,7 +110,8 @@ Apple-only features are at the end, as out of scope.
 - [ ] **P2** Smart Quantize and the Q-Velocity and Q-Length quantize parameters (Q-Swing,
       Q-Strength, Q-Range and Q-Flam are there)
 - [ ] **P2** Remove Silence (Strip Silence): split an audio region where it's quiet
-- [ ] **P2** Region inspector for audio: Fine Tune, Transpose, Flex, Smart Tempo, File Tempo
+- [ ] **P2** Region inspector for audio: Fine Tune, Transpose (Flex, Quantize, Q-Swing,
+      Q-Strength, Q-Range, Pitch Correction, Scale Quantize, Tempo and Flex & Follow are there)
 - [ ] **P2** Region inspector for MIDI: Clip Length, Pitch Source (Velocity, Delay, Transpose,
       Dynamics, Gate Time and Quantize are there)
 - [ ] **P3** Convert audio regions to a sampler instrument
@@ -140,24 +144,42 @@ Apple-only features are at the end, as out of scope.
 
 ## Flex Time and Flex Pitch ([guide](https://support.apple.com/guide/logicpro/flex-time-and-pitch-overview-lgcp15968647/mac))
 
-- [ ] **P2** Flex tool (Logic's: drags a flex marker; needs Flex Time below)
-- [ ] **P2** Transient detection and flex markers on audio regions
-- [ ] **P2** Flex Time algorithms: Slicing, Rhythmic, Monophonic, Polyphonic, Speed, Tempophone
-- [ ] **P2** Quantize audio (Flex Time on, then Q)
-- [ ] **P3** Flex Pitch: per-note pitch, drift, vibrato, formant and gain; scale correction
-- [ ] **P3** Create MIDI from audio (Flex Pitch to MIDI)
-- [ ] **P3** Varispeed: the whole project faster or slower, with or without pitch
+- [x] **P2** Flex tool (Logic's: drags a flex marker; needs Flex Time below)
+- [x] **P2** Transient detection and flex markers on audio regions
+- [x] **P2** Flex Time algorithms: Slicing, Rhythmic, Monophonic, Polyphonic, Speed, Tempophone
+- [x] **P2** Quantize audio (Flex Time on, then Q)
+- [x] **P3** Flex Pitch: per-note pitch, drift, vibrato, formant and gain; scale correction
+- [x] **P3** Create MIDI from audio (Flex Pitch to MIDI)
+- [x] **P3** Varispeed: the whole project faster or slower, with or without pitch
+- [ ] **P2** Flex on take folders (their comps play as recorded for now)
+- [ ] **P3** Flex Pitch editing in the Audio Track Editor (notes are edited in the Tracks area only),
+      with note splitting and gluing, and notes moved in time by dragging them
+- [ ] **P3** Flex markers snapped to another track's transients (⌃-drag), and markers made at
+      a marquee selection's edges
+- [ ] **P3** Varispeed and input monitoring (live input glitches while Varispeed is on), and
+      Varispeed and MIDI changing software instruments' pitch apart from the audio
 
 ## Global tracks, tempo and markers ([guide](https://support.apple.com/guide/logicpro/global-changes-overview-lgcp4eac0ab9/mac))
 
-- [ ] **P1** Tempo changes: a Tempo track with points and curves, and the Tempo List (there's one
-      tempo now)
-- [ ] **P1** Markers: Marker track, add, rename, move, go to the next or previous one, Marker List
-- [ ] **P1** Time signature changes: a Signature track and list (there's one signature now)
-- [ ] **P2** Key signature and its changes
-- [ ] **P2** Arrangement track: sections (Intro, Verse, Chorus) moved or copied with their content
-- [ ] **P2** Smart Tempo: detect an audio file's tempo, follow it (Adapt) or match it (Keep),
-      the Smart Tempo Editor
+- [x] **P1** Global tracks (⌥G, the button by the headers' +) with lanes shown one by one:
+      Arrangement, Marker, Signature, Tempo
+- [x] **P1** Tempo changes on a Tempo track (points dragged, added, deleted); everything keeps its
+      bars, the metronome follows
+- [ ] **P2** Tempo curves (ramps between points) and the Tempo List; a resizable Tempo track
+- [x] **P1** Markers: Marker track, add, rename, color, move, go to the next or previous one
+- [ ] **P2** Marker List, and markers from regions
+- [x] **P1** Time signature changes on a Signature track
+- [ ] **P2** Signature List, signature changes dragged in the track
+- [x] **P2** Key signature changes
+- [x] **P2** Arrangement track: sections (Intro, Verse, Chorus) moved or copied with their content,
+      renamed, resized, deleted
+- [ ] **P2** Tempo changes inside a looped region (loops repeat its first length), Flex & Follow and
+      count-in use the tempo at the project's start
+- [x] **P2** Smart Tempo Editor: beats and downbeats over the waveform, Set Downbeat, beats
+      dragged to change the tempo, ×2 and ÷2, Reset, Apply to Project
+- [ ] **P2** Variable tempos (a file's tempo map, each beat marker moved on its own in the Smart
+      Tempo Editor), Adapt when recording without the metronome; Smart Tempo is there (detection,
+      Keep, Adapt and Automatic, Flex & Follow, Apply Region Tempo to Project Tempo)
 - [ ] **P2** Tap tempo and Tempo Operations (create a tempo curve, fit a region to a length)
 - [ ] **P3** Beat mapping: align the bars to a free performance
 

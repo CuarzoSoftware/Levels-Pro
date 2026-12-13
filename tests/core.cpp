@@ -5,6 +5,7 @@
 #include <Audio/Engine.h>
 #include <Core/Json.h>
 #include <Model/Project.h>
+#include <Audio/Flex.h>
 #include <Model/Settings.h>
 #include <cstdlib>
 #include <cmath>
@@ -27,6 +28,40 @@ static std::vector<float> Sine(double freq, int rate, double seconds, float amp 
         v[i] = amp * float(std::sin(2.0 * M_PI * freq * double(i) / rate));
 
     return v;
+}
+
+/// A drum beat: a kick on 1 and 3, a snare on 2 and 4, hi-hats on the eighths, from @p start (seconds).
+static std::vector<float> DrumBeat(double bpm, double start, int rate, double seconds)
+{
+    std::vector<float> d(size_t(double(rate) * seconds), 0.f);
+    uint32_t seed { 7 };
+    const auto noise { [&seed]{ seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / float(1 << 23) - 1.f; } };
+    const double eighth { 60.0 / bpm * rate / 2.0 };
+
+    for (int k = 0; ; k++)
+    {
+        const int64_t at { int64_t(start * rate + k * eighth) };
+
+        if (at >= int64_t(d.size()))
+            break;
+
+        const int beat { k / 2 };
+
+        for (int i = 0; i < rate / 6 && at + i < int64_t(d.size()); i++)
+        {
+            float v { 0.08f * std::exp(-float(i) / 300.f) * noise() };
+
+            if (k % 2 == 0 && beat % 2 == 0)
+                v += 0.9f * std::exp(-float(i) / 4000.f) * std::sin(2.f * 3.14159265f * (50.f + 80.f * std::exp(-float(i) / 800.f)) * float(i) / float(rate));
+
+            if (k % 2 == 0 && beat % 2 == 1)
+                v += 0.5f * std::exp(-float(i) / 1500.f) * noise();
+
+            d[size_t(at + i)] += v;
+        }
+    }
+
+    return d;
 }
 
 static float Rms(const float *d, int64_t n)
@@ -1014,6 +1049,33 @@ int main()
         p.setGrooveTrack(0);
         CHECK(!p.track(drums)->groove);
 
+        // An audio groove track: MIDI follows the hits found in its audio (a beat each, 120 ticks late)
+        {
+            Project ap;
+            std::vector<float> beats(size_t(48000) * 4, 0.f);
+
+            for (int k = 0; k < 8; k++)
+                for (int i = 0; i < 9000; i++)
+                    beats[size_t(k * 24000 + 3000 + i)] += 0.8f * std::exp(-float(i) / 1500.f) * std::sin(2.f * 3.14159265f * 180.f * float(i) / 48000.f);
+
+            const uint64_t loop { ap.addTrack("Loop").id };
+            ap.addRegion(loop, Source::FromSamples({ beats }, 48000, "beats"), 0);
+            const uint64_t bass { ap.addTrack("Bass", Track::Kind::Instrument).id };
+            std::vector<Note> onBeats;
+
+            for (int k = 0; k < 8; k++)
+                onBeats.push_back({ int64_t(k) * Ppq, Ppq / 2, 40, 100 });
+
+            const uint64_t brid { ap.addMidiRegion(bass, 0, 8 * 24000, onBeats) };
+            ap.setGrooveTrack(loop);
+            ap.setMatchGroove(bass, true);
+            const std::vector<Note> moved { ap.playedNotes(*ap.track(bass), *ap.findRegion(brid)) };
+            CHECK(moved.size() == 8);
+
+            for (size_t k = 0; k < moved.size(); k++)
+                CHECK(std::abs(moved[k].start - (int64_t(k) * Ppq + 120)) <= 2); // Within a millisecond
+        }
+
         // Muted: not played. Delayed: later
         p.editRegions({ rid }, [](Track &, Region &r){ r.muted = true; });
         CHECK(p.makeSnapshot()->tracks[0].midi.empty());
@@ -1545,6 +1607,79 @@ int main()
         CHECK(p.track(keys)->regions.empty());
     }
 
+    /* Overlapping MIDI recordings: merged (the bass, then the chords), on new tracks, or replacing */
+    {
+        const auto setUp { [](Project &p) {
+            const uint64_t keys { p.addTrack("Keys", Track::Kind::Instrument).id };
+            const int64_t bar { int64_t(p.framesPerBar()) };
+            const uint64_t bass { p.addMidiRegion(keys, bar, bar * 2, { Note { 0, Ppq, 36, 100 }, Note { Ppq * 4, Ppq, 38, 100 } }) };
+            p.editRegions({ bass }, [](Track&, Region &r){ r.transpose = 2; }, false);
+            return keys;
+        } };
+
+        const auto chords { [](Project &p, uint64_t keys, MidiOverlap overlap) {
+            const int64_t bar { int64_t(p.framesPerBar()) };
+            Project::Recording take;
+            take.trackId = keys;
+            take.midi = true;
+            take.position = bar * 2; // Over the bass's second bar, and one bar after it
+            take.length = bar * 2;
+            take.notes.push_back({ 0, Ppq * 4, 60, 90 });
+            take.notes.push_back({ Ppq * 4, Ppq, 64, 90 });
+            take.midiOverlap = overlap;
+            p.addRecordings({ take });
+        } };
+
+        {
+            Project p;
+            const uint64_t keys { setUp(p) };
+            const int64_t bar { int64_t(p.framesPerBar()) };
+            chords(p, keys, MidiOverlap::Merge);
+            const Track &t { *p.track(keys) };
+            CHECK(t.regions.size() == 1 && t.regions[0].position == bar && t.regions[0].length == bar * 3);
+            CHECK(t.regions.size() == 1 && t.regions[0].notes.size() == 4 && t.regions[0].selected && t.regions[0].transpose == 2);
+
+            if (t.regions.size() == 1 && t.regions[0].notes.size() == 4)
+            {
+                const auto &n { t.regions[0].notes };
+                CHECK(n[0].pitch == 36 && n[0].start == 0);
+                CHECK(n[1].start == Ppq * 4 && n[2].start == Ppq * 4); // The bass's second note and the first chord
+                CHECK(n[3].pitch == 64 && n[3].start == Ppq * 8);
+            }
+
+            p.undo();
+            CHECK(p.track(keys)->regions.size() == 1 && p.track(keys)->regions[0].notes.size() == 2);
+        }
+
+        {
+            Project p;
+            const uint64_t keys { setUp(p) };
+            chords(p, keys, MidiOverlap::CreateTracks);
+            CHECK(p.tracks().size() == 2 && p.tracks()[0].id == keys && p.tracks()[0].regions.size() == 1 && !p.tracks()[0].regions[0].muted);
+            CHECK(p.tracks().size() == 2 && p.tracks()[1].instrumentTrack() && p.tracks()[1].regions.size() == 1 && p.tracks()[1].regions[0].notes.size() == 2);
+            p.undo();
+            CHECK(p.tracks().size() == 1 && p.tracks()[0].regions.size() == 1);
+        }
+
+        {
+            Project p;
+            const uint64_t keys { setUp(p) };
+            chords(p, keys, MidiOverlap::CreateTracksAndMute);
+            CHECK(p.tracks().size() == 2 && p.tracks()[0].regions.size() == 1 && p.tracks()[0].regions[0].muted);
+            p.undo();
+            CHECK(p.tracks().size() == 1 && p.tracks()[0].regions.size() == 1 && !p.tracks()[0].regions[0].muted);
+        }
+
+        {
+            Project p;
+            const uint64_t keys { setUp(p) };
+            const int64_t bar { int64_t(p.framesPerBar()) };
+            chords(p, keys, MidiOverlap::Replace);
+            const Track &t { *p.track(keys) };
+            CHECK(t.regions.size() == 2 && t.regions[0].length == bar && t.regions[0].notes.size() >= 1 && t.regions[1].position == bar * 2);
+        }
+    }
+
     /* Project folders: Song/Song.levels, with the audio copied into Song/Audio Files */
     {
         CHECK(Project::FileInFolder("/m/Song.levels") == fs::path("/m/Song/Song.levels"));
@@ -1906,6 +2041,449 @@ int main()
             plain += r.position >= 20 * rate && !r.takeFolder();
 
         CHECK(plain == 2);
+    }
+
+    /* Flex Time and Flex Pitch */
+    {
+        constexpr int rate { 48000 };
+
+        // Attacks every half a second: a decaying tone each
+        std::vector<float> hits(size_t(rate) * 4, 0.f);
+
+        for (int k = 0; k < 8; k++)
+            for (int i = 0; i < rate / 3; i++)
+                hits[size_t(k * rate / 2 + 1000 + i)] += 0.8f * std::exp(-float(i) / 2000.f) * std::sin(2.f * 3.14159265f * 220.f * float(i) / rate);
+
+        auto drums { Source::FromSamples({ hits }, rate, "hits") };
+        const auto transients { DetectTransients(*drums) };
+        CHECK(transients.size() == 8);
+
+        for (size_t k = 0; k < transients.size() && k < 8; k++)
+            CHECK(std::abs(transients[k].frame - int64_t(k * rate / 2 + 1000)) < rate / 200);
+
+        // The warp: before the first and after the last point at speed 1
+        const Warp w { { { 0, 0 }, { 55000, 49000 }, { 192000, 192000 } } };
+        CHECK(std::abs(w.src(55000) - 49000) < 1e-6 && std::abs(w.dst(49000) - 55000) < 1e-6);
+        CHECK(std::abs(w.src(-10) + 10) < 1e-6 && std::abs(w.src(200000) - 200000) < 1e-6);
+        CHECK(w.ratio(1000) > 1.1 && w.ratio(100000) < 0.96 && !w.identity());
+
+        // Each mode puts the third attack (frame 49000) where its marker moved it (55000)
+        for (int m = int(FlexMode::Slicing); m <= int(FlexMode::Tempophone); m++)
+        {
+            FlexJob job;
+            job.source = drums;
+            job.mode = FlexMode(m);
+            job.warp = w;
+
+            for (const Transient &t : transients)
+                job.transients.push_back(t.frame);
+
+            job.from = 0;
+            job.to = 4 * rate;
+            const auto out { RenderFlex(job) };
+            CHECK(out.size() == 1 && out[0].size() == size_t(4 * rate));
+            int64_t attack { -1 };
+            float peak { 0.f };
+
+            for (int64_t i = 0; i < int64_t(out[0].size()); i++)
+            {
+                if (attack < 0 && i > 40000 && std::abs(out[0][size_t(i)]) > 0.3f)
+                    attack = i;
+
+                peak = std::max(peak, std::abs(out[0][size_t(i)]));
+            }
+
+            CHECK(std::abs(attack - 55000) < rate / 100);
+            CHECK(peak < 0.85f);
+        }
+
+        // Pitch: a melody's notes found; one moved up two semitones sounds there
+        std::vector<float> voice(size_t(rate) * 2);
+        const int melody[] { 57, 60, 64, 67 };
+        double phase { 0.0 };
+
+        for (size_t i = 0; i < voice.size(); i++)
+        {
+            phase += 2.0 * 3.14159265358979 * 440.0 * std::pow(2.0, (melody[i / (rate / 2)] - 69) / 12.0) / rate;
+            voice[i] = float(0.5 * std::sin(phase) + 0.2 * std::sin(2.0 * phase));
+        }
+
+        auto sung { Source::FromSamples({ voice }, rate, "voice") };
+        const PitchTrack pitch { TrackPitch(*sung) };
+        CHECK(pitch.notes.size() == 4);
+
+        for (size_t k = 0; k < pitch.notes.size() && k < 4; k++)
+            CHECK(std::abs(pitch.notes[k].pitch - float(melody[k])) < 0.15f);
+
+        CHECK(AutomaticFlexMode(pitch, DetectTransients(*sung), sung->frames, rate) == FlexMode::Monophonic);
+        CHECK(ScalePitch(60.9f, 1, 0) == 60.f && ScalePitch(61.6f, 1, 0) == 62.f && ScalePitch(61.4f, 0, 0) == 61.f);
+
+        // In a project: Flex on, a marker moved, what plays is rendered; saved and read back
+        Project p;
+        const uint64_t tid { p.addTrack().id };
+        const uint64_t rid { p.addRegion(tid, drums, 0) };
+        p.setFlexMode({ tid }, FlexMode::Speed);
+        CHECK(p.track(tid)->flexActive() && p.track(tid)->flexMode == FlexMode::Speed);
+        p.setFlexMarkers(rid, { { 49000, 55000, false } });
+        const Region *r { p.findRegion(rid) };
+        CHECK(r->flexMarkers.size() == 3 && r->flexMarkers.front().anchor && r->flexMarkers.back().anchor);
+        CHECK(r->flexMarkers.back().dst == r->offset + r->length);
+
+        const Track *ft { p.track(tid) };
+        const auto audio { p.flexAudio(*ft, *r, true) };
+        CHECK(audio.source && audio.current && audio.from == r->offset - rate);
+        auto snap { p.makeSnapshot(true) };
+        CHECK(snap->tracks.size() == 1 && snap->tracks[0].regions.size() == 1 && snap->tracks[0].regions[0].source == audio.source);
+
+        // Quantize: the attacks moved to the grid of 1/4 notes (a beat: 24000 frames at 120)
+        p.setFlexMarkers(rid, {});
+        p.editRegions({ rid }, [](Track &, Region &x){ x.quantize = 3; });
+        const auto q { p.quantizeMarkers(*p.track(tid), *p.findRegion(rid), true) };
+        CHECK(q.size() == 2 + 7);
+
+        for (const FlexMarker &m : q)
+            CHECK(m.anchor || m.dst % 24000 == 0);
+
+        // Match Groove Track: an audio track (Flex turned on with it) follows the groove track's
+        // hits, a beat each, 120 ticks late (3000 frames)
+        {
+            Project p;
+            std::vector<Note> hitsLate;
+
+            for (int k = 0; k < 8; k++)
+                hitsLate.push_back({ int64_t(k) * Ppq + 120, Ppq / 4, 36, 100 });
+
+            const uint64_t gid { p.addTrack({}, Track::Kind::Instrument).id };
+            p.addMidiRegion(gid, 0, 8 * 24000, hitsLate);
+            p.setGrooveTrack(gid);
+            const uint64_t atid { p.addTrack().id };
+            const uint64_t arid { p.addRegion(atid, drums, 0) };
+            CHECK(!p.track(atid)->flexActive());
+            p.setMatchGroove(atid, true);
+            CHECK(p.track(atid)->matchGroove && p.track(atid)->flexActive());
+            const auto g { p.quantizeMarkers(*p.track(atid), *p.findRegion(arid), true) };
+            CHECK(g.size() == 2 + 8); // The first hit too (it isn't on the groove's first one)
+
+            for (const FlexMarker &m : g)
+                CHECK(m.anchor || (m.dst - 3000) % 24000 == 0);
+
+            p.undo();
+            CHECK(!p.track(atid)->matchGroove && !p.track(atid)->flexActive());
+        }
+
+        // Flex Pitch notes edited, and Create MIDI Track from Flex Pitch Data
+        const uint64_t vtid { p.addTrack().id };
+        const uint64_t vrid { p.addRegion(vtid, sung, 0) };
+        p.setFlexMode({ vtid }, FlexMode::Pitch);
+        auto notes { p.pitchNotes(*p.findRegion(vrid), true) };
+        CHECK(notes.size() == 4);
+
+        if (notes.size() == 4)
+        {
+            notes[1].pitch = 62.f;
+            p.setPitchNotes(vrid, notes);
+            const uint64_t midi { p.createMidiFromFlexPitch(vtid) };
+            const Track *mt { p.track(midi) };
+            CHECK(mt && mt->instrumentTrack() && mt->regions.size() == 1 && mt->regions[0].notes.size() == 4);
+
+            if (mt && !mt->regions.empty() && mt->regions[0].notes.size() == 4)
+                CHECK(mt->regions[0].notes[0].pitch == 57 && mt->regions[0].notes[1].pitch == 62 && mt->regions[0].notes[3].pitch == 67);
+
+            p.undo();
+            CHECK(!p.track(midi));
+        }
+
+        p.setFlexView(true);
+        p.setVarispeed({ true, 25.f, Varispeed::Mode::Tape });
+        CHECK(p.save(dir / "flex.levels", error));
+        ProjectState state;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "flex.levels", state, error, warnings));
+        CHECK(state.flexView && state.varispeed.on && state.varispeed.percent == 25.f && state.varispeed.mode == Varispeed::Mode::Tape);
+        CHECK(state.tracks.size() == 2 && state.tracks[0].flexMode == FlexMode::Speed && state.tracks[1].flexMode == FlexMode::Pitch);
+
+        if (state.tracks.size() == 2 && !state.tracks[1].regions.empty())
+        {
+            CHECK(state.tracks[0].regions[0].quantize == 3);
+            CHECK(state.tracks[1].regions[0].pitchNotes.size() == 4 && state.tracks[1].regions[0].pitchNotes[1].pitch == 62.f);
+        }
+    }
+
+    /* The groove view (the Piano Roll's): notes shown where the groove plays them; edited there
+       (Flex shown) the original stays, else the original moves and the groove places it again */
+    {
+        Project p;
+        std::vector<float> beats(size_t(48000) * 4, 0.f);
+
+        for (int k = 0; k < 8; k++)
+            for (int i = 0; i < 9000; i++)
+                beats[size_t(k * 24000 + 3000 + i)] += 0.8f * std::exp(-float(i) / 1500.f) * std::sin(2.f * 3.14159265f * 180.f * float(i) / 48000.f);
+
+        const uint64_t loop { p.addTrack("Loop").id };
+        p.addRegion(loop, Source::FromSamples({ beats }, 48000, "beats"), 0);
+        const uint64_t bass { p.addTrack("Bass", Track::Kind::Instrument).id };
+        std::vector<Note> onBeats;
+
+        for (int k = 0; k < 8; k++)
+            onBeats.push_back({ int64_t(k) * Ppq, Ppq / 2, 40, 100 });
+
+        const uint64_t rid { p.addMidiRegion(bass, 0, 8 * 24000, onBeats) };
+        p.setGrooveTrack(loop);
+        p.setMatchGroove(bass, true);
+        const Project::Groove g { p.groove() };
+        const Track &bt { *p.track(bass) };
+        const Region &br { *p.findRegion(rid) };
+        Note n { br.notes[2] };
+        CHECK(std::abs(p.grooveTime(bt, br, n, g).start - (2 * Ppq + 120)) <= 2);
+
+        // Flex: where it plays, its own timing kept
+        const Note pressed { n };
+        p.placeNote(bt, br, n, pressed, { 2 * Ppq + 300, Ppq }, g, true);
+        CHECK(n.start == 2 * Ppq && n.length == Ppq / 2);
+        CHECK(p.grooveTime(bt, br, n, g).start == 2 * Ppq + 300 && p.grooveTime(bt, br, n, g).length == Ppq);
+
+        // No Flex: its own timing a beat later, where the groove puts it with the edit kept
+        Note m { n };
+        p.placeNote(bt, br, m, n, { 3 * Ppq + 300, Ppq }, g, false);
+        CHECK(m.start == 3 * Ppq && m.grooveShift == n.grooveShift && m.length == Ppq / 2);
+        CHECK(std::abs(p.grooveTime(bt, br, m, g).start - (3 * Ppq + 300)) <= 2);
+
+        // Played as edited; not matching: as recorded. Saved with the project
+        p.editRegions({ rid }, [&n](Track &, Region &r){ r.notes[2] = n; });
+        const std::vector<Note> played { p.playedNotes(*p.track(bass), *p.findRegion(rid)) };
+        CHECK(played.size() == 8 && played[2].start == 2 * Ppq + 300 && played[2].length == Ppq);
+        p.setMatchGroove(bass, false);
+        CHECK(p.playedNotes(*p.track(bass), *p.findRegion(rid))[2].start == 2 * Ppq);
+        CHECK(p.save(dir / "groove.levels", error));
+        ProjectState state;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "groove.levels", state, error, warnings));
+        CHECK(state.tracks.size() == 2 && state.tracks[1].regions.size() == 1);
+
+        if (state.tracks.size() == 2 && state.tracks[1].regions.size() == 1)
+        {
+            const Note &back { state.tracks[1].regions[0].notes[2] };
+            CHECK(back.start == 2 * Ppq && back.grooveShift == n.grooveShift && back.grooveExtend == Ppq / 2);
+        }
+    }
+
+    /* Smart Tempo: the tempo of audio, the project's tempo mode, Flex & Follow */
+    {
+        const std::vector<float> beat { DrumBeat(100.0, 0.03, 48000, 14.4) };
+        const float *beatData[1] { beat.data() };
+        CHECK(WriteWav(dir / "drums.wav", beatData, 1, int64_t(beat.size()), 48000, WavFormat::Float32, error));
+        const std::shared_ptr<Source> drums { Source::Load(dir / "drums.wav", 48000, error) };
+        CHECK(drums != nullptr);
+        const TempoAnalysis found { DetectTempo(*drums, 4) };
+        CHECK(std::abs(found.bpm - 100.0) < 0.05);
+        CHECK(std::abs(found.downbeat - 1440) < 600);
+        CHECK(found.confidence > 0.3f);
+
+        // Not a beat: noise, a held tone
+        CHECK(DetectTempo(*Source::FromSamples({ Sine(220, 48000, 10.0) }, 48000, "tone")).bpm == 0.0);
+
+        // A one-bar loop: its tempo from its length
+        CHECK(std::abs(DetectTempo(*Source::FromSamples({ DrumBeat(90.0, 0.0, 48000, 240.0 / 90.0) }, 48000, "bar")).bpm - 90.0) < 0.01);
+
+        // Auto, an empty project: it adapts, the file's downbeat on bar 1 (its start trimmed)
+        {
+            Project p;
+            CHECK(p.tempoMode() == TempoMode::Auto);
+            const uint64_t t { p.addTrack("Drums").id };
+            const uint64_t r { p.addRegion(t, drums, 0) };
+            CHECK(p.smartTempoImport(r, found));
+            CHECK(std::abs(p.tempo() - 100.0) < 0.05);
+            const Region &x { *p.findRegion(r) };
+            CHECK(x.position == 0 && std::abs(x.offset - found.downbeat) <= 1);
+            CHECK(std::abs(p.regionTempo(x) - found.bpm) < 1e-9);
+            p.undo();
+            CHECK(p.tempo() == 120.0 && p.findRegion(r)->offset == 0);
+        }
+
+        // Auto with something in the project: it keeps its tempo; Flex & Follow if Project Settings say so
+        {
+            Project p;
+            const uint64_t keys { p.addTrack("Keys", Track::Kind::Instrument).id };
+            p.addMidiRegion(keys, 0, 96000, {});
+            p.setFollowImported(true);
+            const uint64_t t { p.addTrack("Drums").id };
+            const uint64_t r { p.addRegion(t, drums, 0) };
+            CHECK(!p.smartTempoImport(r, found));
+            CHECK(p.tempo() == 120.0);
+            const Region *x { p.findRegion(r) };
+            CHECK(x->follow == FlexFollow::On && p.track(t)->flexActive());
+            CHECK(std::abs(double(x->length) - double(drums->frames) * found.bpm / 120.0) <= 2.0);
+
+            // Beats: each beat on the project's beats (at 120, 24000 frames apart)
+            p.setFlexFollow({ r }, FlexFollow::Beats);
+            const std::vector<FlexMarker> markers { p.followMarkers(*p.track(t), *p.findRegion(r), true) };
+            CHECK(markers.size() > 20);
+            int onGrid { 0 };
+
+            for (const FlexMarker &m : markers)
+                if (!(&m == &markers.front() || &m == &markers.back()))
+                    onGrid += std::abs((m.dst + 12000) % 24000 - 12000) <= 2 ? 1 : 0;
+
+            CHECK(onGrid == int(markers.size()) - 2);
+
+            // The tempo changes: it moves and resizes with it, like MIDI
+            const int64_t before { p.findRegion(r)->length };
+            p.setTempo(90.0);
+            CHECK(std::abs(double(p.findRegion(r)->length) - double(before) * 120.0 / 90.0) <= 2.0);
+
+            // Its tempo set by hand (and the project's to it); saved
+            p.applyProjectTempoToRegions({ r });
+            CHECK(p.findRegion(r)->tempo == 90.0);
+            p.setTempoMode(TempoMode::Keep);
+            CHECK(p.save(dir / "smart.levels", error));
+            ProjectState state;
+            std::vector<std::string> warnings;
+            CHECK(Project::ReadFile(dir / "smart.levels", state, error, warnings));
+            CHECK(state.tempoMode == TempoMode::Keep && state.followImported);
+            CHECK(state.tracks.size() == 2 && state.tracks[1].regions.size() == 1);
+
+            if (state.tracks.size() == 2 && state.tracks[1].regions.size() == 1)
+                CHECK(state.tracks[1].regions[0].follow == FlexFollow::Beats && state.tracks[1].regions[0].tempo == 90.0);
+        }
+
+        // The Smart Tempo Editor: Set Downbeat moves the region (Adapt, not following) to have it on a bar; Reset forgets the edits
+        {
+            Project p;
+            p.setTempo(100.0);
+            p.setTempoMode(TempoMode::Adapt);
+            const uint64_t t { p.addTrack("Drums").id };
+            const uint64_t r { p.addRegion(t, drums, int64_t(p.framesPerBar())) };
+            p.findRegion(r)->tempo = 0.0;
+            CHECK(std::abs(p.regionTempo(*p.findRegion(r), true) - 100.0) < 0.05);
+            const int64_t beat { 28800 }; // At 100 BPM
+            const int64_t second { p.regionDownbeat(*p.findRegion(r), true) + beat };
+            p.setRegionDownbeat(r, second);
+            const Region *x { p.findRegion(r) };
+            CHECK(x->downbeat == second && p.regionDownbeat(*x) == second);
+            const double at { double(x->position - x->offset + second) };
+            CHECK(std::abs(std::remainder(at, p.framesPerBar())) <= 1.0);
+
+            // Doubled by hand, then reset (one undo step each)
+            p.setRegionTempo({ r }, 200.0);
+            CHECK(p.regionTempo(*p.findRegion(r)) == 200.0);
+            p.resetRegionTempo(r);
+            CHECK(p.findRegion(r)->tempo == 0.0 && p.findRegion(r)->downbeat < 0);
+            p.undo();
+            CHECK(p.findRegion(r)->tempo == 200.0 && p.findRegion(r)->downbeat == second);
+
+            CHECK(p.save(dir / "downbeat.levels", error));
+            ProjectState state;
+            std::vector<std::string> warnings;
+            CHECK(Project::ReadFile(dir / "downbeat.levels", state, error, warnings));
+            CHECK(state.tracks.size() == 1 && state.tracks[0].regions.size() == 1 && state.tracks[0].regions[0].downbeat == second);
+        }
+    }
+
+    /* The global tracks: tempo and signature changes (the time map), markers, the arrangement */
+    {
+        // The map: 120 BPM, 60 from bar 3 (tick 8 * Ppq); 3/4 from bar 5
+        TimeMap map;
+        map.build(48000, 120.0, { { Ppq * 8, 60.0 } }, 4, 4, { { 4, 3, 4 } });
+        CHECK(map.frameAt(Ppq * 8) == 192000.0);          // Two bars at 120: 4 s
+        CHECK(map.frameAt(Ppq * 9) == 192000.0 + 48000.0); // A beat at 60: 1 s
+        CHECK(std::abs(map.tickAt(240000.0) - double(Ppq * 9)) < 1e-6);
+        CHECK(map.barTick(4) == Ppq * 16 && map.barTick(5) == Ppq * 19); // Bar 6 a 3/4 bar after bar 5
+        CHECK(map.barAt(double(Ppq * 18)) == 4 && map.barAt(double(Ppq * 19)) == 5);
+        const TimeMap::Position pos { map.positionAt(double(Ppq * 17 + Ppq / 2)) };
+        CHECK(pos.bar == 5 && pos.beat == 2 && std::abs(pos.ticks - Ppq / 2) < 1e-9 && pos.num == 3);
+        CHECK(std::abs(map.bpmAt(double(Ppq * 10)) - 60.0) < 1e-9);
+
+        Project p;
+        const uint64_t keys { p.addTrack("Keys", Track::Kind::Instrument).id };
+        const int64_t bar { int64_t(p.framesPerBar()) }; // 96000 at 120
+        // A region at bar 5, with a note on its second beat
+        const uint64_t r { p.addMidiRegion(keys, bar * 4, bar, { Note { Ppq, Ppq, 60, 100 } }) };
+        const int64_t marker { int64_t(p.addMarker(Ppq * 16, "Chorus")) };
+
+        // A tempo change at bar 3: the region keeps its bars (moves later), its note its beat
+        p.setTempoChange(Ppq * 8, 60.0);
+        CHECK(p.state().tempoChanges.size() == 1);
+        const Region *x { p.findRegion(r) };
+        CHECK(x->position == 192000 + 2 * 192000 && x->length == 192000);
+        CHECK(p.contentFrame(*x, Ppq) - x->offset == 48000);
+        CHECK(p.framesToTicks(x->position) == Ppq * 16);
+        CHECK(p.marker(uint64_t(marker)) && p.marker(uint64_t(marker))->tick == Ppq * 16);
+
+        // The snapshot plays the note a beat (at 60: a second) into the region; the metronome's beats follow
+        auto snap { p.makeSnapshot() };
+        CHECK(snap->clicks.size() == 2 && snap->clicks[1].frame == 192000.0);
+        bool found { false };
+
+        for (const MixTrack &t : snap->tracks)
+            for (const MixMidiRegion &mr : t.midi)
+                found |= mr.notes.size() == 1 && mr.notes[0].start - mr.offset == 48000;
+
+        CHECK(found);
+        CHECK(p.positionText(p.tickAt(double(x->position))) == "5 1 1 1");
+        CHECK(std::abs(p.tempoAt(x->position) - 60.0) < 1e-9);
+        p.undo();
+        CHECK(p.state().tempoChanges.empty() && p.findRegion(r)->position == bar * 4);
+
+        // A signature change at bar 3 (3/4): bars after it are shorter, regions keep their time
+        p.setSignatureChange(2, 3, 4);
+        CHECK(p.barFrame(3) == bar * 2 + bar * 3 / 4);
+        CHECK(p.findRegion(r)->position == bar * 4);
+        p.setKeyChange(2, 7, false);
+        int root;
+        bool minor;
+        p.keyAt(3, root, minor);
+        CHECK(root == 7 && !minor);
+        p.keyAt(1, root, minor);
+        CHECK(root == 0);
+        p.undo();
+        p.undo();
+        CHECK(p.state().signatureChanges.empty() && p.state().keyChanges.empty());
+
+        // Markers: named in turn, sorted, moved
+        const uint64_t m2 { p.addMarker(Ppq * 4) };
+        CHECK(p.marker(m2)->name == "Marker 1" && p.state().markers.front().id == m2);
+        CHECK(p.nextMarker(0) && p.nextMarker(0)->id == m2 && p.previousMarker(Ppq * 8) && p.previousMarker(Ppq * 8)->id == m2);
+        CHECK(p.markerEnd(*p.marker(m2)) == Ppq * 16);
+        p.moveMarker(m2, Ppq * 20);
+        CHECK(p.state().markers.back().id == m2);
+
+        // The arrangement: Intro (bars 1-8), Verse (9-16); the region at bar 5 is in the Intro
+        const uint64_t intro { p.addSection() }, verse { p.addSection() };
+        CHECK(p.section(intro)->name == "Intro" && p.section(verse)->name == "Verse");
+        CHECK(p.section(verse)->tick == Ppq * 32 && p.section(verse)->length == Ppq * 32);
+        p.selectSection(intro, false);
+        CHECK(p.findRegion(r)->selected);
+
+        // The Intro moved after the Verse: the Verse first, the region with the Intro (bar 13)
+        p.moveSection(intro, Ppq * 64, false);
+        CHECK(p.section(verse)->tick == 0 && p.section(intro)->tick == Ppq * 32);
+        CHECK(p.track(keys)->regions.size() == 1 && p.track(keys)->regions[0].position == bar * 12);
+
+        // Copied in front: three sections, two copies of the region
+        p.moveSection(intro, 0, true);
+        CHECK(p.state().arrangement.size() == 3 && p.state().arrangement[0].name == "Intro");
+        CHECK(p.track(keys)->regions.size() == 2 && p.track(keys)->regions[0].position == bar * 4 &&
+              p.track(keys)->regions[1].position == bar * 20);
+
+        // Deleted with its content: what's after it moves up
+        p.deleteSection(p.state().arrangement[0].id, true);
+        CHECK(p.state().arrangement.size() == 2 && p.state().arrangement[0].tick == 0);
+        CHECK(p.track(keys)->regions.size() == 1 && p.track(keys)->regions[0].position == bar * 12);
+        p.undo();
+        CHECK(p.state().arrangement.size() == 3);
+
+        // Saved and read back
+        p.setTempoChange(Ppq * 8, 90.0);
+        p.setSignatureChange(6, 7, 8);
+        p.setGlobalTracksShown(true);
+        CHECK(p.save(dir / "global.levels", error));
+        ProjectState state;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "global.levels", state, error, warnings));
+        CHECK(state.tempoChanges.size() == 1 && state.tempoChanges[0].bpm == 90.0);
+        CHECK(state.signatureChanges.size() == 1 && state.signatureChanges[0].num == 7 && state.signatureChanges[0].den == 8);
+        CHECK(state.markers.size() == 4 && state.arrangement.size() == 3 && state.globalTracks); // The Intro's two markers copied with it
+        CHECK(state.arrangement.size() == 3 && state.arrangement[0].name == "Intro");
     }
 
     fs::remove_all(dir);

@@ -342,8 +342,18 @@ struct MixSnapshot
     int sampleRate { 48000 };
     bool hasPlugins { false }; ///< Any plug-in or instrument: they're kept running while stopped (reverb tails, parameter changes, notes played live)
     bool live { false };       ///< A track monitors its input: heard while stopped too
-    double framesPerBeat { 24000.0 }; ///< The metronome's beats
+    double framesPerBeat { 24000.0 }; ///< The metronome's beats (at the start; the count-in's)
     int beatsPerBar { 4 };
+
+    /// The metronome's beats along the timeline: a piece from each tempo or signature change on
+    /// (the first one also goes on before it). Sorted.
+    struct ClickSegment
+    {
+        double frame, tick, fpt;   ///< Where it starts, and the frames per tick from there
+        double barTick, beatTicks; ///< A bar's start in it, and the ticks of a beat
+        int beatsPerBar;
+    };
+    std::vector<ClickSegment> clicks;
     int64_t latency { 0 };     ///< The longest compensation (the most a track leads): how far a bounce starts early
     bool automated { false };  ///< A channel has automation: blocks are rendered in AutoBlock pieces at most
 };
@@ -602,13 +612,27 @@ public:
     /// The cycle (loop): while enabled, reaching @p end jumps back to @p start.
     void setCycle(bool enabled, int64_t start, int64_t end) noexcept;
 
+    /**
+     * @brief Varispeed (Logic's): while playing (not recording), @p rate timeline frames are
+     *        played per frame heard (0.5 … 2), like a tape run faster or slower: higher when
+     *        faster. @p keepPitch (Speed Only): the output is pitched back to where it was.
+     */
+    void setVarispeed(double rate, bool keepPitch) noexcept
+    {
+        m_vsRate.store(std::clamp(rate, 0.5, 2.0), std::memory_order_relaxed);
+        m_vsKeepPitch.store(keepPitch, std::memory_order_relaxed);
+    }
+
     /// Times the device asked for audio and the previous buffer wasn't ready, as reported by PipeWire.
     uint32_t xruns() const noexcept { return m_xruns.load(std::memory_order_relaxed); }
 
 private:
     static void OnProcess(void *data);
     static void OnCapture(void *data);
+
+    /// A buffer heard: the timeline rendered by processDirect(), resampled with Varispeed.
     void process(float *out, int frames) noexcept;
+    void processDirect(float *out, int frames) noexcept;
     void interleave(float *out, int frames) noexcept;
 
     /// The next @p frames of the input ring into m_inBufs (silence if there aren't enough).
@@ -692,6 +716,28 @@ private:
     std::atomic<MixSnapshot*> m_pending { nullptr };
     static constexpr size_t GarbageSize { 64 };
     std::atomic<MixSnapshot*> m_garbage[GarbageSize] {};
+
+    // Varispeed: the timeline rendered ahead (interleaved, at its own rate) and read faster or
+    // slower; Speed Only pitches it back with a pitch shifter per channel (two taps of a delay
+    // line gliding past each other, crossfaded)
+    std::atomic<double> m_vsRate { 1.0 };
+    std::atomic<bool> m_vsKeepPitch { false };
+    static constexpr int VsMaxFrames { 16384 };  // Buffers longer than this play without Varispeed
+    std::vector<float> m_vsIn;                   // (2 × VsMaxFrames + 8) × m_channels
+    int m_vsFill { 0 };
+    double m_vsPhase { 0.0 };
+    bool m_vsActive { false };
+
+    struct Shifter
+    {
+        static constexpr int Size { 8192 }, Window { 2048 };
+        float buf[Size] {};
+        int write { 0 };
+        double delay { 0.0 };
+        float process(float x, double ratio) noexcept;
+    };
+
+    std::vector<Shifter> m_vsShift;
 
     // Audio thread only
     MixSnapshot *m_current { nullptr };

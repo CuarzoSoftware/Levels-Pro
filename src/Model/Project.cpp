@@ -78,15 +78,21 @@ void Project::setTempo(double bpm) noexcept
     if (bpm == m_state.tempo)
         return;
 
-    /* MIDI regions keep their place in bars and beats, like their notes (ticks): they move and
-     * resize with the tempo. Through ticks, so those on the grid stay exactly on it however many
-     * times the tempo changes (dragging it). Audio regions keep their time. So does the cycle,
-     * like Logic's (set in bars and beats). */
-    const double before { framesPerTick() };
+    const TimeMap before { timeMap() };
     m_state.tempo = bpm;
-    const double after { framesPerTick() };
-    const auto convert = [before, after](int64_t frames){
-        return int64_t(std::llround(double(std::llround(double(frames) / before)) * after));
+    retime(before);
+}
+
+void Project::retime(const TimeMap &before) noexcept
+{
+    /* MIDI regions keep their place in bars and beats, like their notes (ticks): they move and
+     * resize with the tempo. Through whole ticks, so those on the grid stay exactly on it however
+     * many times the tempo changes (dragging it). Audio regions keep their time, unless they follow
+     * it (Flex & Follow: stretched by Flex, they move and resize like MIDI). So does the cycle,
+     * like Logic's (set in bars and beats). */
+    const TimeMap &after { timeMap() };
+    const auto convert = [&before, &after](int64_t frames){
+        return int64_t(std::llround(after.frameAt(double(std::llround(before.tickAt(double(frames)))))));
     };
 
     bool moved { false };
@@ -95,14 +101,21 @@ void Project::setTempo(double bpm) noexcept
         for (Track &t : *list)
             for (Region &r : t.regions)
             {
-                if (!r.midi)
+                // Audio with Flex & Follow too (stretched to the new tempo; its offset is in its file)
+                if (!r.midi && r.follow == FlexFollow::Off)
                     continue;
 
                 const int64_t start { convert(r.position) };
+
+                // A MIDI region's content starts where its notes' ticks count from
+                if (r.midi)
+                    r.offset = start - convert(r.position - r.offset);
+
+                if (r.loopSpan > 0)
+                    r.loopSpan = std::max<int64_t>(1, convert(r.position + r.loopSpan) - start);
+
                 r.length = std::max<int64_t>(1, convert(r.position + r.length) - start);
                 r.position = start;
-                r.offset = convert(r.offset);
-                r.loopSpan = convert(r.loopSpan);
                 moved = true;
             }
 
@@ -161,14 +174,19 @@ int64_t Project::loopLimit() const noexcept
         for (const auto &r : t.regions)
             end = std::max(end, r.end());
 
-    const double bar { framesPerBar() };
-    const int bars { m_state.endBars > 0 ? m_state.endBars : MinEndBars };
-    return int64_t(std::llround(std::max(std::ceil(double(end) / bar), double(bars)) * bar));
+    // The bar after the last region's end (its end, if it's on a bar)
+    const int64_t bars { m_state.endBars > 0 ? m_state.endBars : MinEndBars };
+    int64_t last { barAtFrame(end) };
+
+    if (barFrame(last) < end)
+        last++;
+
+    return barFrame(std::max(last, bars));
 }
 
 int Project::projectEndBars() const noexcept
 {
-    return int(std::llround(double(loopLimit()) / framesPerBar()));
+    return int(barAtFrame(loopLimit() + 1));
 }
 
 void Project::setProjectEnd(int bars)
@@ -591,7 +609,7 @@ int Project::importMidi(const MidiFileData &data, int64_t frame)
             end = std::max(end, n.end());
 
         const int64_t bars { std::max<int64_t>(1, (end + ticksPerBar - 1) / ticksPerBar) };
-        addMidiRegion(id, frame, ticksToFrames(bars * ticksPerBar), mt.notes, mt.name);
+        addMidiRegion(id, frame, ticksToFrames(framesToTicks(frame) + bars * ticksPerBar) - frame, mt.notes, mt.name);
         made++;
     }
 
@@ -1785,6 +1803,56 @@ static void RegionParamsToJson(const Region &r, Json &j)
     put("fadeInCurve", r.fadeInCurve, d.fadeInCurve);
     put("fadeOutCurve", r.fadeOutCurve, d.fadeOutCurve);
     put("fadeOutType", int(r.fadeOutType), int(d.fadeOutType));
+
+    // Smart Tempo: its tempo as set, Flex & Follow
+    if (r.tempo > 0.0) j.set("tempo", r.tempo);
+    if (r.downbeat >= 0) j.set("downbeat", double(r.downbeat));
+    if (r.follow != FlexFollow::Off) j.set("follow", int(r.follow));
+
+    // Flex: [src, dst] (an anchor with a third item, 1), the notes as edited
+    if (!r.flex) j.set("flex", false);
+    put("pitchCorrection", r.pitchCorrection, d.pitchCorrection);
+    put("scaleQuantize", r.scaleQuantize, d.scaleQuantize);
+    put("scaleRoot", r.scaleRoot, d.scaleRoot);
+
+    if (!r.flexMarkers.empty())
+    {
+        Json list { Json::Array() };
+
+        for (const FlexMarker &m : r.flexMarkers)
+        {
+            Json jm { Json::Array() };
+            jm.push((long long)m.src);
+            jm.push((long long)m.dst);
+
+            if (m.anchor)
+                jm.push(1);
+
+            list.push(std::move(jm));
+        }
+
+        j.set("flexMarkers", std::move(list));
+    }
+
+    if (!r.pitchNotes.empty())
+    {
+        // [start, end, detected, pitch, fine, driftStart, driftEnd, vibrato, gainDb, formant]
+        Json list { Json::Array() };
+
+        for (const FlexNote &n : r.pitchNotes)
+        {
+            Json jn { Json::Array() };
+            jn.push((long long)n.start);
+            jn.push((long long)n.end);
+
+            for (const float v : { n.detected, n.pitch, n.fine, n.driftStart, n.driftEnd, n.vibrato, n.gainDb, n.formant })
+                jn.push(std::round(double(v) * 1000.0) / 1000.0);
+
+            list.push(std::move(jn));
+        }
+
+        j.set("pitchNotes", std::move(list));
+    }
 }
 
 static void RegionParamsFromJson(const Json &j, Region &r)
@@ -1812,6 +1880,46 @@ static void RegionParamsFromJson(const Json &j, Region &r)
     r.fadeInCurve = int(get("fadeInCurve", 0, -99, 99));
     r.fadeOutCurve = int(get("fadeOutCurve", 0, -99, 99));
     r.fadeOutType = FadeType(get("fadeOutType", 0, 0, 3));
+    r.tempo = r.midi ? 0.0 : std::clamp(j["tempo"].number(), 0.0, 400.0);
+    r.downbeat = r.midi ? -1 : std::max<int64_t>(-1, int64_t(j["downbeat"].number(-1)));
+    r.follow = r.midi ? FlexFollow::Off : FlexFollow(get("follow", 0, 0, 3));
+    r.flex = j["flex"].boolean(true);
+    r.pitchCorrection = int(get("pitchCorrection", 0, 0, 100));
+    r.scaleQuantize = int(get("scaleQuantize", 0, 0, int(Scales().size()) - 1));
+    r.scaleRoot = int(get("scaleRoot", 0, 0, 11));
+    r.flexMarkers.clear();
+
+    for (const Json &jm : j["flexMarkers"].items())
+    {
+        const auto &v { jm.items() };
+
+        if (v.size() >= 2)
+            r.flexMarkers.push_back({ int64_t(v[0].number()), int64_t(v[1].number()), v.size() > 2 && v[2].number() != 0.0 });
+    }
+
+    std::stable_sort(r.flexMarkers.begin(), r.flexMarkers.end(), [](const FlexMarker &a, const FlexMarker &b){ return a.src < b.src; });
+    r.pitchNotes.clear();
+
+    for (const Json &jn : j["pitchNotes"].items())
+    {
+        const auto &v { jn.items() };
+
+        if (v.size() < 10 || v[1].number() <= v[0].number())
+            continue;
+
+        FlexNote n;
+        n.start = int64_t(v[0].number());
+        n.end = int64_t(v[1].number());
+        n.detected = float(v[2].number());
+        n.pitch = std::clamp(float(v[3].number()), 0.f, 127.f);
+        n.fine = std::clamp(float(v[4].number()), -100.f, 100.f);
+        n.driftStart = std::clamp(float(v[5].number()), 0.f, 2.f);
+        n.driftEnd = std::clamp(float(v[6].number()), 0.f, 2.f);
+        n.vibrato = std::clamp(float(v[7].number()), 0.f, 2.f);
+        n.gainDb = std::clamp(float(v[8].number()), -30.f, 30.f);
+        n.formant = std::clamp(float(v[9].number()), -12.f, 12.f);
+        r.pitchNotes.push_back(n);
+    }
 }
 
 static Json NotesToJson(const std::vector<Note> &notes)
@@ -1825,6 +1933,14 @@ static Json NotesToJson(const std::vector<Note> &notes)
         item.push((long long)n.length);
         item.push(int(n.pitch));
         item.push(int(n.velocity));
+
+        // Edited where the groove plays it
+        if (n.grooveShift || n.grooveExtend)
+        {
+            item.push((long long)n.grooveShift);
+            item.push((long long)n.grooveExtend);
+        }
+
         list.push(std::move(item));
     }
 
@@ -1847,6 +1963,13 @@ static std::vector<Note> NotesFromJson(const Json &list)
         n.length = std::max<int64_t>(1, int64_t(v[1].number(Ppq / 4)));
         n.pitch = uint8_t(std::clamp(int(v[2].number(60)), 0, 127));
         n.velocity = uint8_t(std::clamp(int(v[3].number(100)), 1, 127));
+
+        if (v.size() >= 6)
+        {
+            n.grooveShift = int64_t(v[4].number());
+            n.grooveExtend = std::max<int64_t>(1 - n.length, int64_t(v[5].number()));
+        }
+
         notes.push_back(n);
     }
 
@@ -2000,7 +2123,7 @@ void Project::addRecordings(const std::vector<Recording> &recordings)
     std::vector<uint64_t> ids;
 
     for (const Recording &r : recordings)
-        if (const uint64_t id { r.midi ? addMidiRegion(r.trackId, r.position, r.length, r.notes) : addTakes(r) })
+        if (const uint64_t id { r.midi ? addMidiRecording(r) : addTakes(r) })
             ids.push_back(id);
 
     m_undoHeld--;
@@ -2011,6 +2134,100 @@ void Project::addRecordings(const std::vector<Recording> &recordings)
             region->selected = true;
 
     changed(Regions | Selection);
+}
+
+uint64_t Project::addMidiRecording(const Recording &rec)
+{
+    Track *t { track(rec.trackId) };
+
+    if (!t || !t->instrumentTrack() || rec.length <= 0)
+        return 0;
+
+    const int64_t from { std::max<int64_t>(0, rec.position) }, to { from + rec.length };
+
+    // The MIDI regions it was recorded over
+    std::vector<size_t> under;
+
+    for (size_t i = 0; i < t->regions.size(); i++)
+        if (const Region &r { t->regions[i] }; r.midi && r.position < to && r.end() > from)
+            under.push_back(i);
+
+    if (under.empty() || rec.midiOverlap == MidiOverlap::Replace)
+        return addMidiRegion(rec.trackId, from, rec.length, rec.notes);
+
+    pushUndo();
+    t = track(rec.trackId);
+
+    // On a new track below (Logic's Create Tracks): same instrument and plug-ins, the regions
+    // recorded over muted or not
+    if (rec.midiOverlap == MidiOverlap::CreateTracks || rec.midiOverlap == MidiOverlap::CreateTracksAndMute)
+    {
+        if (rec.midiOverlap == MidiOverlap::CreateTracksAndMute)
+            for (const size_t i : under)
+                t->regions[i].muted = true;
+
+        const uint64_t trackId { duplicateTrack(rec.trackId, false) };
+        return trackId ? addMidiRegion(trackId, from, rec.length, rec.notes) : 0;
+    }
+
+    // Merge: one region with their notes and the new ones, from the first one's start to the
+    // last one's end, playing as the first region it was recorded over does (its settings)
+    const Region &base { t->regions[under.front()] };
+    Region merged { base };
+    merged.id = newId();
+    merged.selected = true;
+    merged.loop = false;
+    merged.loopSpan = 0;
+    merged.offset = 0;
+    merged.muted = false;
+    merged.position = from;
+    int64_t end { to };
+
+    for (const size_t i : under)
+    {
+        merged.position = std::min(merged.position, t->regions[i].position);
+        end = std::max(end, t->regions[i].end());
+    }
+
+    merged.length = end - merged.position;
+    merged.notes.clear();
+
+    for (const size_t i : under)
+    {
+        const Region &r { t->regions[i] };
+        int64_t first, last;
+        contentTicks(r, first, last);
+        const int64_t shift { contentOrigin(r) - framesToTicks(merged.position) };
+
+        for (Note n : r.notes)
+            if (n.start >= first && n.start < last)
+            {
+                n.start += shift;
+                n.selected = false;
+                merged.notes.push_back(n);
+            }
+    }
+
+    const int64_t shift { framesToTicks(from) - framesToTicks(merged.position) };
+
+    for (Note n : rec.notes)
+    {
+        n.start += shift;
+        n.selected = false;
+        merged.notes.push_back(n);
+    }
+
+    std::stable_sort(merged.notes.begin(), merged.notes.end(), [](const Note &a, const Note &b){ return a.start < b.start; });
+
+    for (auto it = under.rbegin(); it != under.rend(); it++)
+        t->regions.erase(t->regions.begin() + std::ptrdiff_t(*it));
+
+    clearRegionSelection();
+    const uint64_t id { merged.id };
+    t->regions.emplace_back(std::move(merged));
+    sortRegions(*t);
+    changed(Regions | Selection | Notes);
+    return id;
 }
 
 // The audio files a region plays: its source, or its takes' (each once)
@@ -2773,10 +2990,14 @@ void Project::restore(ProjectState &&state)
     state.cycleStart = int64_t(std::llround(double(m_state.cycleStart) * rate));
     state.cycleEnd = int64_t(std::llround(double(m_state.cycleEnd) * rate));
     state.autoView = m_state.autoView;
+    state.flexView = m_state.flexView;
+    state.varispeed = m_state.varispeed;
     state.groupsActive = m_state.groupsActive;
     state.notes = std::move(m_state.notes);
     state.screensets = std::move(m_state.screensets);
     state.screenset = m_state.screenset;
+    state.globalTracks = m_state.globalTracks;
+    state.globalLanes = m_state.globalLanes;
     m_state = std::move(state);
 
     if (!track(m_selectedTrack))
@@ -2944,11 +3165,17 @@ std::string Project::DescribeChange(const ProjectState &a, const ProjectState &b
     if (a.sampleRate != b.sampleRate)
         return "Sample Rate Change";
 
-    if (a.tempo != b.tempo)
+    if (a.tempo != b.tempo || a.tempoChanges != b.tempoChanges)
         return "Tempo Change";
 
-    if (a.sigNum != b.sigNum || a.sigDen != b.sigDen)
+    if (a.sigNum != b.sigNum || a.sigDen != b.sigDen || a.signatureChanges != b.signatureChanges)
         return "Time Signature Change";
+
+    if (a.markers != b.markers)
+        return "Marker";
+
+    if (a.arrangement != b.arrangement)
+        return "Arrangement";
 
     if (a.keyRoot != b.keyRoot || a.keyMinor != b.keyMinor)
         return "Key Signature Change";
@@ -3036,9 +3263,9 @@ std::string Project::DescribeChange(const ProjectState &a, const ProjectState &b
         return "Edit Regions";
 
     // The same regions: what changed in them, the first kind of change found (by how Logic names them)
-    enum Kind { Notes, Move, Resize, Rename, Mute, Loop, Gain, Fade, Reverse, Lock, Color, Params, Count };
+    enum Kind { Notes, Move, Resize, Rename, Mute, Loop, Gain, Fade, Reverse, Lock, Color, Params, Flex, Count };
     static constexpr const char *Names[] { "", "Move Region", "Resize Region", "Rename Region", "Mute Region", "Loop Region",
-                                           "Region Gain", "Fade", "Reverse Region", "Lock Region Position", "Region Color", "Region Parameters" };
+                                           "Region Gain", "Fade", "Reverse Region", "Lock Region Position", "Region Color", "Region Parameters", "Flex" };
     size_t counts[Count] {};
     std::string notes;
 
@@ -3069,7 +3296,9 @@ std::string Project::DescribeChange(const ProjectState &a, const ProjectState &b
         counts[Color] += x->color != y->color;
         counts[Params] += x->delay != y->delay || x->transpose != y->transpose || x->velocity != y->velocity || x->dynamics != y->dynamics ||
                           x->gate != y->gate || x->quantize != y->quantize || x->qSwing != y->qSwing || x->qStrength != y->qStrength ||
-                          x->qRange != y->qRange || x->qFlam != y->qFlam;
+                          x->qRange != y->qRange || x->qFlam != y->qFlam || x->flex != y->flex ||
+                          x->pitchCorrection != y->pitchCorrection || x->scaleQuantize != y->scaleQuantize || x->scaleRoot != y->scaleRoot;
+        counts[Flex] += x->flexMarkers != y->flexMarkers || x->pitchNotes != y->pitchNotes;
     }
 
     if (counts[Notes])
@@ -3089,7 +3318,7 @@ std::string Project::DescribeChange(const ProjectState &a, const ProjectState &b
 
     for (int k = Move; k < Count; k++)
         if (counts[k])
-            return k == Fade || k == Params || k == Gain || k == Color || k == Lock ? Names[k] : Plural(Names[k], counts[k]);
+            return k == Fade || k == Params || k == Gain || k == Color || k == Lock || k == Flex ? Names[k] : Plural(Names[k], counts[k]);
 
     /* Automation, then the tracks' settings */
 
@@ -3315,6 +3544,89 @@ bool Project::save(const fs::path &path, std::string &error)
     if (m_state.autoView)
         root.set("automationShown", true);
 
+    if (m_state.flexView)
+        root.set("flexShown", true);
+
+    root.set("tempoMode", m_state.tempoMode == TempoMode::Keep ? "keep" : m_state.tempoMode == TempoMode::Adapt ? "adapt" : "auto");
+
+    // The global tracks: tempo, signature and key changes, markers, the arrangement
+    {
+        Json tempos { Json::Array() }, signatures { Json::Array() }, keys { Json::Array() }, markers { Json::Array() }, sections { Json::Array() };
+
+        for (const TempoChange &c : m_state.tempoChanges)
+        {
+            Json j { Json::Object() };
+            j.set("tick", double(c.tick));
+            j.set("bpm", c.bpm);
+            tempos.push(std::move(j));
+        }
+
+        for (const SignatureChange &c : m_state.signatureChanges)
+        {
+            Json j { Json::Object() };
+            j.set("bar", double(c.bar));
+            j.set("signature", std::to_string(c.num) + "/" + std::to_string(c.den));
+            signatures.push(std::move(j));
+        }
+
+        for (const KeyChange &c : m_state.keyChanges)
+        {
+            Json j { Json::Object() };
+            j.set("bar", double(c.bar));
+            j.set("key", KeyName(c.root, c.minor));
+            keys.push(std::move(j));
+        }
+
+        for (const Marker &m : m_state.markers)
+        {
+            Json j { Json::Object() };
+            j.set("tick", double(m.tick));
+            j.set("name", m.name);
+
+            if (m.length > 0)
+                j.set("length", double(m.length));
+
+            if (m.color >= 0)
+                j.set("color", m.color);
+
+            markers.push(std::move(j));
+        }
+
+        for (const Section &x : m_state.arrangement)
+        {
+            Json j { Json::Object() };
+            j.set("tick", double(x.tick));
+            j.set("length", double(x.length));
+            j.set("name", x.name);
+            j.set("color", x.color);
+            sections.push(std::move(j));
+        }
+
+        root.set("tempoChanges", std::move(tempos));
+        root.set("signatureChanges", std::move(signatures));
+        root.set("keyChanges", std::move(keys));
+        root.set("markers", std::move(markers));
+        root.set("arrangement", std::move(sections));
+
+        if (m_state.globalTracks)
+            root.set("globalTracks", true);
+
+        if (m_state.globalLanes != 0b1111)
+            root.set("globalLanes", double(m_state.globalLanes));
+    }
+
+    if (m_state.followImported)
+        root.set("followImported", true);
+
+    if (m_state.varispeed != Varispeed {})
+    {
+        Json jv { Json::Object() };
+        jv.set("on", m_state.varispeed.on);
+        jv.set("percent", double(m_state.varispeed.percent));
+        jv.set("mode", m_state.varispeed.mode == Varispeed::Mode::SpeedOnly ? "speedOnly" : m_state.varispeed.mode == Varispeed::Mode::Tape ? "varispeed" : "varispeedMidi");
+        root.set("varispeed", std::move(jv));
+    }
+
     if (!m_state.groupsActive)
         root.set("groupsActive", false);
 
@@ -3441,6 +3753,28 @@ bool Project::save(const fs::path &path, std::string &error)
 
         if (t.groove)
             jt.set("groove", true);
+
+        // Flex: its button, its mode and the mode's parameters
+        if (t.flexOn || t.flexMode != FlexMode::Off || t.flexParams != FlexParams {})
+        {
+            Json jf { Json::Object() };
+            const FlexParams &fp { t.flexParams };
+            jf.set("on", t.flexOn);
+            jf.set("mode", FlexModeKeys[int(t.flexMode)]);
+            jf.set("fillGaps", fp.fillGaps);
+            jf.set("decay", double(fp.decay));
+            jf.set("sliceLength", double(fp.sliceLength));
+            jf.set("loopLength", double(fp.loopLength));
+            jf.set("loopDecay", double(fp.loopDecay));
+            jf.set("loopOffset", double(fp.loopOffset));
+            jf.set("percussive", fp.percussive);
+            jf.set("complex", fp.complex);
+            jf.set("grainSize", double(fp.grainSize));
+            jf.set("crossfade", double(fp.crossfade));
+            jf.set("formantTrack", double(fp.formantTrack));
+            jf.set("formantShift", double(fp.formantShift));
+            jt.set("flex", std::move(jf));
+        }
 
         if (!t.notes.empty())
             jt.set("notes", t.notes);
@@ -3683,6 +4017,72 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
     out.cycleStart = std::max<int64_t>(0, int64_t(root["cycle"]["start"].number()));
     out.cycleEnd = std::max(out.cycleStart, int64_t(root["cycle"]["end"].number()));
     out.autoView = root["automationShown"].boolean();
+    out.flexView = root["flexShown"].boolean();
+    out.tempoMode = root["tempoMode"].string() == "keep" ? TempoMode::Keep : root["tempoMode"].string() == "adapt" ? TempoMode::Adapt : TempoMode::Auto;
+    out.followImported = root["followImported"].boolean();
+
+    // The global tracks
+    for (const Json &j : root["tempoChanges"].items())
+        if (const int64_t tick { int64_t(j["tick"].number()) }; tick > 0)
+            out.tempoChanges.push_back({ tick, std::clamp(j["bpm"].number(120), 20.0, 400.0) });
+
+    std::stable_sort(out.tempoChanges.begin(), out.tempoChanges.end(), [](const TempoChange &a, const TempoChange &b){ return a.tick < b.tick; });
+
+    for (const Json &j : root["signatureChanges"].items())
+    {
+        int num { 4 }, den { 4 };
+
+        if (std::sscanf(j["signature"].string("4/4").c_str(), "%d/%d", &num, &den) == 2 && j["bar"].number() > 0)
+            out.signatureChanges.push_back({ int64_t(j["bar"].number()), std::clamp(num, 1, 16), den == 2 || den == 8 || den == 16 ? den : 4 });
+    }
+
+    std::stable_sort(out.signatureChanges.begin(), out.signatureChanges.end(), [](const SignatureChange &a, const SignatureChange &b){ return a.bar < b.bar; });
+
+    for (const Json &j : root["keyChanges"].items())
+    {
+        const std::string name { j["key"].string("C major") };
+
+        for (int i = 0; i < 12; i++)
+            for (const bool minor : { false, true })
+                if (KeyName(i, minor) == name && j["bar"].number() > 0)
+                    out.keyChanges.push_back({ int64_t(j["bar"].number()), i, minor });
+    }
+
+    // Their ids: given when the project is opened (reset())
+
+    for (const Json &j : root["markers"].items())
+    {
+        Marker m;
+        m.tick = std::max<int64_t>(0, int64_t(j["tick"].number()));
+        m.length = std::max<int64_t>(0, int64_t(j["length"].number()));
+        m.name = j["name"].string("Marker");
+        m.color = std::clamp(int(j["color"].number(-1)), -1, 23);
+        out.markers.push_back(std::move(m));
+    }
+
+    std::stable_sort(out.markers.begin(), out.markers.end(), [](const Marker &a, const Marker &b){ return a.tick < b.tick; });
+
+    for (const Json &j : root["arrangement"].items())
+    {
+        Section x;
+        x.tick = std::max<int64_t>(0, int64_t(j["tick"].number()));
+        x.length = std::max<int64_t>(1, int64_t(j["length"].number(Ppq * 32)));
+        x.name = j["name"].string("Verse");
+        x.color = std::clamp(int(j["color"].number(0)), 0, 23);
+        out.arrangement.push_back(std::move(x));
+    }
+
+    std::stable_sort(out.arrangement.begin(), out.arrangement.end(), [](const Section &a, const Section &b){ return a.tick < b.tick; });
+    out.globalTracks = root["globalTracks"].boolean();
+    out.globalLanes = uint32_t(root["globalLanes"].number(0b1111)) & 0b1111;
+
+    if (const Json &jv { root["varispeed"] }; jv["mode"].string() != "")
+    {
+        out.varispeed.on = jv["on"].boolean();
+        out.varispeed.percent = std::clamp(float(jv["percent"].number()), -50.f, 100.f);
+        const std::string mode { jv["mode"].string() };
+        out.varispeed.mode = mode == "varispeed" ? Varispeed::Mode::Tape : mode == "varispeedMidi" ? Varispeed::Mode::TapeMidi : Varispeed::Mode::SpeedOnly;
+    }
     out.groupsActive = root["groupsActive"].boolean(true);
     out.notes = root["notes"].string();
 
@@ -3784,6 +4184,31 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
         t.height = std::clamp(float(jt["height"].number(DefaultTrackHeight)), MinTrackHeight, MaxTrackHeight);
         t.groove = jt["groove"].boolean();
         t.matchGroove = !t.groove && jt["matchGroove"].boolean();
+
+        if (const Json &jf { jt["flex"] }; t.kind == Track::Kind::Audio && !jf["mode"].string().empty())
+        {
+            const FlexParams d;
+            FlexParams &fp { t.flexParams };
+            const auto num { [&jf](const char *key, float def, float lo, float hi) { return std::clamp(float(jf[key].number(double(def))), lo, hi); } };
+
+            for (int m = 0; m < FlexModeCount; m++)
+                if (jf["mode"].string() == FlexModeKeys[m])
+                    t.flexMode = FlexMode(m);
+
+            t.flexOn = jf["on"].boolean() && t.flexMode != FlexMode::Off;
+            fp.fillGaps = jf["fillGaps"].boolean(d.fillGaps);
+            fp.decay = num("decay", d.decay, 0.f, 1.f);
+            fp.sliceLength = num("sliceLength", d.sliceLength, 0.1f, 1.f);
+            fp.loopLength = num("loopLength", d.loopLength, 0.01f, 0.5f);
+            fp.loopDecay = num("loopDecay", d.loopDecay, 0.f, 1.f);
+            fp.loopOffset = num("loopOffset", d.loopOffset, 0.f, 0.1f);
+            fp.percussive = jf["percussive"].boolean(d.percussive);
+            fp.complex = jf["complex"].boolean(d.complex);
+            fp.grainSize = num("grainSize", d.grainSize, 0.01f, 0.25f);
+            fp.crossfade = num("crossfade", d.crossfade, 0.f, 1.f);
+            fp.formantTrack = num("formantTrack", d.formantTrack, 0.f, 1.f);
+            fp.formantShift = num("formantShift", d.formantShift, -12.f, 12.f);
+        }
         t.notes = jt["notes"].string();
 
         for (const Json &g : jt["groups"].items())
@@ -3899,13 +4324,13 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
             r.id = id++;
             r.source = it->second;
             r.name = jr["name"].string(r.source->name);
+            RegionParamsFromJson(jr, r); // First: its flex markers make its content longer
             r.position = std::max<int64_t>(0, int64_t(jr["position"].number()));
-            r.offset = std::clamp<int64_t>(int64_t(jr["offset"].number()), 0, r.source->frames - 1);
-            r.length = std::clamp<int64_t>(int64_t(jr["length"].number()), 1, r.source->frames - r.offset);
+            r.offset = std::clamp<int64_t>(int64_t(jr["offset"].number()), 0, r.contentLength() - 1);
+            r.length = std::clamp<int64_t>(int64_t(jr["length"].number()), 1, r.contentLength() - r.offset);
             r.gainDb = std::clamp(float(jr["gainDb"].number()), MinGainDb, 24.f);
             r.loop = jr["loop"].boolean();
             r.loopSpan = std::max<int64_t>(0, int64_t(jr["loopSpan"].number()));
-            RegionParamsFromJson(jr, r);
             t.regions.emplace_back(std::move(r));
         }
 
@@ -4004,6 +4429,21 @@ void Project::reset(ProjectState state, const fs::path &path)
 
     for (const auto &slot : m_state.masterPlugins)
         m_nextId = std::max(m_nextId, slot.id + 1);
+
+    for (const Marker &m : m_state.markers)
+        m_nextId = std::max(m_nextId, m.id + 1);
+
+    for (const Section &x : m_state.arrangement)
+        m_nextId = std::max(m_nextId, x.id + 1);
+
+    // Read from a file: they have none yet
+    for (Marker &m : m_state.markers)
+        if (!m.id)
+            m.id = newId();
+
+    for (Section &x : m_state.arrangement)
+        if (!x.id)
+            x.id = newId();
 
     for (auto *list : { &m_state.tracks, &m_state.auxes })
         for (auto &t : *list)
@@ -4134,12 +4574,36 @@ void Compensate(MixSnapshot &snap)
 
 }
 
-std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
+std::unique_ptr<MixSnapshot> Project::makeSnapshot(bool complete) const
 {
     auto snap { std::make_unique<MixSnapshot>() };
     snap->sampleRate = m_state.sampleRate;
     snap->framesPerBeat = framesPerBeat();
     snap->beatsPerBar = m_state.sigNum;
+
+    // The metronome's beats: a piece from each tempo or signature change
+    {
+        const TimeMap &map { timeMap() };
+        std::vector<int64_t> starts { 0 };
+
+        for (const TempoChange &c : m_state.tempoChanges)
+            starts.push_back(c.tick);
+
+        for (const SignatureChange &c : m_state.signatureChanges)
+            starts.push_back(map.barTick(c.bar));
+
+        std::sort(starts.begin(), starts.end());
+        starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+
+        for (const int64_t tick : starts)
+        {
+            const int64_t bar { map.barAt(double(tick)) };
+            int num, den;
+            map.signatureOf(bar, num, den);
+            snap->clicks.push_back({ map.frameAt(double(tick)), double(tick), map.framesPerTickAt(double(tick)),
+                                     double(map.barTick(bar)), double(Ppq * 4 / den), num });
+        }
+    }
     snap->master = masterParams;
     snap->tracks.reserve(m_state.tracks.size());
 
@@ -4227,7 +4691,6 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
         return mt;
     } };
 
-    const double fpt { framesPerTick() };
     const Groove grooveTiming { groove() };
 
     for (const auto &t : m_state.tracks)
@@ -4267,8 +4730,8 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
                 for (const Note &n : played)
                 {
                     MixNote mn;
-                    mn.start = int64_t(std::llround(double(n.start) * fpt));
-                    mn.end = std::max(mn.start + 1, int64_t(std::llround(double(n.end()) * fpt)));
+                    mn.start = contentFrame(r, n.start);
+                    mn.end = std::max(mn.start + 1, contentFrame(r, n.end()));
                     mn.pitch = n.pitch;
                     mn.velocity = n.velocity;
                     mr.longest = std::max(mr.longest, mn.end - mn.start);
@@ -4288,16 +4751,18 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
         if (t.recordsAudio())
             mt.input = t.input.index;
 
-        // Take folders play their comps: a region for each piece of a take, crossfaded where they meet
+        // Take folders play their comps: a region for each piece of a take, crossfaded where they
+        // meet. Flexed regions play their audio as rendered with their markers and notes
         std::vector<Region> expanded;
         const bool folders { std::any_of(t.regions.begin(), t.regions.end(), [](const Region &r){ return r.takeFolder(); }) };
+        const bool flexed { t.flexActive() };
 
-        if (folders)
+        if (folders || flexed)
             for (const Region &r : t.regions)
             {
                 if (!r.takeFolder())
                 {
-                    expanded.push_back(r);
+                    expanded.push_back(flexed ? flexedRegion(t, r, complete) : r);
                     continue;
                 }
 
@@ -4305,7 +4770,7 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
                     expanded.push_back(std::move(piece));
             }
 
-        const std::vector<Region> &regions { folders ? expanded : t.regions };
+        const std::vector<Region> &regions { folders || flexed ? expanded : t.regions };
         mt.regions.reserve(regions.size());
 
         constexpr int64_t ClickFade { 64 }; // The shortest fade: no clicks at a region's ends
@@ -4393,6 +4858,17 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot() const
 
         std::sort(mt.regions.begin(), mt.regions.end(), [](const MixRegion &a, const MixRegion &b){ return a.position < b.position; });
         snap->tracks.emplace_back(std::move(mt));
+    }
+
+    // What flexed regions that are gone played can be let go of
+    {
+        std::vector<uint64_t> live;
+
+        for (const Track &t : m_state.tracks)
+            for (const Region &r : t.regions)
+                live.push_back(r.id);
+
+        m_flexCache.keepSlots(live);
     }
 
     // The auxes, each after those feeding it. Buses that loop can't be ordered: those auxes go

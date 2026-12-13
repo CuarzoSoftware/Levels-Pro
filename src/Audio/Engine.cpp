@@ -1,5 +1,6 @@
 #include <Audio/Engine.h>
 #include <algorithm>
+#include <span>
 #include <chrono>
 #include <sstream>
 #include <thread>
@@ -1098,28 +1099,73 @@ void Engine::pullInput(int frames, int quantum) noexcept
 
 void Engine::click(int64_t pos, int frames, int64_t origin) noexcept
 {
-    const double fpb { m_current ? m_current->framesPerBeat : 0.0 };
-
-    if (fpb < 16.0)
+    if (!m_current)
         return;
 
-    const int beatsPerBar { std::max(1, m_current->beatsPerBar) };
+    // The count-in (and a snapshot without the timeline's beats): steady beats from @p origin
+    // (no allocation: the audio thread)
+    MixSnapshot::ClickSegment steady {};
+    const MixSnapshot::ClickSegment *first { m_current->clicks.data() };
+    size_t count { m_current->clicks.size() };
+
+    if (origin != 0 || count == 0)
+    {
+        const double fpb { m_current->framesPerBeat };
+
+        if (fpb < 16.0)
+            return;
+
+        steady = { double(origin), 0.0, fpb / double(Ppq), 0.0, double(Ppq), std::max(1, m_current->beatsPerBar) };
+        first = &steady;
+        count = 1;
+    }
+
+    const std::span<const MixSnapshot::ClickSegment> segs { first, count };
     const int length { m_rate / 16 }; // About 60 ms
 
-    // The next beat
-    int64_t k { int64_t(std::ceil(double(pos - origin) / fpb)) };
-    int64_t next { origin + std::llround(double(k) * fpb) };
+    // The first beat at or after @p from, and whether it starts a bar
+    const auto nextBeat { [&segs](int64_t from, bool &accent) -> int64_t {
+        size_t i { 0 };
 
-    if (next < pos)
-        next = origin + std::llround(double(++k) * fpb);
+        while (i + 1 < segs.size() && segs[i + 1].frame <= double(from))
+            i++;
+
+        for (; i < segs.size(); i++)
+        {
+            const MixSnapshot::ClickSegment &s { segs[i] };
+
+            if (s.beatTicks <= 0.0 || s.fpt <= 0.0)
+                continue;
+
+            const double start { i == 0 ? double(from) : std::max(double(from), s.frame) };
+            const double tick { s.tick + (start - s.frame) / s.fpt };
+            int64_t k { int64_t(std::ceil((tick - s.barTick) / s.beatTicks - 1e-9)) };
+            int64_t at { std::llround(s.frame + (s.barTick + double(k) * s.beatTicks - s.tick) * s.fpt) };
+
+            if (at < from)
+                at = std::llround(s.frame + (s.barTick + double(++k) * s.beatTicks - s.tick) * s.fpt);
+
+            // Past the next piece's start: its beats
+            if (i + 1 < segs.size() && double(at) >= segs[i + 1].frame)
+                continue;
+
+            accent = ((k % s.beatsPerBar) + s.beatsPerBar) % s.beatsPerBar == 0;
+            return at;
+        }
+
+        return INT64_MAX;
+    } };
+
+    bool accent { false };
+    int64_t next { nextBeat(pos, accent) };
 
     for (int i = 0; i < frames; i++)
     {
         if (pos + i == next)
         {
             m_clickAge = 0;
-            m_clickAccent = ((k % beatsPerBar) + beatsPerBar) % beatsPerBar == 0;
-            next = origin + std::llround(double(++k) * fpb);
+            m_clickAccent = accent;
+            next = nextBeat(pos + i + 1, accent);
         }
 
         if (m_clickAge < 0)
@@ -1386,7 +1432,109 @@ void Engine::dropMidiTargets(const MixSnapshot &next) noexcept
     }
 }
 
+float Engine::Shifter::process(float x, double ratio) noexcept
+{
+    buf[write] = x;
+
+    // The delay glides by (1 - ratio) a frame: read faster (shorter delay) for a higher pitch.
+    // Two taps half a window apart, each faded in and out over the window (sin², adding up to 1)
+    delay += 1.0 - ratio;
+
+    while (delay < 0.0)
+        delay += Window;
+
+    while (delay >= Window)
+        delay -= Window;
+
+    float y { 0.f };
+
+    for (const double d : { delay, delay + Window * 0.5 >= Window ? delay - Window * 0.5 : delay + Window * 0.5 })
+    {
+        const double at { double(write) - d - 4.0 };
+        const double f { std::floor(at) };
+        const float t { float(at - f) };
+        const int i0 { (int(f) % Size + Size) % Size }, i1 { (i0 + 1) % Size };
+        const float s { buf[i0] + (buf[i1] - buf[i0]) * t };
+        const float w { float(std::sin(3.14159265358979 * d / Window)) };
+        y += s * w * w;
+    }
+
+    write = (write + 1) % Size;
+    return y;
+}
+
 void Engine::process(float *out, int frames) noexcept
+{
+    const double rate { m_vsRate.load(std::memory_order_relaxed) };
+
+    // Varispeed while playing (not recording, counting in nor filling the plug-ins first)
+    const bool vs { rate != 1.0 && m_playing.load(std::memory_order_relaxed) && m_wasPlaying && !m_recording.load(std::memory_order_relaxed) &&
+                    m_countIn.load(std::memory_order_relaxed) <= 0 && m_prerollLeft <= 0 && frames <= VsMaxFrames &&
+                    !m_vsIn.empty() && m_seek.load(std::memory_order_relaxed) < 0 };
+
+    if (!vs)
+    {
+        m_vsActive = false;
+        processDirect(out, frames);
+        return;
+    }
+
+    const int ch { m_channels };
+
+    if (!m_vsActive)
+    {
+        // A frame of silence behind the first one read (the interpolation looks one back)
+        m_vsActive = true;
+        m_vsFill = 1;
+        m_vsPhase = 1.0;
+        std::memset(m_vsIn.data(), 0, sizeof(float) * size_t(ch));
+    }
+
+    // Enough of the timeline rendered for this buffer (two frames past the last one read)
+    const int need { int(std::floor(m_vsPhase + double(frames - 1) * rate)) + 3 };
+
+    if (need > m_vsFill)
+    {
+        processDirect(m_vsIn.data() + size_t(m_vsFill) * size_t(ch), need - m_vsFill);
+        m_vsFill = need;
+    }
+
+    const auto at { [this, ch](int frame, int c) { return m_vsIn[size_t(frame) * size_t(ch) + size_t(c)]; } };
+
+    for (int i = 0; i < frames; i++)
+    {
+        const double pos { m_vsPhase + double(i) * rate };
+        const int k { int(pos) };
+        const float t { float(pos - double(k)) };
+
+        for (int c = 0; c < ch; c++)
+        {
+            const float y0 { at(k - 1, c) }, y1 { at(k, c) }, y2 { at(k + 1, c) }, y3 { at(k + 2, c) };
+            const float a { -0.5f * y0 + 1.5f * y1 - 1.5f * y2 + 0.5f * y3 };
+            const float b { y0 - 2.5f * y1 + 2.f * y2 - 0.5f * y3 };
+            const float cc { -0.5f * y0 + 0.5f * y2 };
+            out[size_t(i) * size_t(ch) + size_t(c)] = ((a * t + b) * t + cc) * t + y1;
+        }
+    }
+
+    // What was read goes (all but the frame behind the next one)
+    const double next { m_vsPhase + double(frames) * rate };
+    const int used { std::max(0, std::min(m_vsFill, int(next) - 1)) };
+    std::memmove(m_vsIn.data(), m_vsIn.data() + size_t(used) * size_t(ch), sizeof(float) * size_t(m_vsFill - used) * size_t(ch));
+    m_vsFill -= used;
+    m_vsPhase = next - used;
+
+    // Speed Only: the pitch put back
+    if (m_vsKeepPitch.load(std::memory_order_relaxed))
+        for (int c = 0; c < ch && c < int(m_vsShift.size()); c++)
+            for (int i = 0; i < frames; i++)
+            {
+                float &v { out[size_t(i) * size_t(ch) + size_t(c)] };
+                v = m_vsShift[size_t(c)].process(v, 1.0 / rate);
+            }
+}
+
+void Engine::processDirect(float *out, int frames) noexcept
 {
 #if defined(__SSE__)
     // Denormals (the tails of the gain glides) are flushed to zero: they are very slow to compute
@@ -2010,6 +2158,9 @@ bool Engine::start(int sampleRate, const AudioSetup &setup) noexcept
     m_inputs = int(m_sourcePositions.size());
 
     m_buf.assign(size_t(m_channels) * Mixer::MaxBlock, 0.f);
+    m_vsIn.assign(size_t(2 * VsMaxFrames + 8) * size_t(m_channels), 0.f);
+    m_vsShift.assign(size_t(m_channels), Shifter {});
+    m_vsActive = false;
 
     for (int c = 0; c < m_channels; c++)
         m_bufs[c] = m_buf.data() + size_t(c) * Mixer::MaxBlock;

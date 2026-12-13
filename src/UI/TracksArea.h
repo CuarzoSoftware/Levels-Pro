@@ -2,6 +2,7 @@
 #define LV_TRACKSAREA_H
 
 #include <UI/Session.h>
+#include <UI/GlobalTracks.h>
 #include <UI/ToolKind.h>
 #include <UI/WaveCache.h>
 #include <UI/Widgets/TileLayer.h>
@@ -129,6 +130,30 @@ void ShowAutoParamMenu(Session &session, uint64_t trackId, const AutoTarget &cur
 SkColor AutoColor(const AutoTarget &target, bool plays) noexcept;
 
 /**
+ * @brief An audio track header's Flex pop-up menu, beside its name while Flex is shown (Logic's
+ *        ⌘F): its mode. Shift-click: every audio track's. (The Track Flex button is with M and S.)
+ *
+ * [ Audio 1        Monophonic ⌃⌄ ]
+ */
+class FlexMenu final : public Canvas
+{
+public:
+    static constexpr float Width { 104.f }, Height { 16.f };
+    FlexMenu(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+
+private:
+    Session &m_session;
+    uint64_t m_id;
+};
+
+/// Logic's Flex pop-up menu: Off, Flex Time's algorithms, Flex Pitch (@p ids: the tracks it sets).
+void ShowFlexModeMenu(Session &session, const std::vector<uint64_t> &ids, FlexMode current, const CZ::CZInputEvent *event);
+
+/**
  * @brief The groove track's strip, on the left edge of a track header (Logic's): the groove track
  *        shows a star, the others a Match Groove Track checkbox. Without a groove track, a star
  *        shows under the pointer: a click makes the track the groove track.
@@ -137,7 +162,7 @@ class GrooveStrip final : public Canvas
 {
 public:
     GrooveStrip(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
-    static constexpr float Width { 11.f };
+    static constexpr float Width { 14.f };
 
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
@@ -218,13 +243,16 @@ private:
     StackArrow m_stackArrow { m_session, m_id, this };
     TrackIcon m_icon { this };
     CZ::AKContainer m_column { YGFlexDirectionColumn, false, this };
-    CZ::AKText m_name { "", &m_column };
-    CZ::AKTextInput m_nameEdit { "", &m_column };
+    CZ::AKContainer m_nameRow { YGFlexDirectionRow, false, &m_column };
+    CZ::AKText m_name { "", &m_nameRow };
+    CZ::AKTextInput m_nameEdit { "", &m_nameRow };
+    FlexMenu m_flexMenu { m_session, m_id, &m_nameRow }; ///< Flex shown: the Flex pop-up (Logic's, beside the name)
     CZ::AKContainer m_controls { YGFlexDirectionRow, false, &m_column };
     Button m_mute { "M", &m_controls };
     Button m_solo { "S", &m_controls };
     Button m_record { "R", &m_controls };
     Button m_monitor { "I", &m_controls };
+    Button m_flex { Button::Icon::Flex, &m_controls }; ///< Flex shown: the Track Flex button
     VolumeSlider m_volume { &m_controls };
     Knob m_pan { 24.f, &m_controls };
     AutoRow m_autoRow { m_session, m_id, -1, &m_column };
@@ -344,8 +372,8 @@ private:
     /// left out with @p content false: a block of repetitions thinner than a pixel each).
     void drawRegion(SkCanvas &c, const Track &track, const Region &region, float laneY, float laneHeight, float width,
                     bool repetition = false, int64_t position = -1, int64_t length = -1, bool content = true);
-    /// A MIDI region's notes, as dashes (its region drawn from @p x0 to @p x1), between @p top and @p bottom.
-    void drawNotes(SkCanvas &c, const Region &region, double x0, double x1, float top, float bottom, SkColor color);
+    /// A MIDI region's notes as played, as dashes (its region drawn from @p x0 to @p x1), between @p top and @p bottom.
+    void drawNotes(SkCanvas &c, const Track &track, const Region &region, double x0, double x1, float top, float bottom, SkColor color);
 
     /// What's being recorded on a track: a red region growing with the playhead, with its waveform.
     void drawTake(SkCanvas &c, const Session::Take &take, float laneY, float laneHeight, float width);
@@ -465,6 +493,60 @@ private:
     bool m_compEnd { false }, m_compAlone { false }; ///< Its end (or start); with Shift, the next one doesn't follow
     SkPoint m_compPress {};
     void compChange() noexcept;            ///< The first change: the undo step
+
+    /* Flex (TracksFlex.cpp) */
+
+    /// What's under the pointer on a region's waveform, for Flex.
+    struct FlexAt
+    {
+        uint64_t region { 0 };
+        int track { -1 };
+        SkRect wave {};       ///< The region's waveform area (the workspace's coordinates)
+        bool upper { false }; ///< In its upper half (one marker made there; three in the lower one)
+        int marker { -1 };    ///< A flex marker of its own under it (index in its flexMarkers)
+        int quantize { -1 };  ///< A quantize marker under it (index in its quantizeMarkers())
+        int note { -1 };      ///< Flex Pitch: a note under it (index in pitchNotes())
+        int hotspot { -1 };   ///< … and a hotspot of it (0 … 5: upper left, middle, right, lower left, middle, right)
+        int64_t content { 0 }; ///< The content frame under it
+        bool pitch { false };  ///< Its track is in Flex Pitch
+    };
+
+    /// Whether a track's regions show Flex (the Flex view, its Flex on), or the Flex tool is dragging on it.
+    bool flexShown(const Track &track) const noexcept;
+    /// What's under @p p for Flex: false if it isn't over a flexed region's waveform (@p tool: the
+    /// Flex tool, on any audio region).
+    bool flexAt(const SkPoint &p, FlexAt &at, bool tool) const;
+    /// A flexed region's waveform, as it plays (false: it plays as recorded, not drawn).
+    bool drawFlexWave(SkCanvas &c, const Track &track, const Region &r, double x0d, float top, float bottom, SkColor color, float width);
+    /// Its transients, flex and quantize markers, or its Flex Pitch notes.
+    void drawFlex(SkCanvas &c, const Track &track, const Region &r, double x0d, float top, float bottom, SkColor color, float width);
+    void drawFlexPitch(SkCanvas &c, const Track &track, const Region &r, double x0d, float top, float bottom, SkColor color, float width);
+    /// The pointer's ghost markers, where a click would make them.
+    void drawFlexOverlay(SkCanvas &c, const SkSize &size);
+    bool flexPress(const CZ::CZPointerButtonEvent &e, const SkPoint &p, bool twice);
+    void flexMove(const SkPoint &p);
+    void flexRelease();
+    /// The pointer over a region's waveform in the Flex view: false if it isn't.
+    bool updateFlexCursor(const SkPoint &p);
+    void showFlexMarkerMenu(uint64_t regionId, int marker, const CZ::CZInputEvent *event);
+    /// The flex markers of a region moved: marker @p index to content frame @p dst (@p slide:
+    /// Option, the audio stays where it is). Neighbours crossed jump to the next transient.
+    std::vector<FlexMarker> movedMarkers(const Track &track, const Region &r, int index, int64_t dst, bool slide) const;
+
+    enum class FlexDrag { None, Marker, Note, Hotspot };
+    FlexDrag m_flexDrag { FlexDrag::None };
+    uint64_t m_flexRegion { 0 };       ///< What's dragged, and whose stretching is shaded
+    int m_flexIndex { -1 };            ///< The marker or note dragged
+    int m_flexHot { -1 };              ///< The hotspot dragged
+    bool m_flexSlide { false }, m_flexMoved { false }, m_flexTool { false };
+    SkPoint m_flexPress {};
+    double m_flexGrab { 0.0 };         ///< The pointer's distance to the marker grabbed (frames)
+    int64_t m_flexSrc { -1 };          ///< The source frame of the marker grabbed (its sides are shaded)
+    Project::Groove m_paintGroove;     ///< The groove track's, while the content is drawn (none: nothing matches it)
+    std::vector<FlexMarker> m_flexOrigin;
+    std::vector<FlexNote> m_flexNotes;
+    std::vector<float> m_flexGhost;    ///< Where the hover's ghost markers are (x)
+    SkRect m_flexGhostWave {};
 
     /* Automation (TracksAutomation.cpp) */
 
@@ -645,6 +727,7 @@ private:
     // Bar
     CZ::AKSolidColor m_bar { Theme::PaneBar, this };
     Button m_autoButton { Button::Icon::Automation, &m_bar };
+    Button m_flexButton { Button::Icon::Flex, &m_bar };
     Button m_catch { Button::Icon::Catch, &m_bar };
     Button m_snap { "Snap", &m_bar };
     ToolButton m_leftTool { m_session, ToolSlot::Left, &m_bar };
@@ -662,8 +745,14 @@ private:
     CZ::AKSolidColor m_left { Theme::Header, &m_body };
     CZ::AKSolidColor m_headerToolbar { Theme::HeaderToolbar, &m_left };
     Button m_add { Button::Icon::Plus, &m_headerToolbar };
+    CZ::AKContainer m_headerSpacer { YGFlexDirectionRow, false, &m_headerToolbar };
+    Button m_globalButton { Button::Icon::GlobalTracks, &m_headerToolbar }; ///< Logic's Global Tracks button (right click: which)
+    GlobalHeaders m_globalHeaders { m_session, &m_left };
     CZ::AKContainer m_headersClip { YGFlexDirectionColumn, true, &m_left };
     CZ::AKContainer m_headersList { YGFlexDirectionColumn, false, &m_headersClip };
+    /// Where the rows out of view wait, hidden (not detached: the scroll events of the header under
+    /// the pointer, which AK keeps sending to it until the pointer moves, still reach the Tracks area)
+    CZ::AKContainer m_headersParked { YGFlexDirectionColumn, false, &m_left };
     std::vector<std::unique_ptr<CZ::AKSubScene>> m_headerScenes; // Declared before the headers: destroyed after them
     std::vector<std::unique_ptr<TrackHeader>> m_headers;
     std::vector<std::unique_ptr<AutoRow>> m_subHeaders; ///< The headers of the tracks' automation sub-lanes
@@ -677,6 +766,7 @@ private:
     // Right: the ruler over the workspace, the playhead over both
     CZ::AKContainer m_right { YGFlexDirectionColumn, true, &m_body };
     Ruler m_ruler { m_session, &m_right };
+    GlobalLanes m_globalLanes { m_session, &m_right };
     double m_rulerX { -1.0 }, m_rulerZoom { -1.0 }; ///< The view the ruler was drawn for
     Workspace m_workspace { m_session, &m_right };
     PlayheadMarker m_playhead { &m_right };

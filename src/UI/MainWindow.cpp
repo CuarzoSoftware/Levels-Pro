@@ -229,7 +229,8 @@ MainWindow::MainWindow() noexcept :
                 items.push_back({});
             }
 
-            for (MenuItem &item : commandItems({ "create-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-", "toggle-automation", "-", "import" }))
+            for (MenuItem &item : commandItems({ "create-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-", "groove-track", "match-groove", "-",
+                                                         "toggle-automation", "-", "import" }))
                 items.push_back(std::move(item));
 
             showItems(items, event);
@@ -387,7 +388,7 @@ void MainWindow::addCommands()
     const auto hasRegions { [this]{ return session.project.hasSelectedRegions(); } };
 
     // Editing commands act on the Piano Roll's notes when it was the last clicked, on regions otherwise
-    const auto roll { [this]{ return session.focus == Session::Focus::PianoRoll && m_pianoRoll.visible(); } };
+    const auto roll { [this]{ return session.focus == Session::Focus::PianoRoll && m_pianoRoll.visible() && m_pianoRoll.tab() == PianoRoll::Tab::PianoRoll; } };
     const auto hasNotes { [this]{ return m_pianoRoll.hasSelectedNotes(); } };
     const auto hasTrack { [this]{ return session.project.selectedTrack() != nullptr; } };
 
@@ -509,9 +510,8 @@ void MainWindow::addCommands()
     add("create-midi-region", "Create MIDI Region", "", 0, None, [this]{
         // A bar long, at the start of the bar right-clicked
         auto &p { session.project };
-        const double bar { p.framesPerBar() };
-        const int64_t at { int64_t(std::floor(double(session.workspaceTarget.frame) / bar) * bar) };
-        p.addMidiRegion(session.workspaceTarget.trackId, at, int64_t(std::llround(bar)));
+        const int64_t bar { p.barAtFrame(session.workspaceTarget.frame) }, at { p.barFrame(bar) };
+        p.addMidiRegion(session.workspaceTarget.trackId, at, p.barFrame(bar + 1) - at);
     }, [this]{
         const Track *t { session.project.track(session.workspaceTarget.trackId) };
         return t && t->instrumentTrack();
@@ -541,15 +541,63 @@ void MainWindow::addCommands()
         m_tracks.revealPlayhead();
     });
     add("rewind", "Rewind", ",", KEY_COMMA, None, [this]{
-        const double bar { session.project.framesPerBar() };
-        session.locate(std::max<int64_t>(0, int64_t((std::ceil(session.playhead() / bar - 1e-6) - 1.0) * bar)));
+        const Project &p { session.project };
+        int64_t bar { p.barAtFrame(session.playhead()) };
+
+        if (p.barFrame(bar) >= session.playhead())
+            bar--;
+
+        session.locate(std::max<int64_t>(0, p.barFrame(bar)));
         m_tracks.revealPlayhead();
     });
     add("forward", "Forward", ".", KEY_DOT, None, [this]{
-        const double bar { session.project.framesPerBar() };
-        session.locate(int64_t((std::floor(session.playhead() / bar + 1e-6) + 1.0) * bar));
+        session.locate(session.project.barFrame(session.project.barAtFrame(session.playhead()) + 1));
         m_tracks.revealPlayhead();
     });
+    /* Global tracks (Track › Global Tracks) and markers (Navigate) */
+    add("global-tracks", "Show Global Tracks", "⌥G", KEY_G, AltKey, [&p]{ p.setGlobalTracksShown(!p.globalTracksShown()); });
+    setChecked("global-tracks", [&p]{ return p.globalTracksShown(); });
+
+    for (const auto &[id, title, lane] : { std::tuple { "global-arrangement", "Arrangement Track", LaneArrangement },
+                                           std::tuple { "global-marker", "Marker Track", LaneMarker },
+                                           std::tuple { "global-signature", "Signature Track", LaneSignature },
+                                           std::tuple { "global-tempo", "Tempo Track", LaneTempo } })
+    {
+        add(id, title, "", 0, None, [&p, lane]{
+            p.setGlobalLaneShown(lane, !p.globalLaneShown(lane));
+            p.setGlobalTracksShown(true);
+        });
+        setChecked(id, [&p, lane]{ return p.globalLaneShown(lane); });
+    }
+
+    add("create-marker", "Create Marker", "", 0, None, [this, &p]{
+        // At the bar nearest the playhead (Logic's)
+        const int64_t tick { p.framesToTicks(session.playhead()) };
+        const int64_t bar { p.timeMap().barAt(double(tick)) };
+        const int64_t a { p.timeMap().barTick(bar) }, b { p.timeMap().barTick(bar + 1) };
+        p.addMarker(tick - a <= b - tick ? a : b);
+        p.setGlobalLaneShown(LaneMarker, true);
+    });
+    add("next-marker", "Go to Next Marker", "", 0, None, [this, &p]{
+        if (const Marker *m { p.nextMarker(p.framesToTicks(session.playhead())) })
+        {
+            session.locate(p.ticksToFrames(m->tick));
+            m_tracks.revealPlayhead();
+        }
+    }, [this, &p]{ return p.nextMarker(p.framesToTicks(session.playhead())) != nullptr; });
+    add("previous-marker", "Go to Previous Marker", "", 0, None, [this, &p]{
+        if (const Marker *m { p.previousMarker(p.framesToTicks(session.playhead())) })
+        {
+            session.locate(p.ticksToFrames(m->tick));
+            m_tracks.revealPlayhead();
+        }
+    }, [this, &p]{ return p.previousMarker(p.framesToTicks(session.playhead())) != nullptr; });
+    add("add-section", "Create Arrangement Marker", "", 0, None, [&p]{
+        p.addSection();
+        p.setGlobalLaneShown(LaneArrangement, true);
+        p.setGlobalTracksShown(true);
+    });
+
     /* Record */
     const auto canArm { [this]{ const Track *t { session.project.selectedTrack() }; return t && t->canRecord(); } };
     add("record", "Record", "R", KEY_R, None, [this]{ record(); }, [this]{ return !session.recording(); });
@@ -563,6 +611,19 @@ void MainWindow::addCommands()
         const std::string id { "count-in-" + std::to_string(bars) };
         add(id, std::to_string(bars) + (bars == 1 ? " Bar" : " Bars"), "", 0, None, [this, bars]{ session.setCountInBars(bars); });
         setChecked(id, [this, bars]{ return session.settings.countInBars == bars; }, true);
+    }
+
+    // Record › Overlapping MIDI Recordings (Logic's)
+    for (const auto &[id, title, overlap] : { std::tuple { "midi-overlap-merge", "Merge", MidiOverlap::Merge },
+                                              std::tuple { "midi-overlap-tracks", "Create Tracks", MidiOverlap::CreateTracks },
+                                              std::tuple { "midi-overlap-tracks-mute", "Create Tracks and Mute", MidiOverlap::CreateTracksAndMute },
+                                              std::tuple { "midi-overlap-replace", "Replace", MidiOverlap::Replace } })
+    {
+        add(id, title, "", 0, None, [this, overlap]{
+            session.settings.midiOverlap = overlap;
+            session.settings.save();
+        });
+        setChecked(id, [this, overlap]{ return session.settings.midiOverlap == overlap; }, true);
     }
 
     add("record-enable", "Record Enable Track", "", 0, None, [&p]{
@@ -588,7 +649,7 @@ void MainWindow::addCommands()
 
         // The first time there's no range yet: bars 1 to 5
         if (s.cycleEnd <= s.cycleStart)
-            p.setCycle(true, 0, int64_t(p.framesPerBar() * 4.0));
+            p.setCycle(true, 0, p.barFrame(4));
         else
             p.setCycle(!s.cycle, s.cycleStart, s.cycleEnd);
     });
@@ -613,6 +674,101 @@ void MainWindow::addCommands()
     add("toggle-inspector", "Show Inspector", "I", KEY_I, None, [this]{ setPanels(m_libraryShown, !m_inspectorShown, m_quickHelpShown, m_toolbarShown); });
     add("toggle-quick-help", "Show Quick Help", "?", KEY_SLASH, ShiftKey, [this]{ setPanels(m_libraryShown, m_inspectorShown, !m_quickHelpShown, m_toolbarShown); });
     add("toggle-toolbar", "Show Toolbar", "⌃⌥T", KEY_T, Cmd | AltKey, [this]{ setPanels(m_libraryShown, m_inspectorShown, m_quickHelpShown, !m_toolbarShown); });
+
+    /* The groove track (Logic's): any track's timing, followed by the tracks that match it */
+    add("groove-track", "Groove Track", "", 0, None, [&p]{
+        if (const Track *t { p.selectedTrack() })
+            p.setGrooveTrack(t->groove ? 0 : t->id);
+    }, [&p]{ const Track *t { p.selectedTrack() }; return t && !t->aux(); });
+    setChecked("groove-track", [&p]{ const Track *t { p.selectedTrack() }; return t && t->groove; });
+    add("match-groove", "Match Groove Track", "", 0, None, [&p]{
+        if (const Track *t { p.selectedTrack() })
+            p.setMatchGroove(t->id, !t->matchGroove);
+    }, [&p]{
+        const Track *t { p.selectedTrack() };
+        return t && !t->aux() && !t->groove && std::any_of(p.tracks().begin(), p.tracks().end(), [](const Track &x){ return x.groove; });
+    });
+    setChecked("match-groove", [&p]{ const Track *t { p.selectedTrack() }; return t && t->matchGroove; });
+
+    /* Flex (Logic's Flex Time and Flex Pitch) */
+    add("toggle-flex", "Show Flex Pitch/Time", "⌃F", KEY_F, Cmd, [&p]{ p.setFlexView(!p.flexView()); });
+
+    // The selected audio regions (those of the selected track if none is)
+    const auto audioRegions { [&p]{
+        std::vector<uint64_t> ids;
+
+        for (const uint64_t id : p.selectedRegionIds())
+            if (const Region *r { p.findRegion(id) }; r && r->source && !r->takeFolder())
+                ids.push_back(id);
+
+        return ids;
+    } };
+
+    const auto hasAudio { [audioRegions]{ return !audioRegions().empty(); } };
+    add("slice-transients", "Slice at Transient Markers", "", 0, None, [&p, audioRegions]{ p.sliceAtTransients(audioRegions()); }, hasAudio);
+    // Smart Tempo (Logic's region shortcut menu › Tempo)
+    add("apply-region-tempo", "Apply Region Tempo to Project Tempo", "", 0, None, [this, &p, audioRegions]{
+        const auto ids { audioRegions() };
+
+        if (!ids.empty() && !p.applyRegionTempo(ids.front()))
+            alert("The region has no tempo.", "Smart Tempo didn’t find a steady beat in its audio. Set its Tempo in the Region inspector.");
+    }, [audioRegions]{ return audioRegions().size() == 1; });
+    add("apply-project-tempo", "Apply Project Tempo to Region", "", 0, None, [&p, audioRegions]{ p.applyProjectTempoToRegions(audioRegions()); }, hasAudio);
+    add("smart-tempo-editor", "Show Smart Tempo Editor", "", 0, None, [this]{
+        setEditorShown(true);
+        m_pianoRoll.setTab(PianoRoll::Tab::SmartTempo);
+    }, hasAudio);
+    add("flex-delete-all", "Delete All Flex Markers", "", 0, None, [&p, audioRegions]{
+        for (const uint64_t id : audioRegions())
+            p.deleteFlexMarkers(id, false);
+    }, hasAudio);
+    add("flex-delete-manual", "Delete Manually Created Flex Markers", "", 0, None, [&p, audioRegions]{
+        for (const uint64_t id : audioRegions())
+            p.deleteFlexMarkers(id, true);
+    }, hasAudio);
+    add("flex-midi", "Create MIDI Track from Flex Pitch Data", "", 0, None, [this, &p]{
+        const Track *t { p.selectedTrack() };
+
+        if (t && !p.createMidiFromFlexPitch(t->id))
+            alert("No notes were found on “" + t->name + "”.", "Flex Pitch finds the notes of monophonic audio: a voice, or an instrument playing one note at a time.");
+    }, [&p]{ const Track *t { p.selectedTrack() }; return t && t->kind == Track::Kind::Audio && !t->regions.empty(); });
+
+    // Flex Pitch: the selected regions' notes (all of them if none is selected) put on the nearest
+    // semitone, or back to how they were sung
+    const auto editNotes { [&p, audioRegions](const char *name, auto edit) {
+        bool pushed { false };
+
+        for (const uint64_t id : audioRegions())
+        {
+            const Region *r { p.findRegion(id) };
+            std::vector<FlexNote> notes { p.pitchNotes(*r, true) };
+            const bool any { std::any_of(notes.begin(), notes.end(), [](const FlexNote &n){ return n.selected; }) };
+
+            for (FlexNote &n : notes)
+                if (!any || n.selected)
+                    edit(n);
+
+            if (notes == p.pitchNotes(*r))
+                continue;
+
+            if (!pushed)
+                p.pushUndo(name);
+
+            pushed = true;
+            p.setPitchNotes(id, std::move(notes), false);
+        }
+    } };
+
+    add("flex-quantize-pitch", "Quantize Pitch", "", 0, None, [editNotes]{
+        editNotes("Quantize Pitch", [](FlexNote &n){ n.pitch = std::round(n.pitch + n.fine / 100.f); n.fine = 0.f; });
+    }, hasAudio);
+    add("flex-reset-pitch", "Set to Original Pitch", "", 0, None, [editNotes]{
+        editNotes("Set to Original Pitch", [](FlexNote &n){ const bool sel { n.selected }; n = { n.start, n.end, n.detected, n.detected }; n.selected = sel; });
+    }, hasAudio);
+
+    // Varispeed (Logic's control bar): the whole project faster or slower
+    add("toggle-varispeed", "Varispeed", "", 0, None, [&p]{ Varispeed v { p.varispeed() }; v.on = !v.on; p.setVarispeed(v); });
+    setChecked("toggle-varispeed", [&p]{ return p.varispeed().on; });
 
     /* Mix: automation (like Logic's) */
     add("toggle-automation", "Show Automation", "A", KEY_A, None, [&p]{ p.setAutoView(!p.autoView()); });
@@ -1152,12 +1308,18 @@ void MainWindow::buildMenuBar()
     const std::vector<std::pair<std::string, std::vector<std::string>>> menus {
         { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "project-settings", "settings", "-", "close" } },
         { "Edit", { "undo", "redo", "undo-history", "delete-undo-history", "-", "cut", "copy", "paste", "delete", "select-all", "-", "split", "join", "repeat", "loop", "mute-regions", "-", "tool-menu", "-",
-                    "quantize", "transpose-up", "transpose-down", "octave-up", "octave-down" } },
+                    "quantize", "transpose-up", "transpose-down", "octave-up", "octave-down", "-",
+                    "toggle-flex", ">Flex:slice-transients,flex-delete-all,flex-delete-manual,-,flex-quantize-pitch,flex-reset-pitch,-,flex-midi",
+                    ">Tempo:apply-region-tempo,apply-project-tempo,smart-tempo-editor" } },
         { "Track", { "new-track", "new-audio-track", "new-instrument-track", "duplicate-track", "duplicate-track-content", "-", "rename-track", "track-color", "track-icon", "delete-track", "-",
                      "create-stack", "create-folder-stack", "create-summing-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-",
+                     "groove-track", "match-groove", "-",
+                     ">Global Tracks:global-tracks,global-arrangement,global-marker,global-signature,global-tempo", "add-section", "-",
                      "track-plugin", "-", "track-up", "track-down" } },
-        { "Navigate", { "play", "return", "rewind", "forward", "-", "cycle", "cycle-regions" } },
+        { "Navigate", { "play", "return", "rewind", "forward", "-", "create-marker", "previous-marker", "next-marker", "-",
+                        "cycle", "cycle-regions", "-", "toggle-varispeed" } },
         { "Record", { "record", "-", "metronome", "count-in", ">Count-in Length:count-in-1,count-in-2,count-in-3,count-in-4", "-",
+                      ">Overlapping MIDI Recordings:midi-overlap-merge,midi-overlap-tracks,midi-overlap-tracks-mute,midi-overlap-replace", "-",
                       "record-enable", "input-monitoring", "-", "recording-settings", "audio-settings", "midi-settings" } },
         { "Mix", { "toggle-automation", "auto-next", "-", ">Automation Mode:auto-mode-off,auto-mode-read,auto-mode-touch,auto-mode-latch,auto-mode-write",
                    ">Set All Tracks to:auto-all-off,auto-all-read,auto-all-touch,auto-all-latch", "-", "auto-display-off", "auto-lanes-toggle", "auto-lanes-used",
@@ -1232,7 +1394,12 @@ void MainWindow::buildMenuBar()
                 for (size_t start = 0; start <= rest.size(); )
                 {
                     const size_t comma { std::min(rest.find(',', start), rest.size()) };
-                    addItem(rest.substr(start, comma - start), sub.get());
+
+                    if (rest.substr(start, comma - start) == "-")
+                        m_menuObjects.emplace_back(HNDivider::Make("", sub.get()));
+                    else
+                        addItem(rest.substr(start, comma - start), sub.get());
+
                     start = comma + 1;
                 }
 
@@ -1327,6 +1494,8 @@ void MainWindow::updateMenuBar()
             action->setTitle(m_mixer.visible() ? "Hide Mixer" : "Show Mixer");
         else if (id == "toggle-automation")
             action->setTitle(session.project.autoView() ? "Hide Automation" : "Show Automation");
+        else if (id == "toggle-flex")
+            action->setTitle(session.project.flexView() ? "Hide Flex Pitch/Time" : "Show Flex Pitch/Time");
         else if (id == "toggle-editor")
             action->setTitle(m_pianoRoll.visible() ? "Hide Editor" : "Show Editor");
         else if (id == "musical-typing")
@@ -1381,9 +1550,30 @@ std::vector<MenuItem> MainWindow::commandItems(const std::vector<std::string> &i
             continue;
         }
 
+        // A submenu: ">Title:id,id…"
+        if (id[0] == '>')
+        {
+            const size_t colon { id.find(':') };
+            std::vector<std::string> sub;
+
+            for (size_t start = colon + 1; start <= id.size(); )
+            {
+                const size_t comma { std::min(id.find(',', start), id.size()) };
+                sub.push_back(id.substr(start, comma - start));
+                start = comma + 1;
+            }
+
+            MenuItem item { id.substr(1, colon - 1), {} };
+            item.submenu = commandItems(sub);
+            item.enabled = std::any_of(item.submenu.begin(), item.submenu.end(), [](const MenuItem &x){ return x.enabled && !x.title.empty(); });
+            items.push_back(std::move(item));
+            continue;
+        }
+
         const auto &c { m_commands[id] };
-        const std::string title { id == "toggle-automation" && session.project.autoView() ? "Hide Automation" : c.title };
-        items.push_back({ title, [this, id]{ command(id); }, !c.enabled || c.enabled() });
+        const std::string title { id == "toggle-automation" && session.project.autoView() ? "Hide Automation" :
+                                  id == "toggle-flex" && session.project.flexView() ? "Hide Flex Pitch/Time" : c.title };
+        items.push_back({ title, [this, id]{ command(id); }, !c.enabled || c.enabled(), c.checked && c.checked() });
     }
 
     return items;
@@ -1547,7 +1737,35 @@ std::vector<MenuItem> MainWindow::trackIconItems()
 std::vector<std::string> MainWindow::contextMenu(bool region)
 {
     if (region)
-        return { "open-piano-roll", "-", "cut", "copy", "paste", "delete", "-", "split", "join", "repeat", "loop", "mute-regions", "-", "cycle-regions" };
+    {
+        std::vector<std::string> ids { "open-piano-roll", "-", "cut", "copy", "paste", "delete", "-", "split", "join", "repeat", "loop", "mute-regions", "-", "cycle-regions" };
+        Track *t {};
+
+        // Audio: Smart Tempo's
+        if (std::ranges::any_of(session.project.selectedRegionIds(), [this](uint64_t id){
+                const Region *r { session.project.findRegion(id) };
+                return r && r->source && !r->takeFolder(); }))
+        {
+            ids.push_back("-");
+            ids.push_back(">Tempo:apply-region-tempo,apply-project-tempo,smart-tempo-editor");
+        }
+
+        // Flexed audio: Logic's Flex items too
+        for (const uint64_t id : session.project.selectedRegionIds())
+            if (const Region *r { session.project.findRegion(id, &t) }; r && t && Project::Flexed(*t, *r))
+            {
+                for (const char *x : { "-", "slice-transients", "flex-delete-all", "flex-delete-manual" })
+                    ids.push_back(x);
+
+                if (t->flexMode == FlexMode::Pitch)
+                    for (const char *x : { "-", "flex-quantize-pitch", "flex-reset-pitch", "flex-midi" })
+                        ids.push_back(x);
+
+                break;
+            }
+
+        return ids;
+    }
 
     const Track *t { session.project.track(session.workspaceTarget.trackId) };
 
@@ -2256,21 +2474,25 @@ void MainWindow::importFiles(const std::vector<fs::path> &files, uint64_t trackI
     struct Result
     {
         std::vector<std::shared_ptr<Source>> sources;
+        std::vector<TempoAnalysis> tempos; ///< Each source's, as Smart Tempo finds it
         std::string errors;
     };
 
     auto result { std::make_shared<Result>() };
-    const int rate { session.project.sampleRate() };
+    const int rate { session.project.sampleRate() }, beatsPerBar { session.project.state().sigNum };
     m_status = files.size() == 1 ? "Importing " + files.front().filename().string() + "…" : "Importing " + std::to_string(files.size()) + " files…";
     updateTitle();
 
-    m_worker.run([result, files, rate]{
+    m_worker.run([result, files, rate, beatsPerBar]{
         for (const auto &file : files)
         {
             std::string error;
 
             if (auto source { Source::Load(file, rate, error) })
+            {
+                result->tempos.push_back(DetectTempo(*source, beatsPerBar));
                 result->sources.emplace_back(std::move(source));
+            }
             else
                 result->errors += (result->errors.empty() ? "" : "\n") + file.filename().string() + ": " + error;
         }
@@ -2279,8 +2501,9 @@ void MainWindow::importFiles(const std::vector<fs::path> &files, uint64_t trackI
         int64_t at { std::max<int64_t>(0, frame) };
         bool first { true };
 
-        for (const auto &source : result->sources)
+        for (size_t i = 0; i < result->sources.size(); i++)
         {
+            const auto &source { result->sources[i] };
             uint64_t track { trackId };
 
             // Without a track (or if it's gone meanwhile, or it's an aux): a new one for each file, all at the same place
@@ -2296,10 +2519,14 @@ void MainWindow::importFiles(const std::vector<fs::path> &files, uint64_t trackI
             if (!onTrack)
                 track = p.addTrack(source->name).id;
 
-            p.addRegion(track, source, at);
+            const uint64_t region { p.addRegion(track, source, at) };
 
-            if (onTrack)
-                at += source->frames;
+            // Smart Tempo: the project's tempo mode (Adapt: the project takes the file's tempo)
+            if (region)
+                p.smartTempoImport(region, result->tempos[i]);
+
+            if (const Region *r { p.findRegion(region) }; onTrack)
+                at = r ? r->end() : at + source->frames;
         }
 
         if (!result->errors.empty())
@@ -2332,7 +2559,7 @@ void MainWindow::bounce()
 
         struct Result { std::string error; bool ok { false }; };
         auto result { std::make_shared<Result>() };
-        std::shared_ptr<MixSnapshot> snapshot { session.project.makeSnapshot() };
+        std::shared_ptr<MixSnapshot> snapshot { session.project.makeSnapshot(true) };
         DetachParams(*snapshot);
         m_status = "Bouncing…";
         updateTitle();

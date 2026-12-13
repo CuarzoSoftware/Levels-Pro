@@ -20,8 +20,10 @@ namespace LV
  *
  * MIDI regions: Mute, Loop, Quantize, Q-Swing, Transpose, Velocity, and under More Q-Strength,
  * Q-Range, Q-Flam, Dynamics, Gate Time, Delay. Audio regions: Mute, Loop, Gain, Reverse, Fade In,
- * its Curve, Fade Out, its Type and Curve, and under More Delay. Then for both Color, Position,
- * Length and Lock Time Position.
+ * its Curve, Fade Out, its Type and Curve, and under More Delay. On a track with Flex, Flex too
+ * and, flexed, Quantize and Q-Swing (Q-Strength and Q-Range under More), with Flex Pitch's Pitch
+ * Correction, Scale Quantize and Key. Audio regions also show their Tempo (Smart Tempo's, set by
+ * dragging) and, with Flex, Flex & Follow. Then for both Color, Position, Length and Lock Time Position.
  */
 class RegionInspector final : public Canvas
 {
@@ -50,6 +52,8 @@ private:
         int64_t min { 0 }, max { 0 }, reset { 0 };
         double perPoint { 1.0 };                               ///< Numbers: how much a point of dragging changes them
         std::vector<std::string> items;                        ///< Menus
+        /// Set through the project (instead of set): the regions, the value, whether it's an undo step
+        std::function<void(const std::vector<uint64_t> &, int64_t, bool)> apply;
     };
 
     void rebuild() noexcept;

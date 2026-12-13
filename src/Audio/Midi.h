@@ -22,7 +22,22 @@ struct Note
     uint8_t velocity { 100 };  ///< 1 … 127
     bool selected { false };
 
+    /* Matching the groove track: edited by hand where the groove plays it (the Piano Roll with
+       Flex shown), from there. Its own start and length stay as they were: the original. */
+    int64_t grooveShift { 0 };  ///< Ticks after where the groove puts it
+    int64_t grooveExtend { 0 }; ///< Ticks longer than its own length
+
     int64_t end() const noexcept { return start + length; }
+};
+
+/// What a MIDI recording over MIDI regions already on its track does (Logic's Record › Overlapping
+/// MIDI Recordings, plus its Replace mode).
+enum class MidiOverlap : uint8_t
+{
+    Merge,               ///< Its notes join theirs, in one region (e.g. the bass, then the chords)
+    CreateTracks,        ///< On a new track below (the same instrument and plug-ins)
+    CreateTracksAndMute, ///< On a new track below, and the regions it was recorded over muted
+    Replace              ///< What it covers is cut away
 };
 
 /// A note starting or stopping, @p offset frames into the block being rendered.

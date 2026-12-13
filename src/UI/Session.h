@@ -215,12 +215,20 @@ public:
     /// Frames between the grid lines at the current zoom: sixteenths, beats, bars or groups of bars.
     double gridStep() const noexcept;
 
+    /// The grid at the current zoom, in ticks: a sixteenth, a beat, or (negative) so many bars.
+    int64_t gridTicks() const noexcept;
+
     /// @p frame moved to the closest grid line, if snapping is on (and Ctrl isn't held).
     int64_t snapFrame(int64_t frame) const noexcept;
+
+    /// @p frame moved to the closest line of a grid of @p step ticks (negative: bars) from each
+    /// bar's start, bars where the time map puts them.
+    int64_t snapTicks(int64_t frame, int64_t step) const noexcept;
 
     /// @p frame of an automation point added or moved: on Snap Automation's grid plus its offset,
     /// if it's on (Settings › Automation; Ctrl moves freely), else as it is.
     int64_t snapAutoFrame(int64_t frame) const noexcept;
+    int64_t autoGridTicks() const noexcept; ///< Snap Automation's grid in ticks (negative: bars)
 
     /// Snap Automation's grid (frames): the zoom's, a bar, or a note value.
     double autoGridStep() const noexcept;

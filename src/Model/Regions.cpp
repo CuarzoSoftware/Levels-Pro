@@ -2,56 +2,11 @@
 #include <Audio/AudioFile.h>
 #include <cmath>
 #include <map>
-#include <mutex>
 #include <unordered_set>
 
 using namespace LV;
 
 /* -------------------------------------------- Groove ------------------------------------------- */
-
-// Where an audio region's hits are (frames into its source): rises of the level, 50 ms apart at
-// least. Kept per source (sources never change).
-static std::vector<int64_t> SourceOnsets(const std::shared_ptr<const Source> &ptr, int rate)
-{
-    static std::mutex lock;
-    static std::map<const Source*, std::pair<std::weak_ptr<const Source>, std::vector<int64_t>>> cache;
-    std::lock_guard guard { lock };
-
-    for (auto it = cache.begin(); it != cache.end();)
-        it = it->second.first.expired() ? cache.erase(it) : std::next(it);
-
-    const Source &source { *ptr };
-
-    if (const auto it { cache.find(&source) }; it != cache.end() && !it->second.first.expired())
-        return it->second.second;
-
-    std::vector<int64_t> onsets;
-    const int hop { std::max(1, rate / 200) }; // 5 ms
-    const int64_t gap { rate / 20 };
-    const float *l { source.channel(0) }, *r { source.channel(1) };
-    float average { 0.f };
-    int64_t last { -gap };
-
-    for (int64_t at = 0; at + hop <= source.frames; at += hop)
-    {
-        float peak { 0.f };
-
-        for (int64_t i = at; i < at + hop; i++)
-            peak = std::max({ peak, std::abs(l[i]), std::abs(r[i]) });
-
-        // A hit: well above what came just before, and not too quiet (-30 dB)
-        if (peak > 0.0316f && peak > average * 2.f && at - last >= gap)
-        {
-            onsets.push_back(at);
-            last = at;
-        }
-
-        average = average * 0.8f + peak * 0.2f;
-    }
-
-    cache[&source] = { ptr, onsets };
-    return onsets;
-}
 
 Project::Groove Project::groove() const
 {
@@ -74,16 +29,28 @@ Project::Groove Project::groove() const
 
         if (r.midi)
         {
-            const int64_t from { framesToTicks(r.offset) }, to { framesToTicks(r.offset + r.length) };
+            int64_t from, to;
+            contentTicks(r, from, to);
 
             for (const Note &n : r.notes)
                 if (n.start >= from && n.start < to)
                     g.onsets.push_back(origin + n.start);
         }
         else if (r.source)
-            for (const int64_t at : SourceOnsets(r.source, m_state.sampleRate))
-                if (at >= r.offset && at < r.offset + r.length)
+        {
+            // Its attacks: the transients Flex finds (found now the first time, then kept), where
+            // they play (flexed: Flex & Follow, its markers)
+            const std::vector<Transient> *transients { m_flexCache.transients(r.source, true) };
+            const Warp warp { regionWarp(*gt, r, true) };
+
+            for (const Transient &t : transients ? *transients : std::vector<Transient> {})
+            {
+                const int64_t at { warp.identity() ? t.frame : int64_t(std::llround(warp.dst(double(t.frame)))) };
+
+                if (t.strength >= TransientThreshold && at >= r.offset && at < r.offset + r.length)
                     g.onsets.push_back(framesToTicks(r.position - r.offset + at) + r.delay);
+            }
+        }
     }
 
     std::sort(g.onsets.begin(), g.onsets.end());
@@ -117,6 +84,76 @@ Project::Groove Project::groove() const
     return g;
 }
 
+int64_t Project::GrooveTick(int64_t tick, const Groove &groove) noexcept
+{
+    constexpr int64_t Sixteenth { Ppq / 4 };
+    const auto &onsets { groove.onsets };
+    const int64_t grid { int64_t(std::llround(double(tick) / double(Sixteenth))) * Sixteenth };
+    auto it { std::lower_bound(onsets.begin(), onsets.end(), grid - Sixteenth / 2) };
+    int64_t target { INT64_MIN };
+
+    // A hit of the groove track near that grid point, the nearest one
+    for (; it != onsets.end() && *it <= grid + Sixteenth / 2; ++it)
+        if (target == INT64_MIN || std::abs(*it - grid) < std::abs(target - grid))
+            target = *it;
+
+    // None there: where the groove plays that 16th of the bar, on average
+    if (target == INT64_MIN && !groove.slots.empty())
+    {
+        const int64_t barTicks { Sixteenth * int64_t(groove.slots.size()) };
+        const size_t slot { size_t(((grid % barTicks + barTicks) % barTicks) / Sixteenth) };
+
+        if (!std::isnan(groove.slots[slot]))
+            target = grid + int64_t(std::llround(groove.slots[slot]));
+    }
+
+    return target;
+}
+
+Project::NoteTime Project::grooveTime(const Track &track, const Region &region, const Note &note, const Groove &groove) const noexcept
+{
+    if (!matchesGroove(track) || groove.empty())
+        return { note.start, note.length };
+
+    const int64_t origin { framesToTicks(region.position - region.offset) };
+    const int64_t target { GrooveTick(origin + note.start, groove) };
+    const int64_t base { target == INT64_MIN ? note.start : target - origin };
+    return { base + note.grooveShift, std::max<int64_t>(1, note.length + note.grooveExtend) };
+}
+
+void Project::placeNote(const Track &track, const Region &region, Note &note, const Note &pressed, NoteTime time,
+                        const Groove &groove, bool flex) const noexcept
+{
+    time.length = std::max<int64_t>(1, time.length);
+
+    if (!matchesGroove(track) || groove.empty())
+    {
+        note.start = std::max<int64_t>(0, time.start);
+        note.length = time.length;
+        return;
+    }
+
+    if (flex)
+    {
+        // Where the groove plays it: its own timing (the original) stays
+        Note base { pressed };
+        base.grooveShift = base.grooveExtend = 0;
+        const NoteTime grooved { grooveTime(track, region, base, groove) };
+        note.start = pressed.start;
+        note.length = pressed.length;
+        note.grooveShift = time.start - grooved.start;
+        note.grooveExtend = time.length - pressed.length;
+        return;
+    }
+
+    // Its own timing, by as much (what was edited where the groove plays it stays edited)
+    const NoteTime was { grooveTime(track, region, pressed, groove) };
+    note.start = std::max<int64_t>(0, pressed.start + time.start - was.start);
+    note.length = std::max<int64_t>(1, pressed.length + time.length - was.length);
+    note.grooveShift = pressed.grooveShift;
+    note.grooveExtend = pressed.grooveExtend;
+}
+
 void Project::setGrooveTrack(uint64_t id)
 {
     const Track *t { track(id) };
@@ -146,7 +183,17 @@ void Project::setMatchGroove(uint64_t id, bool match)
 
     pushUndo();
     t->matchGroove = match;
-    changed(Structure | Regions);
+
+    // Audio follows the groove through Flex (Logic's): turned on if it isn't
+    if (match && t->kind == Track::Kind::Audio && !t->flexActive())
+    {
+        t->flexOn = true;
+
+        if (t->flexMode == FlexMode::Off)
+            t->flexMode = automaticFlexMode(*t);
+    }
+
+    changed(Structure | Regions | Flex);
 }
 
 /* ------------------------------------------- Quantize ------------------------------------------ */
@@ -202,35 +249,14 @@ std::vector<Note> Project::playedNotes(const Track &track, const Region &region,
         groove = &own;
     }
 
-    // Timing: the groove track's, or the region's Quantize
+    // Timing: the groove track's (as edited there), or the region's Quantize
     if (track.matchGroove && !track.groove && groove && !groove->empty())
     {
-        constexpr int64_t Sixteenth { Ppq / 4 };
-        const auto &onsets { groove->onsets };
-
         for (Note &n : notes)
         {
-            const int64_t at { origin + n.start };
-            const int64_t grid { int64_t(std::llround(double(at) / double(Sixteenth))) * Sixteenth };
-            auto it { std::lower_bound(onsets.begin(), onsets.end(), grid - Sixteenth / 2) };
-            int64_t target { INT64_MIN };
-
-            // A hit of the groove track near that grid point, the nearest one
-            for (; it != onsets.end() && *it <= grid + Sixteenth / 2; ++it)
-                if (target == INT64_MIN || std::abs(*it - grid) < std::abs(target - grid))
-                    target = *it;
-
-            if (target == INT64_MIN && !groove->slots.empty())
-            {
-                const int64_t barTicks { Sixteenth * int64_t(groove->slots.size()) };
-                const size_t slot { size_t(((grid % barTicks + barTicks) % barTicks) / Sixteenth) };
-
-                if (!std::isnan(groove->slots[slot]))
-                    target = grid + int64_t(std::llround(groove->slots[slot]));
-            }
-
-            if (target != INT64_MIN)
-                n.start = target - origin;
+            const NoteTime time { grooveTime(track, region, n, *groove) };
+            n.start = time.start;
+            n.length = time.length;
         }
     }
     else if (region.quantize > 0 && region.quantize < QuantizeGridCount)
@@ -436,8 +462,9 @@ int Project::joinRegions(const std::vector<uint64_t> &ids, std::string &error)
             for (const size_t i : which)
             {
                 const Region &r { t.regions[i] };
-                const int64_t from { framesToTicks(r.offset) }, to { framesToTicks(r.offset + r.length) };
-                const int64_t shift { framesToTicks(r.position - first.position) - from };
+                int64_t from, to;
+                contentTicks(r, from, to);
+                const int64_t shift { contentOrigin(r) - framesToTicks(first.position) };
 
                 for (Note n : r.notes)
                     if (n.start >= from && n.start < to)
@@ -575,7 +602,7 @@ void Project::slipRegions(const std::vector<uint64_t> &ids, int64_t frames)
             if (r.midi)
             {
                 // The notes move (a MIDI region's content has no end)
-                const int64_t ticks { framesToTicks(frames) };
+                const int64_t ticks { ticksBetween(r.position, r.position + frames) };
 
                 for (Note &n : r.notes)
                     n.start += ticks;
@@ -597,7 +624,9 @@ void Project::rotateRegions(const std::vector<uint64_t> &ids, int64_t ticks)
             if (!set.contains(r.id) || !r.midi)
                 continue;
 
-            const int64_t from { framesToTicks(r.offset) }, span { std::max<int64_t>(1, framesToTicks(r.length)) };
+            int64_t from, to;
+            contentTicks(r, from, to);
+            const int64_t span { std::max<int64_t>(1, to - from) };
 
             for (Note &n : r.notes)
                 if (n.start >= from && n.start < from + span)

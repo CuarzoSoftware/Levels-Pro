@@ -37,15 +37,20 @@ buttons, split by hairlines. Glyphs are `#D0D0D0`.
 A dark blue-gray display (`#24262E`, radius 6) in Logic's *Beats & Project* mode:
 
 ```
- 001  1  1  001 │ 120.0 │ 4/4
- BAR BEAT DIV TICK│ TEMPO │ TIME
+ 001  1  1  001 │ 120.0  │ 4/4
+ BAR BEAT DIV TICK│ AUTO ⌄ │ Cmaj
 ```
 
 - **Position**: bar, beat, division (sixteenths) and tick (240 per division, 960 per quarter).
   Leading zeros are dim (`#454955`). It follows the playhead.
+- **Project tempo mode** (Smart Tempo, Logic's), under the tempo: a pop-up of KEEP (dim), ADAPT
+  and AUTO. See [tracks-area.md](tracks-area.md#smart-tempo).
+- Position, tempo, time signature and key show what's in effect at the playhead (they change with
+  the global tracks' changes, see [tracks-area.md](tracks-area.md#global-tracks)); editing them
+  edits the change in effect.
 - **Tempo**: drag up or down (Shift: tenths), scroll, or double click to go back to 120.
-  From 20 to 400 bpm. Changing it moves nothing: regions are placed in samples, the grid moves
-  under them.
+  From 20 to 400 bpm. MIDI regions and audio with Flex & Follow keep their bars and beats (they
+  move and resize with it); other audio keeps its time, the grid moves under it.
 - **Time signature**: a click cycles through 4/4, 3/4, 2/4, 5/4, 6/8, 7/8, 12/8.
 - **Key**: under the time signature, like Logic's ("Cmaj"), instead of a caption. Set in
   File › Project Settings (⌥P).

@@ -15,7 +15,7 @@ namespace LV
 enum class Tool : uint8_t
 {
     Pointer, Pencil, Eraser, Text, Scissors, Join, Solo, Mute, Zoom, Fade, Gain,
-    AutoSelect, AutoCurve, Marquee, Slip, Rotate, Count
+    AutoSelect, AutoCurve, Marquee, Flex, Slip, Rotate, Count
 };
 
 inline constexpr int ToolCount { int(Tool::Count) };

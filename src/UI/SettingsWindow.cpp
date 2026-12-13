@@ -100,6 +100,17 @@ void SettingsView::setDelay(int samples) noexcept
     redraw();
 }
 
+static const char *MidiOverlapName(MidiOverlap overlap) noexcept
+{
+    switch (overlap)
+    {
+    case MidiOverlap::CreateTracks: return "Create Tracks";
+    case MidiOverlap::CreateTracksAndMute: return "Create Tracks and Mute";
+    case MidiOverlap::Replace: return "Replace";
+    default: return "Merge";
+    }
+}
+
 SettingsView::Rects SettingsView::rects(const SkSize &s) const noexcept
 {
     Rects r;
@@ -130,6 +141,7 @@ SettingsView::Rects SettingsView::rects(const SkSize &s) const noexcept
     r.countIn = SkRect::MakeXYWH(ControlLeft, y + 30.f + RowStep * 3.f + 30.f, 78.f, 24.f);
     r.countInBars = SkRect::MakeXYWH(ControlLeft + 82.f, y + 30.f + RowStep * 3.f + 30.f, 100.f, 24.f);
     r.overlapping = SkRect::MakeXYWH(ControlLeft, r.countIn.bottom() + 42.f, 190.f, 24.f);
+    r.overlappingMidi = SkRect::MakeXYWH(ControlLeft, r.overlapping.bottom() + 42.f, 190.f, 24.f);
 
     // General
     r.rightButton = SkRect::MakeXYWH(ControlLeft, y + 30.f, 230.f, 24.f);
@@ -478,6 +490,10 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
         DrawText(c, "Overlapping Audio Recordings", 24.f, r.overlapping.top() - 12.f, bold, Text);
         rowLabel("Cycle On or Off:", r.overlapping);
         DrawPopup(c, r.overlapping, st.takeFolders ? "Create Take Folders" : "Replace");
+
+        DrawText(c, "Overlapping MIDI Recordings", 24.f, r.overlappingMidi.top() - 12.f, bold, Text);
+        rowLabel("Cycle On or Off:", r.overlappingMidi);
+        DrawPopup(c, r.overlappingMidi, MidiOverlapName(st.midiOverlap));
     }
 }
 
@@ -675,6 +691,19 @@ void SettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
             }, true, st.takeFolders == folders });
 
         showMenu(items, r.overlapping);
+    }
+    else if (in(r.overlappingMidi) && showMenu)
+    {
+        std::vector<MenuItem> items;
+
+        for (const MidiOverlap overlap : { MidiOverlap::Merge, MidiOverlap::CreateTracks, MidiOverlap::CreateTracksAndMute, MidiOverlap::Replace })
+            items.push_back({ MidiOverlapName(overlap), [this, overlap]{
+                m_session.settings.midiOverlap = overlap;
+                m_session.settings.save();
+                redraw();
+            }, true, st.midiOverlap == overlap });
+
+        showMenu(items, r.overlappingMidi);
     }
     else if (in(r.countIn))
     {

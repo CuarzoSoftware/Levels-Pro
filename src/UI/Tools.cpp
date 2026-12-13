@@ -36,6 +36,8 @@ static const ToolInfo Infos[ToolCount] {
     { "Automation Select Tool", "U", KEY_U, false, "Drag over automation to select its points; click a line to select it." },
     { "Automation Curve Tool", "W", KEY_W, false, "Drag an automation line to bend it. Option-click it to make it stepped, or back." },
     { "Marquee Tool", "R", KEY_R, false, "Drag across tracks to select a range of time. Delete removes it, the Pointer splits the regions at its edges." },
+    { "Flex Tool", "X", KEY_X, false, "Drag an audio region's waveform to stretch it with a flex marker, without showing Flex first (Flex goes on for its track). "
+                                     "Upper half: a marker on the transient there; lower half: markers on it and the transients around it." },
     { "Slip Tool", "", 0, false, "Drag a region to move what it plays inside it, without moving the region." },
     { "Rotate Tool", "", 0, false, "Drag a MIDI region to move its notes inside it: what goes past one end comes back at the other." },
 };
@@ -255,6 +257,13 @@ void ToolGlyph(const Pen &pen, Tool tool)
         pen.line(3, 12, 9.5f, 12, 1.4f);
         pen.line(14.5f, 12, 21, 12, 1.4f);
         break;
+    case Tool::Flex:
+        // A flex marker (a line with its handle) and the audio squeezed on one side, stretched on the other
+        pen.line(12, 6, 12, 21, 1.6f);
+        pen.fill(Poly({ { 8.5f, 3.f }, { 15.5f, 3.f }, { 12.f, 7.5f } }));
+        pen.fill(Poly({ { 3.f, 9.f }, { 9.5f, 13.5f }, { 3.f, 18.f } }));
+        pen.fill(Poly({ { 21.f, 9.f }, { 14.5f, 13.5f }, { 21.f, 18.f } }));
+        break;
     case Tool::Slip:
         pen.line(4, 5, 4, 19, 1.6f);
         pen.line(20, 5, 20, 19, 1.6f);
@@ -382,7 +391,8 @@ CZCursorShape LV::ToolCursorShape(Tool tool) noexcept
     case Tool::Join:      return CZCursorShape::Copy;
     case Tool::Gain:      return CZCursorShape::ResizeRow;
     case Tool::Slip:
-    case Tool::Rotate:    return CZCursorShape::ResizeColumn;
+    case Tool::Rotate:
+    case Tool::Flex:      return CZCursorShape::ResizeColumn;
     default:              return CZCursorShape::Default;
     }
 }

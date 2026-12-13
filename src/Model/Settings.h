@@ -43,6 +43,9 @@ struct Settings
     /// Overlapping audio recordings (and cycle recording): take folders (Logic's Create Take
     /// Folders), or the new recording replaces what it covers.
     bool takeFolders { true };
+    /// Overlapping MIDI recordings: merged in the regions already there (Logic's default),
+    /// on new tracks, or replacing what they cover.
+    MidiOverlap midiOverlap { MidiOverlap::Merge };
 
     /* Record menu, control bar */
     bool countIn { false };      ///< Count in before recording

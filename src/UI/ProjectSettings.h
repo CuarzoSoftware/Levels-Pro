@@ -14,11 +14,11 @@ namespace LV
 
 /**
  * @brief The Project Settings window's content, like Logic's (File › Project Settings…, ⌥P): a
- *        toolbar of panes, General and Audio, with the project's properties. Unlike the Settings
+ *        toolbar of panes, General, Smart Tempo and Audio, with the project's properties. Unlike the Settings
  *        window's, these are saved with the project, and changing them is an undo step (but the
  *        tempo and the time signature, as in the LCD).
  *
- * [            (≡) General   (speaker) Audio             ]
+ * [       (≡) General   (♩) Smart Tempo   (speaker) Audio       ]
  *
  *        Tempo: [⌄ 120.0 ⌃] bpm            Sample Rate: [48 kHz      ⌃⌄]
  * Time Signature: [4 ⌃⌄] / [4 ⌃⌄]      Playback Volume: ----o---- [0.0] dB
@@ -31,7 +31,7 @@ namespace LV
 class ProjectSettingsView final : public Canvas
 {
 public:
-    enum class Pane { General, Audio };
+    enum class Pane { General, SmartTempo, Audio };
 
     ProjectSettingsView(Session &session, CZ::AKNode *parent) noexcept;
 
@@ -49,7 +49,8 @@ protected:
 private:
     struct Rects
     {
-        SkRect general, audio;                                                 // The toolbar
+        SkRect general, smartTempo, audio;                                     // The toolbar
+        SkRect tempoMode, follow;                                              // Smart Tempo
         SkRect tempo, tempoDown, tempoUp, sigNum, sigDen, keyRoot, keyMode;    // General
         SkRect end, endDown, endUp;
         SkRect rate, volume, volumeValue;                                      // Audio

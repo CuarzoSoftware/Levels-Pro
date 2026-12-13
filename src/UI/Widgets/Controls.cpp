@@ -261,6 +261,17 @@ static void DrawIcon(SkCanvas &c, Button::Icon icon, float cx, float cy, SkColor
         c.drawLine(cx - 5.f, cy, cx + 5.f, cy, stroke);
         c.drawLine(cx, cy - 5.f, cx, cy + 5.f, stroke);
         break;
+    case Button::Icon::GlobalTracks:
+    {
+        // Logic's Global Tracks: lanes stacked over the tracks (a ruler-like strip and two lanes)
+        SkPaint thin { stroke };
+        thin.setStrokeWidth(1.3f);
+        c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(cx - 8.f, cy - 6.f, 16.f, 12.f), 2.f, 2.f), thin);
+        c.drawLine(cx - 8.f, cy - 2.f, cx + 8.f, cy - 2.f, thin);
+        c.drawLine(cx - 8.f, cy + 2.f, cx + 8.f, cy + 2.f, thin);
+        c.drawRect(SkRect::MakeXYWH(cx - 5.f, cy - 5.f, 6.f, 2.f), fill);
+        break;
+    }
     case Button::Icon::Tracks:
         for (int i = -1; i <= 1; i++)
             c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(cx - 7.f + float(i + 1) * 2.f, cy + float(i) * 5.f - 1.5f, 10.f, 3.f), 1.f, 1.f), fill);
@@ -372,9 +383,26 @@ static void DrawIcon(SkCanvas &c, Button::Icon icon, float cx, float cy, SkColor
 
         break;
     }
+    case Button::Icon::Flex:
+    {
+        // Logic's Flex: a bow tie (time squeezed and stretched around a marker), the marker through it
+        SkPathBuilder tie;
+        tie.moveTo(cx - 7.5f, cy - 5.5f); tie.lineTo(cx - 1.f, cy); tie.lineTo(cx - 7.5f, cy + 5.5f); tie.close();
+        tie.moveTo(cx + 7.5f, cy - 5.5f); tie.lineTo(cx + 1.f, cy); tie.lineTo(cx + 7.5f, cy + 5.5f); tie.close();
+        c.drawPath(tie.detach(), fill);
+        SkPaint thin { stroke };
+        thin.setStrokeWidth(1.3f);
+        c.drawLine(cx, cy - 7.f, cx, cy + 7.f, thin);
+        break;
+    }
     case Button::Icon::None:
         break;
     }
+}
+
+void DrawFlexIcon(SkCanvas &c, float cx, float cy, SkColor color)
+{
+    DrawIcon(c, Button::Icon::Flex, cx, cy, color);
 }
 
 void Button::Glyph::draw(SkCanvas &c, const SkSize &s)
@@ -399,6 +427,12 @@ void Button::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 void Button::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     AKRoundSolidColor::pointerButtonEvent(e);
+
+    if (e.button == BTN_RIGHT && e.pressed && m_enabled && onRightPress)
+    {
+        onRightPress(e);
+        return;
+    }
 
     if (e.button != BTN_LEFT || !m_enabled)
         return;
