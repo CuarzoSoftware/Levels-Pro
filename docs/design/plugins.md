@@ -58,8 +58,26 @@ Plug-ins are looked for when the app starts, in `$CLAP_PATH`, `~/.clap`, `/usr/l
 
 ## The plug-in window
 
-Titled `<plug-in> - <track>`. A bar with **Bypass** (yellow while bypassed), the number of
-parameters and, for a plug-in with a Kay interface, **Controls** (Logic's View menu, shortened).
+Titled `<plug-in> - <track>`. A bar with **Bypass** (yellow while bypassed), Logic's settings
+controls, the number of parameters and, for a plug-in with a Kay interface, **Controls** (Logic's
+View menu, shortened).
+
+```
+ [Bypass] ‹ › [Warm Room          ⌄]               48 parameters [Controls]
+```
+
+The settings popup shows the setting loaded last ("Default" until one is). ‹ and › load the
+previous and next saved setting. Its menu, like Logic's Settings menu:
+
+- Next Setting, Previous Setting
+- Copy Setting, Paste Setting (between windows of the same plug-in)
+- Save Setting (over the loaded one), Save Setting As… (asks for a name), Delete Setting
+- Save Setting as Default (new instances of the plug-in start with it), Recall Default Setting
+- The saved settings, the loaded one checked
+
+Settings are files in `~/.local/share/levels-pro/Plug-In Settings/<plug-in id>/` (see
+[../architecture.md](../architecture.md#presets)). Software instruments' windows have them too,
+for built-in instruments under `levels.synth` and `levels.drums`.
 Under it the plug-in's interface, at the size it asks for (fixed unless it says it can be
 resized), or, with Controls on or for every other plug-in, one row per parameter:
 

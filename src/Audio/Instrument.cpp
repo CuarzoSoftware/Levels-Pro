@@ -370,6 +370,9 @@ public:
     bool idle() override { return m_plugin->idle(); }
     uint32_t latency() const noexcept override { return m_plugin->latency(); }
     std::shared_ptr<PluginInstance> plugin() const noexcept override { return m_plugin; }
+    size_t outputPorts() const noexcept override { return std::max<size_t>(m_plugin->outputPorts(), 1); }
+    std::string outputName(size_t port) const override { return port < m_plugin->outputPorts() ? m_plugin->outputName(port) : Instrument::outputName(port); }
+    const float *output(size_t port, int channel) const noexcept override { return m_plugin->output(port, channel); }
 
 protected:
     void process(const NoteEvent *events, int count, float *left, float *right, int frames) noexcept override

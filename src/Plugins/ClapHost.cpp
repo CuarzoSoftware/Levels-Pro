@@ -522,6 +522,7 @@ std::shared_ptr<PluginInstance> PluginInstance::Create(const std::string &path, 
                 info.channel_count = 0;
 
             Port port;
+            port.name = info.name[0] ? std::string(info.name, strnlen(info.name, sizeof(info.name))) : "Output " + std::to_string(i + 1);
             port.channels = std::min<uint32_t>(info.channel_count, 32);
             port.data.assign(port.channels, std::vector<float>(MaxBlock, 0.f));
 
@@ -828,12 +829,22 @@ void PluginInstance::delay(float *left, float *right, int frames, bool output) n
     m_ringWrite = (m_ringWrite + size_t(frames)) & mask;
 }
 
+const float *PluginInstance::output(size_t port, int channel) const noexcept
+{
+    if (!m_played || port == 0 || port >= std::min<size_t>(m_outputs.size(), 16) || m_outputs[port].channels == 0)
+        return nullptr;
+
+    const Port &p { m_outputs[port] };
+    return p.data[std::min<size_t>(size_t(std::max(channel, 0)), p.channels - 1)].data();
+}
+
 void PluginInstance::process(float *left, float *right, int frames, const NoteEvent *notes, int noteCount,
                              const uint8_t (*midi)[3], int midiCount) noexcept
 {
     // Not while the main thread has it (restart()): the audio passes through
     m_busy.store(true);
     struct Done { std::atomic<bool> &busy; ~Done() { busy.store(false, std::memory_order_release); } } done { m_busy };
+    m_played = false;
 
     if (m_owned.load() || !m_active || m_failed || frames <= 0 || frames > MaxBlock)
         return;
@@ -982,7 +993,7 @@ void PluginInstance::process(float *left, float *right, int frames, const NoteEv
         return true;
     };
 
-    constexpr size_t MaxPorts { 8 };
+    constexpr size_t MaxPorts { 16 };
     clap_audio_buffer_t inputs[MaxPorts] {}, outputs[MaxPorts] {};
     const size_t inCount { std::min(m_inputs.size(), MaxPorts) }, outCount { std::min(m_outputs.size(), MaxPorts) };
 
@@ -1014,6 +1025,15 @@ void PluginInstance::process(float *left, float *right, int frames, const NoteEv
 
     const Port &o { m_outputs.front() };
     const float *ol { o.data[0].data() }, *or_ { o.channels >= 2 ? o.data[1].data() : o.data[0].data() };
+
+    // The other output ports (a multi-output instrument's), kept for output(): cleaned the same way
+    for (size_t port = 1; port < outCount; port++)
+        for (auto &channel : m_outputs[port].data)
+            for (int i = 0; i < frames; i++)
+                if (!std::isfinite(channel[size_t(i)]))
+                    channel[size_t(i)] = 0.f;
+
+    m_played = true;
 
     // A plug-in gone wrong (NaN, infinity) is silenced instead of reaching the speakers
     for (int i = 0; i < frames; i++)

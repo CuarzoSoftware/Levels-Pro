@@ -5,6 +5,7 @@
 #include <Audio/Engine.h>
 #include <Core/Json.h>
 #include <Model/Project.h>
+#include <Model/Presets.h>
 #include <Audio/Flex.h>
 #include <Model/Settings.h>
 #include <cstdlib>
@@ -2484,6 +2485,244 @@ int main()
         CHECK(state.signatureChanges.size() == 1 && state.signatureChanges[0].num == 7 && state.signatureChanges[0].den == 8);
         CHECK(state.markers.size() == 4 && state.arrangement.size() == 3 && state.globalTracks); // The Intro's two markers copied with it
         CHECK(state.arrangement.size() == 3 && state.arrangement[0].name == "Intro");
+    }
+
+    /* Drummer: the generator plays every drummer's presets, in time, more when complex, louder when loud */
+    {
+        for (const DrummerInfo &d : Drummers())
+        {
+            CHECK(!d.presets.empty());
+
+            for (const auto &[name, params] : d.presets)
+            {
+                const auto notes { GenerateDrummer(d, params, 0, Ppq * 4 * 8, 4, 4, 7) };
+                CHECK(!notes.empty());
+                CHECK(std::is_sorted(notes.begin(), notes.end(), [](const Note &a, const Note &b){ return a.start < b.start; }));
+                CHECK(std::all_of(notes.begin(), notes.end(), [](const Note &n){ return n.start >= 0 && n.end() <= Ppq * 32 && n.velocity >= 1 && n.velocity <= 127; }));
+                // The same settings, the same notes
+                const auto again { GenerateDrummer(d, params, 0, Ppq * 4 * 8, 4, 4, 7) };
+                CHECK(again.size() == notes.size() && std::equal(notes.begin(), notes.end(), again.begin(),
+                      [](const Note &a, const Note &b){ return a.start == b.start && a.pitch == b.pitch && a.velocity == b.velocity; }));
+            }
+        }
+
+        const DrummerInfo &rock { *FindDrummer("mason") };
+        DrummerParams simple { rock.presets.front().second }, busy { simple };
+        simple.complexity = 0.f;
+        busy.complexity = 1.f;
+        busy.pattern[int(KitPiece::KickSnare)] = 4;
+        busy.pattern[int(KitPiece::HiHat)] = 4;
+        CHECK(GenerateDrummer(rock, busy, 0, Ppq * 64, 4, 4).size() > GenerateDrummer(rock, simple, 0, Ppq * 64, 4, 4).size() * 3 / 2);
+
+        DrummerParams soft { simple }, loud { simple };
+        soft.loudness = 0.f;
+        loud.loudness = 1.f;
+        const auto mean { [](const std::vector<Note> &n) { double s { 0 }; for (const Note &x : n) s += x.velocity; return n.empty() ? 0.0 : s / double(n.size()); } };
+        CHECK(mean(GenerateDrummer(rock, loud, 0, Ppq * 64, 4, 4)) > mean(GenerateDrummer(rock, soft, 0, Ppq * 64, 4, 4)) + 25.0);
+
+        // The backbeat: snares on 2 and 4 (a few ticks of feel and humanizing)
+        DrummerParams plain { simple };
+        plain.fills = 0.f;
+        plain.feel = 0.f;
+        int onBackbeat { 0 }, snares { 0 };
+        for (const Note &n : GenerateDrummer(rock, plain, 0, Ppq * 4 * 4, 4, 4))
+            if (n.pitch == 38)
+            {
+                snares++;
+                const int64_t inBar { n.start % (Ppq * 4) };
+                onBackbeat += std::abs(inBar - Ppq) < 20 || std::abs(inBar - Ppq * 3) < 20;
+            }
+        CHECK(snares >= 8 && onBackbeat >= 8);
+
+        // Fills: more of them with the Fills knob up, marked; none with it down
+        DrummerParams noFills { simple }, fills { simple };
+        noFills.fills = 0.f;
+        fills.fills = 1.f;
+        const auto countFills { [](const std::vector<Note> &n) { return std::count_if(n.begin(), n.end(), [](const Note &x){ return x.fill; }); } };
+        CHECK(countFills(GenerateDrummer(rock, noFills, 0, Ppq * 4 * 16, 4, 4)) == 0);
+        CHECK(countFills(GenerateDrummer(rock, fills, 0, Ppq * 4 * 16, 4, 4)) >= 8);
+
+        // Swing moves the 8th upbeats toward the triplet
+        DrummerParams straight { plain }, swung { plain };
+        swung.swing = 1.f;
+        const auto upbeats { [](const std::vector<Note> &n) { double s { 0 }; int c { 0 };
+            for (const Note &x : n) if (x.pitch == 42) { const int64_t b { x.start % Ppq }; if (b > Ppq / 3 && b < Ppq * 5 / 6) { s += double(b); c++; } }
+            return c ? s / c : 0.0; } };
+        CHECK(upbeats(GenerateDrummer(rock, swung, 0, Ppq * 16, 4, 4)) > upbeats(GenerateDrummer(rock, straight, 0, Ppq * 16, 4, 4)) + 100.0);
+
+        // Other meters, and a region starting mid-bar
+        CHECK(!GenerateDrummer(rock, simple, 0, Ppq * 3 * 4, 3, 4).empty());
+        CHECK(!GenerateDrummer(rock, simple, 0, Ppq * 6 * 4 / 2, 6, 8).empty());
+        const auto mid { GenerateDrummer(rock, plain, Ppq * 2, Ppq * 8, 4, 4) };
+        CHECK(!mid.empty() && mid.front().start >= 0);
+
+        // A Drummer track (the built-in kit without AudioBox Drums): a region with notes, generated
+        // again when its settings or length change, saved as its settings
+        Project p;
+        const uint64_t id { p.makeDrummerTrack(0, nullptr, "dex", error) };
+        const Track *t { p.track(id) };
+        CHECK(t && t->drummer == "dex" && t->regions.size() == 1 && t->regions[0].drummer && !t->regions[0].notes.empty());
+        const uint64_t rid { t->regions[0].id };
+        const size_t before { t->regions[0].notes.size() };
+        DrummerParams dp { t->regions[0].drummerParams };
+        dp.complexity = 1.f;
+        dp.pattern[int(KitPiece::HiHat)] = 4;
+        p.setDrummerParams(rid, dp);
+        CHECK(p.track(id)->regions[0].notes.size() > before);
+        p.undo();
+        CHECK(p.track(id)->regions[0].notes.size() == before);
+        p.setTrackDrummer(id, "walt");
+        CHECK(p.track(id)->drummer == "walt" && p.track(id)->name == "Walt" &&
+              std::any_of(p.track(id)->regions[0].notes.begin(), p.track(id)->regions[0].notes.end(), [](const Note &n){ return n.pitch == 51; }));
+        CHECK(p.save(dir / "drummer.levels", error));
+        ProjectState state;
+        std::vector<std::string> warnings;
+        CHECK(Project::ReadFile(dir / "drummer.levels", state, error, warnings));
+        CHECK(state.tracks.size() == 1 && state.tracks[0].drummer == "walt" && state.tracks[0].regions.size() == 1 &&
+              state.tracks[0].regions[0].drummer && state.tracks[0].regions[0].drummerParams == p.track(id)->regions[0].drummerParams);
+        Project q;
+        q.reset(std::move(state), dir / "drummer.levels");
+        CHECK(q.tracks().size() == 1 && q.tracks()[0].regions[0].notes.size() == p.track(id)->regions[0].notes.size());
+        q.convertDrummerToMidi(q.tracks()[0].regions[0].id);
+        CHECK(!q.tracks()[0].regions[0].drummer && !q.tracks()[0].regions[0].notes.empty());
+    }
+
+    /* A Drummer track with AudioBox Drums (Multi-Output): an aux for each of its outputs, in a summing stack */
+    {
+        PluginInfo multi;
+        std::string error;
+
+        for (const auto &f : FindClapFiles())
+            if (f.filename() == "audiobox-drums.clap")
+                for (const auto &info : ScanClapFile(f, error))
+                    if (info.id == "org.cuarzo.audiobox.drums.multi")
+                        multi = info;
+
+        if (multi.id.empty())
+            printf("AudioBox Drums isn't installed: multi-output Drummer checks skipped\n");
+        else
+        {
+            printf("Multi-output Drummer checks with %s (%s)\n", multi.name.c_str(), multi.path.c_str());
+
+            // Its kit where it's downloaded (these checks moved XDG_DATA_HOME away)
+            if (const char *home { getenv("HOME") }; home && !getenv("AUDIOBOX_DRUMS_SAMPLES"))
+                setenv("AUDIOBOX_DRUMS_SAMPLES", (std::string(home) + "/.local/share/audiobox/drskit").c_str(), 1);
+
+            Project p;
+            const uint64_t id { p.makeDrummerTrack(0, &multi, "mason", error) };
+            CHECK(id != 0 && error.empty());
+            const Track *t { p.track(id) };
+            CHECK(t && t->instrument.type == Instrument::Type::Clap && t->portBuses.size() == 10);
+
+            // Kick In … Room, after it, in a summing stack named Drums
+            int auxes { 0 };
+            uint64_t stack { t ? t->stack : 0 };
+            const Track *main { p.track(stack) };
+            CHECK(main && main->sum && main->name == "Drums");
+
+            for (const Track &x : p.tracks())
+                if (x.aux() && !x.sum && x.stack == stack)
+                    auxes++;
+
+            CHECK(auxes == 10);
+            CHECK(std::any_of(p.tracks().begin(), p.tracks().end(), [](const Track &x){ return x.name == "Snare Top"; }));
+
+            // It plays once its kit is loaded (from AudioBox's cache: it may take a moment)
+            const auto bounce = [&](float &peak) {
+                auto snap { p.makeSnapshot() };
+                DetachParams(*snap);
+                peak = 0.f;
+
+                if (!Bounce(*snap, 0, 48000 * 2, dir / "drummer-multi.wav", WavFormat::Float32, error))
+                    return false;
+
+                AudioData back;
+
+                if (!ReadAudioFile(dir / "drummer-multi.wav", back, error))
+                    return false;
+
+                for (const auto &ch : back.channels)
+                    for (float v : ch)
+                        peak = std::max(peak, std::abs(v));
+
+                return true;
+            };
+
+            float all { 0.f };
+
+            for (int i = 0; i < 40 && all < 1e-4f; i++)
+            {
+                CHECK(bounce(all));
+
+                if (all < 1e-4f)
+                    usleep(250000);
+            }
+
+            if (all < 1e-4f)
+                printf("AudioBox Drums' kit isn't downloaded: it played nothing (open it once to download it)\n");
+            else
+            {
+                // The auxes carry the close mics: muted, less comes out
+                for (const Track &x : p.tracks())
+                    if (x.aux() && !x.sum && x.stack == stack)
+                        p.setTrackMute(x.id, true);
+
+                float overheads { 0.f };
+                CHECK(bounce(overheads));
+                CHECK(overheads > 1e-4f && overheads < all);
+            }
+
+            // Saved and read back: the stack and the ports' buses are kept
+            CHECK(p.save(dir / "drummer-multi.levels", error));
+            ProjectState state;
+            std::vector<std::string> warnings;
+            CHECK(Project::ReadFile(dir / "drummer-multi.levels", state, error, warnings));
+            CHECK(std::any_of(state.tracks.begin(), state.tracks.end(), [](const Track &x){ return x.portBuses.size() == 10 && x.drummer == "mason"; }));
+            CHECK(std::count_if(state.tracks.begin(), state.tracks.end(), [](const Track &x){ return x.aux() && !x.sum; }) == 10);
+        }
+    }
+
+    /* Presets: plug-in settings, Drummer presets and patches, as files the Library and the menus list */
+    {
+        setenv("LEVELS_PRO_PRESETS", (dir / "presets").c_str(), 1);
+        CHECK(Presets::PluginSettings("org.example.eq").empty());
+        CHECK(Presets::SavePluginSetting("org.example.eq", "Bright Vocal", { 1, 2, 3, 250 }, error));
+        CHECK(Presets::SavePluginSetting("org.example.eq", "a/b", { 9 }, error));
+        const auto settings { Presets::PluginSettings("org.example.eq") };
+        CHECK(settings.size() == 2 && settings[0].name == "a-b" && settings[1].name == "Bright Vocal");
+        std::vector<uint8_t> state;
+        CHECK(Presets::ReadPluginSetting(settings[1].path, state, error) && state == std::vector<uint8_t>({ 1, 2, 3, 250 }));
+        CHECK(Presets::DefaultPluginState("org.example.eq").empty());
+        CHECK(Presets::SavePluginSetting("org.example.eq", "#default", { 7 }, error));
+        CHECK(Presets::DefaultPluginState("org.example.eq") == std::vector<uint8_t>({ 7 }) && Presets::PluginSettings("org.example.eq").size() == 2);
+        CHECK(Presets::Delete(settings[0].path, error) && Presets::PluginSettings("org.example.eq").size() == 1);
+        CHECK(!Presets::Delete("/etc/hostname", error));
+
+        DrummerParams dp { FindDrummer("dex")->presets[1].second };
+        dp.swing = 0.42f;
+        CHECK(Presets::SaveDrummerPreset("dex", "My Pocket", dp, error));
+        const auto drums { Presets::DrummerPresets("dex") };
+        DrummerParams back;
+        CHECK(drums.size() == 1 && Presets::ReadDrummerPreset(drums[0].path, back, error));
+        CHECK(back.preset == "My Pocket" && std::abs(back.swing - 0.42f) < 1e-4f && back.pattern[int(KitPiece::KickSnare)] == dp.pattern[int(KitPiece::KickSnare)]);
+
+        Project p;
+        const uint64_t keys { p.addTrack("Keys", Track::Kind::Instrument, "Bell Piano").id };
+        CHECK(Presets::SavePatch("My Strings", p.patchOf(keys), error));
+        const uint64_t other { p.addTrack("Other", Track::Kind::Instrument, "Electric Piano").id };
+        Json patch;
+        CHECK(Presets::Patches().size() == 1 && Presets::ReadPatch(Presets::Patches()[0].path, patch, error));
+        CHECK(p.applyPatch(other, patch, error) && p.track(other)->instrument.patch == "Bell Piano" && p.track(other)->instrument.instance);
+
+        // The plug-in window's Settings: what a slot saves under, its state, and a setting loaded back
+        CHECK(p.settingsIdOf(keys, 0) == "levels.synth" && p.settingsIdOf(keys, 12345).empty() && p.settingsIdOf(999, 0).empty());
+        const auto saved { p.pluginState(keys, 0) };
+        CHECK(!saved.empty() && Presets::SavePluginSetting(p.settingsIdOf(keys, 0), "Bell", saved, error));
+        p.setPatch(keys, *FindPatch("Electric Piano"));
+        CHECK(p.pluginState(keys, 0) != saved);
+        CHECK(Presets::ReadPluginSetting(Presets::PluginSettings("levels.synth")[0].path, state, error) && p.loadPluginState(keys, 0, state));
+        CHECK(p.pluginState(keys, 0) == saved && !p.loadPluginState(keys, 0, {}));
+        unsetenv("LEVELS_PRO_PRESETS");
     }
 
     fs::remove_all(dir);

@@ -1,4 +1,6 @@
 #include <UI/PluginWindows.h>
+#include <Model/Presets.h>
+#include <CZ/Marco/Nodes/MMenuAction.h>
 #include <CZ/AK/AKTheme.h>
 #include <CZ/AK/CZKayVersion.h>
 #include <audiobox/kay-ui.h>
@@ -33,6 +35,83 @@ static std::string Lower(std::string s)
         c = char(std::tolower(static_cast<unsigned char>(c)));
 
     return s;
+}
+
+/* ------------------------------------------ NameDialog ----------------------------------------- */
+
+NameDialog::NameDialog() noexcept : ToolWindow("Save", 360, 170)
+{
+    setMinSize(SkISize::Make(300, 170));
+    m_box.layout().setFlex(1.f);
+    m_box.layout().setPadding(YGEdgeAll, 14.f);
+    m_box.layout().setGap(YGGutterRow, 8.f);
+    m_prompt.setFontSize(12.f);
+    m_prompt.setTextColor(Text);
+    m_name.layout().setHeight(24.f);
+    m_name.onSubmit.subscribe(this, [this](const std::string &){ save(); });
+    m_name.onCancel.subscribe(this, [this]{ setMapped(false); });
+    m_error.setFontSize(11.f);
+    m_error.setTextColor(0xFFE0605A);
+    m_error.setVisible(false);
+    m_buttons.layout().setGap(YGGutterColumn, 8.f);
+    m_buttons.layout().setMargin(YGEdgeTop, 4.f);
+    m_spacer.layout().setFlex(1.f);
+
+    for (Button *b : { &m_cancel, &m_save })
+    {
+        b->layout().setWidth(72.f);
+        b->layout().setHeight(22.f);
+        b->setFont(12.f, Weight::Regular);
+        b->setColors(PaneBarButton, Accent);
+    }
+
+    m_save.setOn(true);
+    m_cancel.onClick.subscribe(this, [this]{ setMapped(false); });
+    m_save.onClick.subscribe(this, [this]{ save(); });
+}
+
+void NameDialog::open(const std::string &title, const std::string &prompt, const std::string &name,
+                      std::function<std::string(const std::string &name)> onSave) noexcept
+{
+    m_onSave = std::move(onSave);
+    setWindowTitle(title);
+    m_prompt.setText(prompt);
+    m_error.setVisible(false);
+    m_name.setText(name);
+    m_name.editor.selectAll();
+    setMapped(true);
+    m_name.focus();
+}
+
+void NameDialog::save() noexcept
+{
+    std::string name { m_name.text() };
+
+    while (!name.empty() && std::isspace((unsigned char)name.back()))
+        name.pop_back();
+
+    while (!name.empty() && (std::isspace((unsigned char)name.front()) || name.front() == '#')) // "#default" is the default's
+        name.erase(name.begin());
+
+    if (name.empty())
+    {
+        m_error.setText("Type a name");
+        m_error.setVisible(true);
+        return;
+    }
+
+    const auto onSave { m_onSave };
+    const std::string error { onSave ? onSave(name) : std::string() };
+
+    if (!error.empty())
+    {
+        m_error.setText(error);
+        m_error.setVisible(true);
+        return;
+    }
+
+    m_name.editor.setKeyboardFocus(false);
+    setMapped(false);
 }
 
 /* ------------------------------------------ ToolWindow ----------------------------------------- */
@@ -515,6 +594,39 @@ PluginWindow::PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) 
     m_bypass.setFont(11.5f, Weight::Regular);
     m_bypass.setColors(PaneBarButton, SoloOn);
     m_barSpacer.layout().setFlex(1.f);
+
+    // Logic's Settings: ‹ › step through the saved ones, the popup has the rest
+    for (Button *b : { &m_prev, &m_next })
+    {
+        b->layout().setWidth(20.f);
+        b->layout().setHeight(20.f);
+        b->setFont(14.f, Weight::Regular);
+        b->setColors(PaneBarButton, Accent);
+    }
+
+    m_prev.layout().setMargin(YGEdgeLeft, 10.f);
+    m_prev.setJoin(true, false);
+    m_next.setJoin(false, true);
+    m_prev.onClick.subscribe(this, [this]{ stepSetting(-1); });
+    m_next.onClick.subscribe(this, [this]{ stepSetting(1); });
+    m_setting.layout().setWidth(160.f);
+    m_setting.layout().setMinWidth(70.f);
+    m_setting.layout().setFlexShrink(1.f);
+    m_setting.layout().setHeight(20.f);
+    m_setting.layout().setMargin(YGEdgeLeft, 6.f);
+    m_setting.setFont(11.5f, Weight::Regular);
+    m_setting.setColors(PaneBarButton, Accent);
+    m_setting.setMenu([this](const CZPointerButtonEvent &){ showSettingsMenu(); });
+    m_setting.onClick.subscribe(this, [this]{ showSettingsMenu(); });
+    m_anchor.layout().setPositionType(YGPositionTypeAbsolute);
+    m_timer.setCallback([this](CZTimer*){
+        if (auto fn { std::move(m_pending) })
+        {
+            m_pending = {};
+            fn();
+        }
+    });
+
     m_count.setFontSize(11.f);
     m_count.setTextColor(TextTertiary);
     m_barLine.layout().setHeight(1.f);
@@ -750,6 +862,180 @@ void PluginWindow::sync() noexcept
             shown += !p.hidden;
 
     m_count.setText(std::to_string(shown) + (shown == 1 ? " parameter" : " parameters"));
+    syncSetting();
+}
+
+/* ------------------------------------------- Settings ------------------------------------------ */
+
+// Copy Setting / Paste Setting: between windows of the same plug-in
+static struct { std::string id; std::vector<uint8_t> state; } SettingClipboard;
+
+void PluginWindow::later(std::function<void()> fn) noexcept
+{
+    m_pending = std::move(fn);
+    m_timer.start(0);
+}
+
+void PluginWindow::syncSetting() noexcept
+{
+    const std::string id { m_session.project.settingsIdOf(m_trackId, m_slotId) };
+
+    // Another plug-in (or instrument) in the slot: its settings start over
+    if (id != m_settingsId)
+    {
+        m_settingsId = id;
+        m_settingName = "Default";
+        m_settingPath.clear();
+    }
+
+    const bool has { !id.empty() };
+    m_prev.setVisible(has);
+    m_next.setVisible(has);
+    m_setting.setVisible(has);
+    m_setting.setLabel(m_settingName);
+}
+
+void PluginWindow::loadSetting(const std::string &name, const std::filesystem::path &path) noexcept
+{
+    std::vector<uint8_t> state;
+    std::string error;
+
+    if (!Presets::ReadPluginSetting(path, state, error) || !m_session.project.loadPluginState(m_trackId, m_slotId, state))
+        return;
+
+    m_settingName = name;
+    m_settingPath = path.filename() == "#default.json" ? std::filesystem::path() : path;
+    m_list.refresh();
+    syncSetting();
+}
+
+void PluginWindow::stepSetting(int delta) noexcept
+{
+    const auto list { Presets::PluginSettings(m_settingsId) };
+
+    if (list.empty())
+        return;
+
+    int index { -1 };
+
+    for (size_t i = 0; i < list.size(); i++)
+        if (list[i].path == m_settingPath)
+            index = int(i);
+
+    if (index < 0)
+        index = delta > 0 ? 0 : int(list.size()) - 1;
+    else
+        index = (index + delta + int(list.size())) % int(list.size());
+
+    loadSetting(list[size_t(index)].name, list[size_t(index)].path);
+}
+
+void PluginWindow::saveSettingAs() noexcept
+{
+    if (!m_nameDialog)
+    {
+        m_nameDialog = std::make_unique<NameDialog>();
+        m_nameDialog->setParentToplevel(this);
+    }
+
+    const std::string id { m_settingsId };
+    m_nameDialog->open("Save Setting As", "Name of the setting:", m_settingPath.empty() ? std::string() : m_settingName,
+                       [this, id](const std::string &name) -> std::string {
+        if (id != m_settingsId)
+            return "The plug-in was changed";
+
+        std::string error;
+        std::filesystem::path saved;
+
+        if (!Presets::SavePluginSetting(id, name, m_session.project.pluginState(m_trackId, m_slotId), error, &saved))
+            return error.empty() ? "Couldn't save the setting" : error;
+
+        m_settingName = name;
+        m_settingPath = saved;
+        syncSetting();
+        return {};
+    });
+}
+
+void PluginWindow::showSettingsMenu() noexcept
+{
+    if (m_settingsId.empty())
+        return;
+
+    // Below the popup, in the window's coordinates
+    const SkIRect button { m_setting.worldRect() };
+    const SkIRect rect { SkIRect::MakeXYWH(button.x() - worldRect().x(), button.y() - worldRect().y(), button.width(), button.height()) };
+
+    if (!m_menuGuard.open(rect))
+        return;
+
+    const auto list { Presets::PluginSettings(m_settingsId) };
+    const std::string id { m_settingsId };
+    const bool user { !m_settingPath.empty() };
+    std::error_code ec;
+    const bool hasDefault { std::filesystem::exists(Presets::DefaultPluginSetting(id), ec) };
+
+    m_menu.clear();
+
+    const auto add = [this](const std::string &title, std::function<void()> run, bool enabled = true, bool checked = false) {
+        m_menu.addAction(title, [this, run]{ later(run); }, enabled).setChecked(checked);
+    };
+
+    add("Next Setting", [this]{ stepSetting(1); }, !list.empty());
+    add("Previous Setting", [this]{ stepSetting(-1); }, !list.empty());
+    m_menu.addDivider();
+    add("Copy Setting", [this, id]{ SettingClipboard = { id, m_session.project.pluginState(m_trackId, m_slotId) }; });
+    add("Paste Setting", [this]{
+        if (SettingClipboard.id == m_settingsId && m_session.project.loadPluginState(m_trackId, m_slotId, SettingClipboard.state))
+        {
+            m_list.refresh();
+            syncSetting();
+        }
+    }, SettingClipboard.id == id && !SettingClipboard.state.empty());
+    m_menu.addDivider();
+    add("Save Setting", [this, id]{
+        std::string error;
+
+        if (m_settingPath.empty() || id != m_settingsId)
+            saveSettingAs();
+        else
+            Presets::SavePluginSetting(id, m_settingName, m_session.project.pluginState(m_trackId, m_slotId), error);
+    }, user);
+    add("Save Setting As\u2026", [this]{ saveSettingAs(); });
+    add("Delete Setting", [this]{
+        std::string error;
+
+        if (!m_settingPath.empty() && Presets::Delete(m_settingPath, error))
+        {
+            m_settingName = "Default";
+            m_settingPath.clear();
+            syncSetting();
+        }
+    }, user);
+    m_menu.addDivider();
+    add("Save Setting as Default", [this, id]{
+        std::string error;
+        Presets::SavePluginSetting(id, "#default", m_session.project.pluginState(m_trackId, m_slotId), error);
+    }, !id.starts_with("levels.")); // Built-in instruments start from the patch chosen
+    add("Recall Default Setting", [this, id]{ loadSetting("Default", Presets::DefaultPluginSetting(id)); }, hasDefault);
+
+    if (!list.empty())
+    {
+        m_menu.addDivider();
+
+        for (const auto &item : list)
+        {
+            const std::string name { item.name };
+            const std::filesystem::path path { item.path };
+            add(name, [this, name, path]{ loadSetting(name, path); }, true, path == m_settingPath);
+        }
+    }
+
+    // On the next turn of the loop, after the press
+    later([this, rect]{
+        m_menu.popup(m_anchor);
+        m_menu.setAnchorRect(rect);
+    });
 }
 
 }

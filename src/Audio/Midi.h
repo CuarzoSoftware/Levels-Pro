@@ -21,6 +21,7 @@ struct Note
     uint8_t pitch { 60 };      ///< MIDI key: 60 is C3 (Logic's middle C)
     uint8_t velocity { 100 };  ///< 1 … 127
     bool selected { false };
+    bool fill { false };        ///< A Drummer region's: part of a fill (drawn so)
 
     /* Matching the groove track: edited by hand where the groove plays it (the Piano Roll with
        Flex shown), from there. Its own start and length stay as they were: the original. */

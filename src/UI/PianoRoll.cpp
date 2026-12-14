@@ -1374,7 +1374,7 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     m_barRight.setInputRegion(&NoInput);
     m_tabs.layout().setGap(YGGutterColumn, 4.f);
 
-    for (Button *b : { &m_tab, &m_tempoTab })
+    for (Button *b : { &m_tab, &m_tempoTab, &m_drummerTab })
     {
         b->layout().setWidth(100.f);
         b->layout().setHeight(20.f);
@@ -1384,6 +1384,8 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
 
     m_tab.setOn(true);
     m_smartTempo.setVisible(false);
+    m_drummer.setVisible(false);
+    m_drummerTab.setVisible(false);
     m_info.setFontSize(11.5f);
     m_info.setTextColor(CZAdaptiveColor(TextSecondary));
     m_info.setInputRegion(&NoInput);
@@ -1414,6 +1416,8 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     m_tab.onClick.subscribe(this, [this]{ setTab(Tab::PianoRoll); });
     QuickHelp::Set(&m_tempoTab, "Smart Tempo", "Shows the beats Smart Tempo found in the selected audio region, to correct its tempo and downbeat.");
     m_tempoTab.onClick.subscribe(this, [this]{ setTab(Tab::SmartTempo); });
+    QuickHelp::Set(&m_drummerTab, "Drummer Editor", "Shows how the drummer plays the selected Drummer region: the XY pad, the kit, fills, swing and details.");
+    m_drummerTab.onClick.subscribe(this, [this]{ setTab(Tab::Drummer); });
 
     session.project.onChanged.subscribe(this, [this](uint32_t changes){
         // The groove the notes follow (its track's regions, its hits found)
@@ -1423,16 +1427,29 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
             updateRegions();
 
         // The tab of what was selected: audio regions only, Smart Tempo; a MIDI region, the Piano Roll
+        // The Drummer tab is there while a Drummer region is selected (or shown)
+        if (changes & (Project::Selection | Project::Regions | Project::Structure))
+        {
+            m_drummer.updateRegion();
+            const bool drummer { m_drummer.region() != nullptr };
+            m_drummerTab.setVisible(drummer);
+
+            if (!drummer && m_tabShown == Tab::Drummer)
+                setTab(Tab::PianoRoll);
+        }
+
         if ((changes & Project::Selection) && m_link)
         {
-            bool audio { false }, midi { false };
+            bool audio { false }, midi { false }, drummer { false };
 
             for (const Track &t : session.project.tracks())
                 for (const Region &r : t.regions)
                     if (r.selected)
-                        (r.midi ? midi : audio) = true;
+                        (r.drummer ? drummer : r.midi ? midi : audio) = true;
 
-            if (midi)
+            if (drummer)
+                setTab(Tab::Drummer);
+            else if (midi)
                 setTab(Tab::PianoRoll);
             else if (audio)
                 setTab(Tab::SmartTempo);
@@ -1708,7 +1725,7 @@ void PianoRoll::updateRegions() noexcept
         const Track *t { track() };
 
         for (const uint64_t id : m_regions)
-            if (t && std::ranges::any_of(t->regions, [id](const Region &r){ return r.id == id && r.midi; }))
+            if (t && std::ranges::any_of(t->regions, [id](const Region &r){ return r.id == id && r.midi && !r.drummer; }))
                 ids.push_back(id);
 
         const bool changed { ids != m_regions };
@@ -1726,13 +1743,14 @@ void PianoRoll::updateRegions() noexcept
     if (const Track *t { track() })
     {
         // The track's selected MIDI regions, or all of them if none is selected
+        // Drummer regions aren't edited here (their notes are generated: Convert to MIDI first)
         for (const Region &r : t->regions)
-            if (r.midi && r.selected)
+            if (r.midi && !r.drummer && r.selected)
                 ids.push_back(r.id);
 
         if (ids.empty())
             for (const Region &r : t->regions)
-                if (r.midi)
+                if (r.midi && !r.drummer)
                     ids.push_back(r.id);
     }
 
@@ -1988,6 +2006,7 @@ void PianoRoll::setTab(Tab tab) noexcept
 {
     m_tab.setOn(tab == Tab::PianoRoll);
     m_tempoTab.setOn(tab == Tab::SmartTempo);
+    m_drummerTab.setOn(tab == Tab::Drummer);
 
     if (m_tabShown == tab)
         return;
@@ -1995,6 +2014,8 @@ void PianoRoll::setTab(Tab tab) noexcept
     m_tabShown = tab;
     m_body.setVisible(tab == Tab::PianoRoll);
     m_smartTempo.setVisible(tab == Tab::SmartTempo);
+    m_drummer.setVisible(tab == Tab::Drummer);
+    m_drummer.redraw();
     m_info.setVisible(tab == Tab::PianoRoll);
     m_catch.setVisible(tab == Tab::PianoRoll);
     m_smartTempo.updateRegion();
@@ -2078,6 +2099,9 @@ void PianoRoll::pointerScrollEvent(const CZPointerScrollEvent &e)
         m_smartTempo.scroll(dx, dy, Canvas::Ctrl());
         return;
     }
+
+    if (m_tabShown == Tab::Drummer)
+        return; // It scrolls itself
     const double pointerX { double(AKApp::Get()->pointer().pos().x() - SkIntToScalar(m_grid.worldRect().x())) };
 
     // Control: zoom in time around the pointer. Option: taller or shorter rows

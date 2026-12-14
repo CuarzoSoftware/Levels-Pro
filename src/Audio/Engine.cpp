@@ -443,6 +443,25 @@ void Mixer::channel(const MixTrack &track, bool anySolo, int64_t pos, int frames
 
         track.instrument->render(m_events, count, m_track[0], m_track[1], frames);
         any = true;
+
+        // A multi-output instrument: its other outputs go to their auxes' buses, before this
+        // channel's inserts and fader (they have their own)
+        for (size_t i = 0; i < track.portBuses.size(); i++)
+        {
+            const int b { track.portBuses[i] };
+
+            if (b < 0 || b >= BusCount)
+                continue;
+
+            for (int c = 0; c < 2; c++)
+                if (const float *src { track.instrument->output(i + 1, c) })
+                {
+                    float *dst { bus(b, c) };
+
+                    for (int f = 0; f < frames; f++)
+                        dst[f] += src[f];
+                }
+        }
     }
 
     if (track.inputBus >= 0)

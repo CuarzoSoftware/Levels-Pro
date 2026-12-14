@@ -79,8 +79,13 @@ latency compensation, since there's nothing with latency yet.
   the next block; the interface reads values back with `get_value` on the main thread.
 - **In the mix**: a `MixSnapshot` carries shared pointers to the instances of each channel. They
   run in place on the track's buffer after its regions and before its fader; the output's run on
-  the sum, before the master fader. Mono plug-ins get the sum of both sides. Extra ports (side
+  the sum, before the master fader. Mono plug-ins get the sum of both sides. Extra input ports (side
   chains) are given silence. Anything not finite coming out is silenced.
+- **Multi-output instruments** (AudioBox Drums (Multi-Output), like Logic's Drum Kit Designer):
+  `PluginInstance::output(port, channel)` gives each output port past the main one after
+  `process()`. The track's `portBuses` say which bus each goes to (`MixTrack::portBuses`), and
+  `Mixer::channel()` adds them there after rendering the instrument; the aux tracks reading those
+  buses are the kit's channels (`Project::makeDrummerTrack()` makes them, in a summing stack).
 - **While stopped** the mixer keeps running the plug-ins on silence, so reverbs ring out and
   parameter changes still reach them.
 - **Lifetime** follows the snapshots: an instance removed from the project lives until the audio
@@ -204,6 +209,12 @@ JSON, written atomically (temporary file, then rename). Times are in frames at t
 An instrument's `type` is `synth`, `drums` or `clap` (then with `clap` and `path`, like an insert,
 and its state).
 
+An aux's `kind` is `summing` for the main of a summing stack and `aux` for any other aux among the
+tracks (a multi-output instrument's channels). A multi-output instrument track has `portBuses`
+(the bus of each output past the main one). A Drummer track has `drummer` (the drummer's id); its
+Drummer regions have `"drummer": { "preset": "Verse", "complexity": 0.4, "loudness": 0.5, … }`
+instead of `notes`.
+
 Automation points are `[frame, value, curve]` (the curve only when the segment to the next point
 bends). Values are normalized as the lanes draw them: volume and sends as the fader's travel
 (`DbToFader()`), pan from 0 (left) to 1 (right), mute 0 or 1, plug-in parameters from their minimum
@@ -304,6 +315,44 @@ track's `flex` is `{ "on": true, "mode": "monophonic", … its parameters }`; th
 renders the timeline through `processDirect()` into a FIFO at the Varispeed rate and resamples it
 (Catmull-Rom) to the device's; Speed Only then shifts each channel's pitch back with a two-tap
 delay-line shifter.
+
+## Drummer
+
+`Model/Drummer.h`: the drummers (`Drummers()`: name, genre, style, presets) and the generator.
+A Drummer track is a software instrument track with `drummer` set; its Drummer regions
+(`Region::drummer`) keep `DrummerParams` (the Drummer Editor's settings) instead of notes in the
+project file. Their notes are generated (`GenerateDrummer()`, deterministic: a SplitMix64 seeded
+by the region's `seed`, a salt and the bar) whenever their inputs change: `Project::changed()`
+calls `syncDrummers()`, which hashes what a region's notes depend on (its params, length, offset,
+the drummer, the tempo and time signature) into `drummerKey` and regenerates the regions whose
+key changed. They're played like any MIDI region's; `Note::fill` marks fills for drawing.
+Convert to MIDI keeps the notes and clears `drummer`.
+
+`Project::makeDrummerTrack()` (one undo step) loads the kit (AudioBox Drums (Multi-Output), or the
+built-in drum kit), names the track after the drummer, gives each extra output an aux track
+(`sum` false: a plain aux, not a stack's main) reading a free bus, puts them all in a summing stack
+("Drums") and adds an 8 bar Drummer region (or turns the track's MIDI regions into Drummer ones).
+
+The Drummer Editor (`UI/DrummerEditor`) is a tab of the editor pane. A drag is one undo step: its
+press calls `pushUndo()`, the moves `setDrummerParams(id, params, false)`.
+
+## Presets
+
+`Model/Presets.h`: settings saved by the user, as JSON files
+(`{ "format": "levels-pro-preset", "version": 1, "kind": …, "name": … }`) written atomically, in
+`$XDG_DATA_HOME/levels-pro` (`~/.local/share/levels-pro`; `LEVELS_PRO_PRESETS` overrides it):
+
+```
+Plug-In Settings/<plug-in id>/<name>.json   kind "plugin": its state (base64); "#default.json"
+                                            is what new instances load (Save Setting as Default)
+Drummer/<drummer id>/<name>.json            kind "drummer": a Drummer region's settings
+Patches/<name>.json                         kind "patch": an instrument and its inserts, with states
+```
+
+Built-in instruments save their settings under `levels.synth` and `levels.drums`
+(`Project::settingsIdOf()`); `pluginState()` and `loadPluginState()` read and load a slot's state.
+`patchOf()` and `applyPatch()` (one undo step) make and load patches. `Presets::Delete()` only
+deletes `.json` files inside the presets folder.
 
 ## Undo
 

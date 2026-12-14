@@ -89,7 +89,12 @@ Apple-only features are at the end, as out of scope.
 
 - [ ] **P2** Loops and one-shots browser: preview in the project's tempo and key, drag into tracks
 - [ ] **P2** Tags and search across patches, loops and plug-in presets
-- [ ] **P2** Save your own patches (a channel strip with its instrument and effects) to the Library
+- [x] **P2** Save your own patches (a channel strip with its instrument and effects) to the Library
+- [x] **P2** Drummer: drummers by genre, Drummer regions and the Drummer Editor, Drummer presets,
+      multi-output kits in a summing stack
+- [x] **P2** The plug-in window's Settings menu: save, load, copy and paste settings, a default
+- [ ] **P3** More drummers and genres (Electronic, Hip Hop), percussionists, Drummer's follow
+      (kick and snare following an audio or MIDI track)
 - [ ] **P2** All Files browser (files on disk, previewed, dragged in) and Project Audio browser
       (every audio file of the project, used or not, with regions)
 - [ ] **P3** Your own folders of sounds in the Browser

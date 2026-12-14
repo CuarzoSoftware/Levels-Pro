@@ -991,7 +991,7 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
     const float x0 { float(std::max(x0d, -8.0)) }, x1 { float(std::min(x1d, double(width) + 8.0)) };
     const SkRect rect { SkRect::MakeLTRB(x0, laneY + 1.f, std::max(x1, x0 + 2.f), laneY + laneHeight - 2.f) };
     const SkRRect rr { SkRRect::MakeRectXY(rect, 4.f, 4.f) };
-    const SkColor base { ColorsRegion[(r.color >= 0 ? r.color : track.color) % ColorCount] }, pale { Pale(base) };
+    const SkColor base { r.drummer ? Theme::DrummerRegion : ColorsRegion[(r.color >= 0 ? r.color : track.color) % ColorCount] }, pale { Pale(base) };
     const bool muted { track.mute || r.muted };
 
     SkPaint fill;
@@ -1027,7 +1027,9 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
     const float amp { (waveBottom - waveTop) * 0.5f };
     const int first { int(std::floor(std::max(x0d, 0.0))) }, last { int(std::ceil(std::min(x1d, double(width)))) };
 
-    if (r.midi && content && waveBottom - waveTop > 4.f && last > first)
+    if (r.drummer && content && waveBottom - waveTop > 4.f && last > first)
+        drawDrummer(c, track, r, x0d, x1d, waveTop, waveBottom, muted || repetition);
+    else if (r.midi && content && waveBottom - waveTop > 4.f && last > first)
         drawNotes(c, track, r, x0d, x1d, waveTop, waveBottom, muted || repetition ? Mix(pale, fill.getColor(), 0.55f) : pale);
     else if (r.takeFolder() && content && amp > 2.f && last > first)
         drawComp(c, r, waveTop, waveBottom, muted ? Mix(pale, fill.getColor(), 0.55f) : pale, width);
@@ -1064,7 +1066,7 @@ void Workspace::drawRegion(SkCanvas &c, const Track &track, const Region &r, flo
     if (!repetition && whole.width() > 24.f)
     {
         const SkFont font { Font(10.5f, Weight::Medium) };
-        const SkColor ink { r.selected ? 0xFF10202E : 0xFFFFFCF2 };
+        const SkColor ink { r.selected || r.drummer ? 0xFF10202E : 0xFFFFFCF2 };
         float tx { whole.left() + 5.f }, right { whole.right() - 4.f };
 
         if (r.takeFolder())
@@ -1182,6 +1184,60 @@ void Workspace::drawNotes(SkCanvas &c, const Track &track, const Region &r, doub
         const float y { bottom - (float(n.pitch - lo) + 0.5f) * row };
         const SkRect rect { SkRect::MakeLTRB(float(std::max(nx0, -4.0)), y - thick * 0.5f, float(std::max(nx1, nx0 + 1.5)), y + thick * 0.5f) };
         c.drawRRect(SkRRect::MakeRectXY(rect, thick * 0.3f, thick * 0.3f), paint);
+    }
+}
+
+void Workspace::drawDrummer(SkCanvas &c, const Track &track, const Region &r, double x0, double x1, float top, float bottom, bool faded)
+{
+    if (r.notes.empty())
+        return;
+
+    // Like Logic's: a row per group of the kit (cymbals on top, then hi-hat and ride, toms, kick
+    // and snare), a tick per hit as loud as it's played, and the fills in their own color
+    const Project &p { m_session.project };
+    const std::vector<Note> notes { p.playedNotes(track, r, &m_paintGroove) };
+    const float rows { 4.f }, row { (bottom - top) / rows };
+    const double pxPerFrame { m_session.pxPerSecond / double(p.sampleRate()) };
+    const double width { size().width() };
+    const SkColor ink { faded ? Mix(Theme::DrummerInk, Theme::DrummerRegion, 0.45f) : Theme::DrummerInk };
+    const SkColor fillInk { faded ? Mix(Theme::DrummerFill, Theme::DrummerRegion, 0.45f) : Theme::DrummerFill };
+
+    // The rows' lines, faint
+    for (int i = 1; i < int(rows); i++)
+        FillRect(c, SkRect::MakeXYWH(float(std::max(x0, -4.0)), top + row * float(i), float(std::min(x1, width + 4.0) - std::max(x0, -4.0)), 1.f),
+                 SkColorSetA(Theme::DrummerInk, 0x1C));
+
+    SkPaint paint;
+    paint.setAntiAlias(true);
+
+    for (const Note &n : notes)
+    {
+        const int64_t start { p.contentFrame(r, n.start) - r.offset };
+
+        if (start < 0 || start >= int64_t(double(x1 - x0) / pxPerFrame) + 1)
+            continue;
+
+        const double nx { x0 + double(start) * pxPerFrame };
+
+        if (nx < -2.0 || nx > width + 2.0)
+            continue;
+
+        int index { 3 };
+
+        switch (PieceOfNote(n.pitch))
+        {
+        case KitPiece::Cymbals:   index = 0; break;
+        case KitPiece::HiHat:
+        case KitPiece::Ride:      index = 1; break;
+        case KitPiece::Toms:      index = 2; break;
+        default:                  index = 3; break;
+        }
+
+        // As high as it's loud, from the bottom of its row
+        const float h { std::max(2.f, (row - 2.f) * (0.35f + 0.65f * float(n.velocity) / 127.f)) };
+        const float rowBottom { top + row * float(index + 1) - 1.f };
+        paint.setColor(n.fill ? fillInk : ink);
+        c.drawRect(SkRect::MakeXYWH(float(nx), rowBottom - h, 1.5f, h), paint);
     }
 }
 

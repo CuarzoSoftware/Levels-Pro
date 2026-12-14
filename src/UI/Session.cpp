@@ -215,13 +215,18 @@ void Session::publish() noexcept
     auto snap { project.makeSnapshot() };
 
     // What only the session knows: which inputs are heard, and where recordings go. The snapshot's
-    // tracks are the project's, in order
+    // tracks are found by id: it leaves out folders and the auxes among the tracks (stacks' mains,
+    // a multi-output instrument's channels), so its indexes aren't the project's
     bool capture { false };
 
-    for (size_t i = 0; i < snap->tracks.size() && i < project.tracks().size(); i++)
+    for (MixTrack &mt : snap->tracks)
     {
-        const Track &t { project.tracks()[i] };
-        MixTrack &mt { snap->tracks[i] };
+        const Track *found { project.track(mt.id) };
+
+        if (!found)
+            continue;
+
+        const Track &t { *found };
 
         if (t.instrumentTrack())
         {

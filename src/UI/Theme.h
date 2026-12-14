@@ -184,6 +184,9 @@ constexpr SkColor Mix(SkColor a, SkColor b, float t) noexcept
     return SkColorSetARGB(ch(SkColorGetA(a), SkColorGetA(b)), ch(SkColorGetR(a), SkColorGetR(b)), ch(SkColorGetG(a), SkColorGetG(b)), ch(SkColorGetB(a), SkColorGetB(b)));
 }
 
+/// Drummer regions' color (Logic's are yellow, whatever their track's), and what's drawn on them.
+constexpr SkColor DrummerRegion { 0xFFE0B232 }, DrummerInk { 0xFF4E3A0C }, DrummerFill { 0xFF9C3D14 };
+
 /// The pale tint of a region color: waveforms, and the name strip of a selected region.
 constexpr SkColor Pale(SkColor c) noexcept { return Mix(0xFFFFFFFF, c, 0.76f); }
 

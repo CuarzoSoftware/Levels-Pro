@@ -2,6 +2,9 @@
 #define LV_PLUGINWINDOWS_H
 
 #include <UI/Session.h>
+#include <UI/MenuGuard.h>
+#include <CZ/Core/CZTimer.h>
+#include <CZ/Marco/Roles/MMenu.h>
 #include <UI/Widgets/Controls.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
@@ -9,7 +12,9 @@
 #include <CZ/AK/Nodes/AKTextInput.h>
 #include <CZ/AK/Nodes/AKWindowButtonGroup.h>
 #include <CZ/Marco/Roles/MToplevel.h>
+#include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -34,6 +39,41 @@ public:
     CZ::AKContainer titleRight { YGFlexDirectionRow, false, &titleBar };
     CZ::AKSolidColor titleLine { Theme::Divider, this };
     CZ::AKContainer body { YGFlexDirectionColumn, true, this };
+};
+
+/**
+ * @brief Asks for a name (Save Setting As…, the Library's Save…), like Logic's save sheets.
+ *
+ * [ Save Setting As                ]
+ * [ Name of the setting:           ]
+ * [ [Warm Room                   ] ]
+ * [                 Cancel   Save  ]
+ */
+class NameDialog final : public ToolWindow
+{
+public:
+    NameDialog() noexcept;
+
+    /**
+     * @brief Shows it, with @p name selected.
+     *
+     * @p onSave gets the name typed: what it returns is shown if it's not empty (an error, the
+     * dialog stays), else the dialog closes.
+     */
+    void open(const std::string &title, const std::string &prompt, const std::string &name,
+              std::function<std::string(const std::string &name)> onSave) noexcept;
+
+private:
+    void save() noexcept;
+    CZ::AKContainer m_box { YGFlexDirectionColumn, true, &body };
+    CZ::AKText m_prompt { "", &m_box };
+    CZ::AKTextInput m_name { "Name", &m_box };
+    CZ::AKText m_error { "", &m_box };
+    CZ::AKContainer m_buttons { YGFlexDirectionRow, false, &m_box };
+    CZ::AKContainer m_spacer { YGFlexDirectionRow, false, &m_buttons };
+    Button m_cancel { "Cancel", &m_buttons };
+    Button m_save { "Save", &m_buttons };
+    std::function<std::string(const std::string &name)> m_onSave;
 };
 
 /// The rows of the plug-in picker: name on the left, vendor on the right. Drawn and scrolled by
@@ -153,8 +193,11 @@ private:
  * Levels Pro's bar; [Controls] switches to their parameters, drawn by Levels Pro like those of every
  * other plug-in (interfaces of their own through CLAP's gui extension need X11, which Cuarzo doesn't have).
  *
- * [ (o)(o)(o)        Dragonfly Room Reverb - Audio 1         ]
- * [ [Bypass]                          48 parameters [Controls] ]
+ * Its bar has Logic's Settings menu: settings saved by the user (Presets.h) to load (◀ ▶ step
+ * through them), save, copy and paste, and the one new instances of the plug-in start with.
+ *
+ * [ (o)(o)(o)        Dragonfly Room Reverb - Audio 1           ]
+ * [ [Bypass] ‹ › [Warm Room ⌄]        48 parameters [Controls] ]
  * [ Dry Level     (=====o-----------)               80.0 %   ]
  * [ …                                                        ]
  */
@@ -185,6 +228,14 @@ private:
     void showEditor(bool show) noexcept;
     void fitEditor(uint32_t width, uint32_t height, bool resizable) noexcept;
 
+    // Its Settings menu, like Logic's
+    void syncSetting() noexcept;
+    void showSettingsMenu() noexcept;
+    void stepSetting(int delta) noexcept;
+    void loadSetting(const std::string &name, const std::filesystem::path &path) noexcept;
+    void saveSettingAs() noexcept;
+    void later(std::function<void()> fn) noexcept;
+
     Session &m_session;
     uint64_t m_trackId, m_slotId;
     std::shared_ptr<ParamSource> m_plugin;
@@ -194,12 +245,25 @@ private:
     int m_ticks { 0 };
     CZ::AKSolidColor m_bar { Theme::PaneBar, &body };
     Button m_bypass { "Bypass", &m_bar };
+    Button m_prev { "\u2039", &m_bar };
+    Button m_next { "\u203A", &m_bar };
+    Button m_setting { "Default", &m_bar };
     CZ::AKContainer m_barSpacer { YGFlexDirectionRow, false, &m_bar };
     CZ::AKText m_count { "", &m_bar };
     Button m_controls { "Controls", &m_bar };
     CZ::AKSolidColor m_barLine { Theme::Divider, &body };
     ParamList m_list;
     CZ::AKContainer m_editor { YGFlexDirectionColumn, true, &body };
+
+    std::string m_settingsId;                 // What its settings are saved under (Project::settingsIdOf())
+    std::string m_settingName { "Default" };  // The setting loaded last (or saved)
+    std::filesystem::path m_settingPath;      // Its file, empty if it's not one of the user's
+    CZ::AKContainer m_anchor { YGFlexDirectionRow, false, this };
+    CZ::MMenu m_menu;
+    MenuGuard m_menuGuard { m_menu };
+    std::function<void()> m_pending; // Run by the timer, out of the event that asked for it
+    CZ::CZTimer m_timer;
+    std::unique_ptr<NameDialog> m_nameDialog;
 };
 
 }

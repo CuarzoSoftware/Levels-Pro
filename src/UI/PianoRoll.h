@@ -3,6 +3,7 @@
 
 #include <UI/Session.h>
 #include <UI/SmartTempoEditor.h>
+#include <UI/DrummerEditor.h>
 #include <UI/Widgets/Controls.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
@@ -282,11 +283,12 @@ public:
     /* -------------------------------------------- Tabs ------------------------------------------- */
 
     /**
-     * @brief What the editor pane shows, by its tabs: the Piano Roll, or the Smart Tempo Editor
-     *        (Logic's). Selecting only audio regions shows the Smart Tempo Editor, selecting a
-     *        MIDI region the Piano Roll (while Link is on).
+     * @brief What the editor pane shows, by its tabs: the Piano Roll, the Smart Tempo Editor or
+     *        the Drummer Editor (Logic's). Selecting only audio regions shows the Smart Tempo
+     *        Editor, a Drummer region the Drummer Editor (its tab is there while one is
+     *        selected), a MIDI region the Piano Roll (while Link is on).
      */
-    enum class Tab { PianoRoll, SmartTempo };
+    enum class Tab { PianoRoll, SmartTempo, Drummer };
     void setTab(Tab tab) noexcept;
     Tab tab() const noexcept { return m_tabShown; }
     SmartTempoEditor &smartTempo() noexcept { return m_smartTempo; }
@@ -324,6 +326,7 @@ private:
     CZ::AKContainer m_tabs { YGFlexDirectionRow, false, &m_bar };
     Button m_tab { "Piano Roll", &m_tabs };
     Button m_tempoTab { "Smart Tempo", &m_tabs };
+    Button m_drummerTab { "Drummer", &m_tabs };
     Tab m_tabShown { Tab::PianoRoll };
     CZ::AKContainer m_barRight { YGFlexDirectionRow, false, &m_bar };
     CZ::AKText m_info { "", &m_barRight };
@@ -340,6 +343,7 @@ private:
     NoteGrid m_grid { *this, &m_right };
     CZ::AKSolidColor m_playhead { Theme::Playhead, &m_right };
     SmartTempoEditor m_smartTempo { session, this };
+    DrummerEditor m_drummer { session, this };
 };
 
 /// The color of a note of @p velocity (1 … 127), as Logic's: violet and blue soft, green and

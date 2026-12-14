@@ -34,6 +34,12 @@ For now it does the basics:
   on the waveforms (or with the Flex tool), Slicing, Rhythmic, Monophonic, Polyphonic, Speed and
   Tempophone, audio quantized like MIDI, each note's pitch, drift, vibrato, gain and formants, Pitch
   Correction to a scale, and Create MIDI Track from Flex Pitch Data. Varispeed on the control bar.
+- Drummer, Logic style: a virtual session drummer (nine of them, in six genres) playing yellow
+  Drummer regions, edited in the Drummer Editor (XY pad, kit pieces, fills, swing, feel, ghost
+  notes, half-time) and generated as MIDI. With AudioBox Drums (Multi-Output) each mic gets its
+  own aux track in a summing stack.
+- Settings and presets, Logic style: the plug-in window's Settings menu (save, load, step through,
+  copy, paste, a default for new instances), user patches and Drummer presets in the Library.
 - Cycle playback, and bouncing to a WAVE file.
 
 ## Build

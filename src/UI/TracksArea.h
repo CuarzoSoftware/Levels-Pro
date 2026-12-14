@@ -374,6 +374,8 @@ private:
                     bool repetition = false, int64_t position = -1, int64_t length = -1, bool content = true);
     /// A MIDI region's notes as played, as dashes (its region drawn from @p x0 to @p x1), between @p top and @p bottom.
     void drawNotes(SkCanvas &c, const Track &track, const Region &region, double x0, double x1, float top, float bottom, SkColor color);
+    /// A Drummer region's hits: a row per group of the kit, the fills in their own color.
+    void drawDrummer(SkCanvas &c, const Track &track, const Region &region, double x0, double x1, float top, float bottom, bool faded);
 
     /// What's being recorded on a track: a red region growing with the playhead, with its waveform.
     void drawTake(SkCanvas &c, const Session::Take &take, float laneY, float laneHeight, float width);

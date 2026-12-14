@@ -177,6 +177,9 @@ private:
     void later(std::function<void()> fn) { m_later.emplace_back(std::move(fn)); }
     void addTrack();
     void openNewTrackDialog();
+
+    /// Makes @p trackId (0: a new track) a Drummer track, with AudioBox Drums (Multi-Output) if it's installed.
+    void makeDrummer(uint64_t trackId, const std::string &drummerId);
     void createTracks(const NewTrackChoice &choice);
     void toggleMusicalTyping();
     void record();

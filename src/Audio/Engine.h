@@ -307,6 +307,9 @@ struct MixTrack
     // Software instrument tracks
     bool midiMonitor { false };     ///< MIDI keyboards play it (I on) even if it isn't selected
     bool midiRecord { false };      ///< While recording: what MIDI keyboards play is recorded for it
+    /// A multi-output instrument's outputs past the first: the bus each one is added to (its aux
+    /// plays it), -1 for none. Index 0 is the instrument's second output.
+    std::vector<int> portBuses;
 
     // Solo: a channel isn't silenced by others' solo if one it feeds (through buses) is soloed, nor
     // an aux if one that feeds it is. Point into the same snapshot.

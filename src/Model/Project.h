@@ -4,6 +4,8 @@
 #include <Audio/Engine.h>
 #include <Audio/Flex.h>
 #include <Audio/Source.h>
+#include <Core/Json.h>
+#include <Model/Drummer.h>
 #include <Model/FlexCache.h>
 #include <Model/TimeMap.h>
 #include <CZ/Core/CZObject.h>
@@ -142,6 +144,9 @@ struct Region
     int64_t delay { 0 };    ///< Plays this many ticks later (earlier if negative)
 
     // MIDI regions
+    bool drummer { false };         ///< A Drummer region (yellow): its notes are generated from drummerParams
+    DrummerParams drummerParams;
+    uint64_t drummerKey { 0 };      ///< What its notes were generated from (Project::syncDrummers())
     int transpose { 0 };    ///< Semitones
     int velocity { 0 };     ///< Added to every note's velocity (-99 … 99)
     int dynamics { DynamicsDefault }; ///< Index into DynamicsValues
@@ -299,6 +304,10 @@ struct Track
     std::vector<int> groups;    ///< The Mixer groups it's in (their ids)
     uint64_t stack { 0 };       ///< A subtrack of a track stack: its main track (right above its subtracks)
     bool stackOpen { true };    ///< A stack's main track: its subtracks are shown
+    bool sum { false };         ///< An aux among the tracks: a summing stack's main track (else an aux track, e.g. a multi-output instrument's)
+    /// Multi-output instruments: the bus each output past the first goes to (its aux plays it), -1 for none.
+    std::vector<int> portBuses;
+    std::string drummer;        ///< A Drummer track: its drummer's id (Drummers()); its regions are Drummer regions
     bool flexOn { false };      ///< Audio tracks: the Track Flex button (Flex Time or Flex Pitch on, with flexMode)
     FlexMode flexMode { FlexMode::Off }; ///< Its Flex mode (Off: none chosen yet)
     FlexParams flexParams;      ///< The mode's parameters (the Track inspector's)
@@ -757,7 +766,7 @@ public:
 
     /// The main track of a stack: a folder track, or an aux among the tracks (a summing stack's).
     bool stackMain(const Track &t) const noexcept;
-    bool summingStack(const Track &t) const noexcept { return t.aux() && trackIndex(t.id) >= 0; }
+    bool summingStack(const Track &t) const noexcept { return t.aux() && t.sum && trackIndex(t.id) >= 0; }
     /// A stack's subtracks, in order.
     std::vector<uint64_t> subtracks(uint64_t mainId) const;
     /// Hidden in the Tracks area: in a stack that's closed.
@@ -1000,6 +1009,56 @@ public:
 
     /// An empty MIDI region (or with @p notes) on a software instrument track. Its id, 0 if it isn't one.
     uint64_t addMidiRegion(uint64_t trackId, int64_t position, int64_t length, std::vector<Note> notes = {}, const std::string &name = {});
+
+    /* --------------------------------------- Patches (Presets.h) -------------------------------- */
+
+    /// A track's patch (the Library's Save): its instrument and inserts, with their states.
+    Json patchOf(uint64_t trackId) const;
+
+    /// Loads a patch on a track (the Library): its instrument (instrument tracks) and inserts. One
+    /// undo step. False (and @p error) if it can't, or if a plug-in of it couldn't be loaded.
+    bool applyPatch(uint64_t trackId, const Json &patch, std::string &error);
+
+    /* ------------------------------ Plug-in settings (the plug-in window's) ---------------------- */
+
+    /// What a track's instrument (@p slotId 0) or insert saves its settings under: its CLAP id,
+    /// or "levels.synth" / "levels.drums" for the built-in instruments. Empty if there's none.
+    std::string settingsIdOf(uint64_t trackId, uint64_t slotId) const;
+
+    /// The state of a track's instrument (@p slotId 0) or insert, empty if there's none.
+    std::vector<uint8_t> pluginState(uint64_t trackId, uint64_t slotId) const;
+
+    /// Loads a setting in a track's instrument (@p slotId 0) or insert. False if it can't.
+    bool loadPluginState(uint64_t trackId, uint64_t slotId, const std::vector<uint8_t> &state);
+
+    /* -------------------------------------- Drummer (Drummer.h) --------------------------------- */
+
+    /**
+     * @brief Makes a software instrument track a Drummer track (@p trackId 0: a new one), like
+     *        dragging a drummer from Logic's Library: the drummer, and the kit @p kit (AudioBox
+     *        Drums (Multi-Output); null or failing: the built-in drum kit). A multi-output kit's
+     *        outputs past the first get an aux track each ("Kick In", "Snare Top"…), and all go in a
+     *        summing stack ("Drums"). An empty track gets an 8 bar Drummer region. One undo step.
+     *        Returns the Drummer track's id (0: it couldn't), @p error says why the kit didn't load.
+     */
+    uint64_t makeDrummerTrack(uint64_t trackId, const PluginInfo *kit, const std::string &drummerId, std::string &error);
+
+    /// A Drummer region on a Drummer track, playing its drummer's default preset. An undo step.
+    uint64_t addDrummerRegion(uint64_t trackId, int64_t position, int64_t length);
+
+    /// The Drummer Editor: a Drummer region's settings (its notes are generated again). An undo
+    /// step, unless @p undo is false (a drag going on: its press called pushUndo()).
+    void setDrummerParams(uint64_t regionId, const DrummerParams &params, bool undo = true);
+
+    /// A Drummer track's drummer: its regions take the drummer's default preset (keeping the
+    /// fills and swing that are locked). An undo step.
+    void setTrackDrummer(uint64_t trackId, const std::string &drummerId);
+
+    /// The drummer playing a track's Drummer regions (the default one if it has none).
+    const DrummerInfo &drummerOf(const Track &t) const noexcept;
+
+    /// Convert to MIDI Region: it keeps its notes, as a normal MIDI region. An undo step.
+    void convertDrummerToMidi(uint64_t regionId);
 
     /**
      * @brief A Standard MIDI File's tracks as new instrument tracks, each with a region at @p frame
@@ -1503,6 +1562,10 @@ public:
 
     /// Tells the views (and marks the project as changed unless only the selection did).
     void changed(uint32_t changes) noexcept;
+
+    /// Generates the notes of the Drummer regions whose settings, length, place or time signature
+    /// changed since they were last generated (called by changed(), before anyone hears of it).
+    void syncDrummers() noexcept;
 
     CZ::CZSignal<uint32_t> onChanged;
 

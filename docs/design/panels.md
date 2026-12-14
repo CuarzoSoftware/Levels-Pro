@@ -43,7 +43,19 @@ built-in sounds for a software instrument track: the "Library / All Sounds" head
 icon and name, a search field and a two-column browser, categories on the left and their sounds on
 the right. The track's sound is highlighted in blue; clicking another one loads it (and renames
 the track after it, if it was named after its sound). Typing in the search field lists the sounds
-of every category that match. For an audio track the browser says there's nothing for it.
+of every category that match.
+
+Like Logic's, it also lists:
+
+- **Drummer**: the drummers by genre (a yellow mark). Clicking one makes the track a Drummer track
+  (see [drummer.md](drummer.md)); dragging one onto the Tracks area makes the track it's let go on
+  one, or a new track below the last.
+- **User Patches**: the patches saved with **Save…** at the bottom (the track's instrument and
+  inserts); **Delete** deletes the one clicked last. Audio tracks list only these.
+- With a Drummer region selected ("Library / Drummer Presets"): the drummers on the left, and the
+  presets of the one chosen on the right, the built-in ones and then the user's. Clicking one loads
+  it on the selected Drummer regions (keeping their locked fills and swing); Save… saves the
+  region's settings as a preset.
 
 ## Inspector (I)
 

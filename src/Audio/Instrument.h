@@ -48,6 +48,14 @@ public:
     /// The CLAP plug-in it plays (a CLAP instrument's), for its extensions: its own user interface.
     virtual std::shared_ptr<PluginInstance> plugin() const noexcept { return nullptr; }
 
+    /// Its outputs: 1 (stereo), or more for a multi-output instrument (a drum kit's "Kick In",
+    /// "Snare Top"… after the first). Outputs past the first play on aux channels (Track::portBuses).
+    virtual size_t outputPorts() const noexcept { return 1; }
+    virtual std::string outputName(size_t port) const { return port == 0 ? "Main" : "Output " + std::to_string(port + 1); }
+
+    /// Rendering thread, after render(): what output @p port (from 1) played, channel 0 or 1. Null: silence.
+    virtual const float *output(size_t /*port*/, int /*channel*/) const noexcept { return nullptr; }
+
     /* ---------------------------------- Live notes (any thread) -------------------------------- */
 
     /// Plays (velocity > 0) or stops (0) a key on the next block rendered.

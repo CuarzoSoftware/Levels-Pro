@@ -1,4 +1,5 @@
 #include <Model/Project.h>
+#include <Model/Presets.h>
 #include <Audio/MidiFile.h>
 #include <Audio/AudioFile.h>
 #include <Audio/Source.h>
@@ -482,6 +483,10 @@ bool Project::setClapInstrument(uint64_t trackId, const PluginInfo &info, std::s
 
     if (!instance)
         return false;
+
+    // Its default setting (Save Setting as Default)
+    if (const auto state { Presets::DefaultPluginState(info.id) }; !state.empty())
+        instance->loadState(state);
 
     pushUndo();
     t = track(trackId);
@@ -1254,6 +1259,9 @@ uint64_t Project::addPlugin(uint64_t trackId, const PluginInfo &info, std::strin
     if (!instance)
         return 0;
 
+    if (const auto state { Presets::DefaultPluginState(info.id) }; !state.empty())
+        instance->loadState(state);
+
     pushUndo();
     PluginSlot slot;
     slot.id = newId();
@@ -1279,6 +1287,9 @@ uint64_t Project::replacePlugin(uint64_t trackId, uint64_t slotId, const PluginI
 
     if (!instance)
         return 0;
+
+    if (const auto state { Presets::DefaultPluginState(info.id) }; !state.empty())
+        instance->loadState(state);
 
     // The undo step keeps the one replaced, as it is
     pushUndo();
@@ -1387,7 +1398,7 @@ void Project::loadPlugins(std::vector<PluginSlot> &slots)
 
 /* Plug-in states are binary: base64 in the project file */
 
-static std::string Base64(const std::vector<uint8_t> &data)
+std::string Base64Encode(const std::vector<uint8_t> &data)
 {
     static constexpr char Chars[] { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" };
     std::string out;
@@ -1405,7 +1416,7 @@ static std::string Base64(const std::vector<uint8_t> &data)
     return out;
 }
 
-static std::vector<uint8_t> FromBase64(const std::string &text)
+std::vector<uint8_t> Base64Decode(const std::string &text)
 {
     std::vector<uint8_t> out;
     uint32_t acc { 0 };
@@ -1513,6 +1524,9 @@ static std::vector<Send> SendsFromJson(const Json &list, uint64_t &id)
     return sends;
 }
 
+static std::string Base64(const std::vector<uint8_t> &data) { return Base64Encode(data); }
+static std::vector<uint8_t> FromBase64(const std::string &text) { return Base64Decode(text); }
+
 static Json PluginsToJson(const std::vector<PluginSlot> &slots)
 {
     Json list { Json::Array() };
@@ -1600,6 +1614,135 @@ static InstrumentSlot InstrumentFromJson(const Json &j)
     slot.path = j["path"].string();
     slot.state = FromBase64(j["state"].string());
     return slot;
+}
+
+std::string Project::settingsIdOf(uint64_t trackId, uint64_t slotId) const
+{
+    const Track *t { track(trackId) };
+
+    if (!t)
+        return {};
+
+    if (slotId == 0)
+    {
+        if (!t->instrument.instance)
+            return {};
+
+        if (t->instrument.type == Instrument::Type::Clap)
+            return t->instrument.clapId;
+
+        return std::string("levels.") + InstrumentTypeNames[int(t->instrument.type)];
+    }
+
+    for (const auto &slot : t->plugins)
+        if (slot.id == slotId)
+            return slot.instance ? slot.clapId : std::string();
+
+    return {};
+}
+
+std::vector<uint8_t> Project::pluginState(uint64_t trackId, uint64_t slotId) const
+{
+    const Track *t { track(trackId) };
+
+    if (!t)
+        return {};
+
+    if (slotId == 0)
+        return t->instrument.instance ? t->instrument.instance->saveState() : std::vector<uint8_t>();
+
+    for (const auto &slot : t->plugins)
+        if (slot.id == slotId)
+            return slot.instance ? slot.instance->saveState() : std::vector<uint8_t>();
+
+    return {};
+}
+
+bool Project::loadPluginState(uint64_t trackId, uint64_t slotId, const std::vector<uint8_t> &state)
+{
+    Track *t { track(trackId) };
+
+    if (!t || state.empty())
+        return false;
+
+    bool ok { false };
+
+    if (slotId == 0)
+        ok = t->instrument.instance && t->instrument.instance->loadState(state);
+    else
+        for (auto &slot : t->plugins)
+            if (slot.id == slotId)
+                ok = slot.instance && slot.instance->loadState(state);
+
+    if (ok)
+        changed(Plugins);
+
+    return ok;
+}
+
+Json Project::patchOf(uint64_t trackId) const
+{
+    const Track *t { track(trackId) };
+    Json j { Json::Object() };
+
+    if (!t)
+        return j;
+
+    if (t->instrumentTrack())
+        j.set("instrument", InstrumentToJson(t->instrument));
+
+    j.set("plugins", PluginsToJson(t->plugins));
+
+    if (!t->icon.empty())
+        j.set("icon", t->icon);
+
+    return j;
+}
+
+bool Project::applyPatch(uint64_t trackId, const Json &patch, std::string &error)
+{
+    Track *t { track(trackId) };
+
+    if (!t)
+    {
+        error = "The track is gone";
+        return false;
+    }
+
+    if (patch["instrument"].isObject() && !t->instrumentTrack())
+    {
+        error = "It's an instrument's patch: choose a software instrument track";
+        return false;
+    }
+
+    pushUndo();
+    t = track(trackId);
+
+    if (patch["instrument"].isObject())
+    {
+        const std::string oldName { t->instrument.patch.empty() ? t->instrument.name : t->instrument.patch };
+        t->instrument = InstrumentFromJson(patch["instrument"]);
+        loadInstrument(*t);
+
+        if (!t->instrument.instance)
+            error = t->instrument.name + " couldn't be loaded";
+
+        dropAutomation(*t, { AutoTarget::Kind::Plugin, 0 });
+    }
+
+    // Its inserts: the patch's (a new id each, loaded now)
+    t->plugins = PluginsFromJson(patch["plugins"]);
+
+    for (auto &slot : t->plugins)
+        slot.id = newId();
+
+    loadPlugins(t->plugins);
+
+    if (const std::string icon { patch["icon"].string() }; !icon.empty())
+        t->icon = icon;
+
+    changed(Plugins | Structure | Automation);
+    return error.empty();
 }
 
 /* Automation: what a lane moves by its place (sends and plug-ins get new ids when read), its points
@@ -1921,6 +2064,67 @@ static void RegionParamsFromJson(const Json &j, Region &r)
         r.pitchNotes.push_back(n);
     }
 }
+
+/// A Drummer region's settings.
+static Json DrummerToJson(const DrummerParams &p)
+{
+    Json j { Json::Object() };
+    j.set("preset", p.preset);
+    j.set("complexity", double(p.complexity));
+    j.set("loudness", double(p.loudness));
+    Json pieces { Json::Array() };
+
+    for (int i = 0; i < int(KitPiece::Count); i++)
+    {
+        Json piece { Json::Object() };
+        piece.set("on", p.pieceOn[i]);
+        piece.set("pattern", p.pattern[i]);
+        pieces.push(piece);
+    }
+
+    j.set("pieces", pieces);
+    j.set("fills", double(p.fills));
+    j.set("fillsLocked", p.fillsLocked);
+    j.set("swing", double(p.swing));
+    j.set("swing16", p.swing16);
+    j.set("swingLocked", p.swingLocked);
+    j.set("feel", double(p.feel));
+    j.set("ghostNotes", double(p.ghostNotes));
+    j.set("hiHatOpen", double(p.hiHatOpen));
+    j.set("halfTime", p.halfTime);
+    j.set("seed", double(p.seed));
+    return j;
+}
+
+DrummerParams DrummerFromJson(const Json &j)
+{
+    DrummerParams p;
+    const auto unit { [&j](const char *key, float fallback) { return std::clamp(float(j[key].number(fallback)), 0.f, 1.f); } };
+    p.preset = j["preset"].string("");
+    p.complexity = unit("complexity", p.complexity);
+    p.loudness = unit("loudness", p.loudness);
+
+    for (size_t i = 0; i < j["pieces"].items().size() && i < size_t(KitPiece::Count); i++)
+    {
+        const Json &piece { j["pieces"].items()[i] };
+        p.pieceOn[i] = piece["on"].boolean(p.pieceOn[i]);
+        p.pattern[i] = std::clamp(int(piece["pattern"].number(p.pattern[i])), 0, KitPiecePatterns(KitPiece(i)) - 1);
+    }
+
+    p.fills = unit("fills", p.fills);
+    p.fillsLocked = j["fillsLocked"].boolean();
+    p.swing = unit("swing", p.swing);
+    p.swing16 = j["swing16"].boolean();
+    p.swingLocked = j["swingLocked"].boolean();
+    p.feel = std::clamp(float(j["feel"].number()), -1.f, 1.f);
+    p.ghostNotes = unit("ghostNotes", p.ghostNotes);
+    p.hiHatOpen = unit("hiHatOpen", p.hiHatOpen);
+    p.halfTime = j["halfTime"].boolean();
+    p.seed = uint32_t(std::clamp(j["seed"].number(1), 0.0, 4294967295.0));
+    return p;
+}
+
+Json DrummerParamsToJson(const DrummerParams &p) { return DrummerToJson(p); }
 
 static Json NotesToJson(const std::vector<Note> &notes)
 {
@@ -3445,6 +3649,10 @@ std::string Project::name() const
 
 void Project::changed(uint32_t changes) noexcept
 {
+    // Drummer regions follow their settings, length, place and the signature
+    if (changes & (Regions | Notes | Tempo | Structure | Global))
+        syncDrummers();
+
     if ((changes & ~uint32_t(Selection | Meta)) && !m_dirty)
     {
         m_dirty = true;
@@ -3727,7 +3935,17 @@ bool Project::save(const fs::path &path, std::string &error)
         else if (t.folder())
             jt.set("kind", "folder");
         else if (t.aux())
-            jt.set("kind", "summing");
+            jt.set("kind", t.sum ? "summing" : "aux");
+
+        if (!t.portBuses.empty())
+        {
+            Json ports { Json::Array() };
+
+            for (const int b : t.portBuses)
+                ports.push(b);
+
+            jt.set("portBuses", ports);
+        }
 
         // In a stack: its main track's place among the tracks
         if (t.stack)
@@ -3739,6 +3957,9 @@ bool Project::save(const fs::path &path, std::string &error)
         jt.set("color", t.color);
         if (!t.icon.empty())
             jt.set("icon", t.icon);
+
+        if (!t.drummer.empty())
+            jt.set("drummer", t.drummer);
         jt.set("gainDb", double(t.gainDb));
         jt.set("pan", double(t.pan));
         jt.set("mute", t.mute);
@@ -3804,7 +4025,12 @@ bool Project::save(const fs::path &path, std::string &error)
             if (r.midi)
             {
                 jr.set("midi", true);
-                jr.set("notes", NotesToJson(r.notes));
+
+                // A Drummer region: its settings (its notes are generated from them)
+                if (r.drummer)
+                    jr.set("drummer", DrummerToJson(r.drummerParams));
+                else
+                    jr.set("notes", NotesToJson(r.notes));
             }
             else if (r.takeFolder())
             {
@@ -4168,8 +4394,14 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
         }
         else if (jt["kind"].string() == "folder")
             t.kind = Track::Kind::Folder;
-        else if (jt["kind"].string() == "summing")
+        else if (jt["kind"].string() == "summing" || jt["kind"].string() == "aux")
+        {
             t.kind = Track::Kind::Aux;
+            t.sum = jt["kind"].string() == "summing";
+        }
+
+        for (const Json &b : jt["portBuses"].items())
+            t.portBuses.push_back(std::clamp(int(b.number(-1)), -1, BusCount - 1));
 
         // Its main track's index for now (ids once they're all read)
         if (const int main { int(jt["stack"].number(-1)) }; main >= 0 && size_t(main) < out.tracks.size())
@@ -4178,6 +4410,7 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
         t.stackOpen = jt["stackOpen"].boolean(true);
         t.color = std::clamp(int(jt["color"].number()), 0, ColorCount - 1);
         t.icon = jt["icon"].string("");
+        t.drummer = t.instrumentTrack() ? jt["drummer"].string("") : "";
         t.gainDb = std::clamp(float(jt["gainDb"].number()), MinGainDb, MaxGainDb);
         t.pan = std::clamp(float(jt["pan"].number()), -1.f, 1.f);
         t.mute = jt["mute"].boolean();
@@ -4235,6 +4468,13 @@ bool Project::ReadFile(const fs::path &path, ProjectState &out, std::string &err
                 r.loop = jr["loop"].boolean();
                 r.loopSpan = std::max<int64_t>(0, int64_t(jr["loopSpan"].number()));
                 r.notes = NotesFromJson(jr["notes"]);
+
+                if (const Json &jd { jr["drummer"] }; jd.isObject())
+                {
+                    r.drummer = true;
+                    r.drummerParams = DrummerFromJson(jd);
+                }
+
                 RegionParamsFromJson(jr, r);
                 t.regions.emplace_back(std::move(r));
                 continue;
@@ -4454,6 +4694,7 @@ void Project::reset(ProjectState state, const fs::path &path)
 
     loadPlugins(m_state.masterPlugins);
     syncParams();
+    syncDrummers();
     onChanged.notify(Everything);
 }
 
@@ -4710,6 +4951,17 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot(bool complete) const
             // Its instrument plays the notes of its MIDI regions, converted to frames at the tempo
             mt.instrument = t.instrument.instance;
             mt.stereo = true;
+
+            // A multi-output instrument: its other outputs to their auxes' buses
+            if (mt.instrument)
+                for (size_t i = 0; i < t.portBuses.size() && i + 1 < mt.instrument->outputPorts(); i++)
+                {
+                    const int b { t.portBuses[i] };
+                    mt.portBuses.push_back(b >= 0 && b < BusCount ? b : -1);
+
+                    if (b >= 0 && b < BusCount)
+                        snap->buses |= 1u << b;
+                }
             snap->hasPlugins |= mt.instrument != nullptr;
 
             for (const auto &r : t.regions)

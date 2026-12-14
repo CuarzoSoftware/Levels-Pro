@@ -214,7 +214,7 @@ MainWindow::MainWindow() noexcept :
             showToolMenu(what == "tool-menu-left" ? ToolSlot::Left : what == "tool-menu-cmd" ? ToolSlot::Command : ToolSlot::Right, event);
         else if (what == "track-menu")
         {
-            std::vector<MenuItem> items { commandItems({ "new-track", "new-audio-track", "new-instrument-track", "duplicate-track", "duplicate-track-content", "-",
+            std::vector<MenuItem> items { commandItems({ "new-track", "new-audio-track", "new-instrument-track", "new-drummer-track", "duplicate-track", "duplicate-track-content", "-",
                                                          "rename-track", "delete-track", "-" }) };
 
             // Its color and icon, nested (Logic's track header menu has them too)
@@ -355,6 +355,54 @@ MainWindow::MainWindow() noexcept :
     /* A new project with one audio track */
 
     session.alert = [this](const std::string &title, const std::string &message){ alert(title, message); };
+
+    // The Library's drummers, user patches and Drummer presets
+    m_library.onError = [this](const std::string &title, const std::string &message){ alert(title, message); };
+    m_library.askName = [this](const std::string &title, const std::string &, const std::string &name, std::function<std::string(const std::string&)> onSave){
+        askName(title, name, [this, title, onSave](const std::string &typed){
+            std::string chosen { typed };
+
+            while (!chosen.empty() && (std::isspace((unsigned char)chosen.front()) || chosen.front() == '#'))
+                chosen.erase(chosen.begin());
+
+            while (!chosen.empty() && std::isspace((unsigned char)chosen.back()))
+                chosen.pop_back();
+
+            if (chosen.empty())
+                return;
+
+            if (const std::string error { onSave(chosen) }; !error.empty())
+                alert("It couldn’t be saved.", error);
+        });
+    };
+    m_library.onMakeDrummer = [this](uint64_t trackId, const std::string &drummer){ later([this, trackId, drummer]{ makeDrummer(trackId, drummer); }); };
+    m_library.onDropDrummer = [this](const std::string &drummer, const SkPoint &pos){
+        // On a software instrument track: it becomes a Drummer track. Below the last track: a new one
+        const SkIRect ws { m_tracks.workspaceRect() };
+        const SkPoint local { pos.x() - SkIntToScalar(ws.x() - worldRect().x()), pos.y() - SkIntToScalar(ws.y() - worldRect().y()) };
+
+        if (local.x() < 0.f || local.y() < 0.f || local.x() >= ws.width() || local.y() >= ws.height())
+            return;
+
+        auto &p { session.project };
+        const int index { m_tracks.workspace().trackAt(local.y()) };
+        uint64_t trackId { 0 };
+
+        if (index >= 0 && index < int(p.tracks().size()) && p.tracks()[size_t(index)].instrumentTrack())
+        {
+            const Track &t { p.tracks()[size_t(index)] };
+
+            if (!t.drummer.empty())
+            {
+                p.setTrackDrummer(t.id, drummer);
+                return;
+            }
+
+            trackId = t.id;
+        }
+
+        later([this, trackId, drummer]{ makeDrummer(trackId, drummer); });
+    };
     session.confirm = [this](const std::string &title, const std::string &message, const std::string &no, const std::string &yesLabel,
                              std::function<void()> yes){
         // Out of the event that asked (a drag let go): the dialog opens on the next turn
@@ -466,6 +514,7 @@ void MainWindow::addCommands()
     add("new-instrument-track", "New Software Instrument Track", "⌃⌥S", KEY_S, Cmd | AltKey, [this]{
         session.project.addTrack({}, Track::Kind::Instrument);
     });
+    add("new-drummer-track", "New Drummer Track", "⌃⌥U", KEY_U, Cmd | AltKey, [this]{ makeDrummer(0, DefaultDrummer().id); });
     add("rename-track", "Rename Track", "⇧Return", KEY_ENTER, ShiftKey, [this]{ m_tracks.renameSelectedTrack(); }, hasTrack);
     add("track-color", "Track Color…", "⌥C", KEY_C, AltKey, [this]{ showTrackColorMenu(nullptr); }, hasTrack);
     add("track-icon", "Track Icon…", "", 0, None, [this]{ showTrackIconMenu(nullptr); }, hasTrack);
@@ -1163,6 +1212,25 @@ void MainWindow::openNewTrackDialog()
     });
 }
 
+void MainWindow::makeDrummer(uint64_t trackId, const std::string &drummerId)
+{
+    // AudioBox Drums' multi-output version: a channel for each mic, as Logic's Drum Kit Designer
+    const PluginInfo *kit { nullptr };
+
+    for (const PluginInfo &info : m_plugins)
+        if (info.id == "org.cuarzo.audiobox.drums.multi")
+            kit = &info;
+
+    std::string error;
+    const uint64_t id { session.project.makeDrummerTrack(trackId, kit, drummerId, error) };
+
+    if (!error.empty())
+        alert("AudioBox Drums couldn’t be loaded.", error + " The built-in drum kit plays instead.");
+
+    if (id)
+        session.project.selectTrack(id);
+}
+
 void MainWindow::createTracks(const NewTrackChoice &choice)
 {
     auto &p { session.project };
@@ -1332,7 +1400,7 @@ void MainWindow::buildMenuBar()
                     "quantize", "transpose-up", "transpose-down", "octave-up", "octave-down", "-",
                     "toggle-flex", ">Flex:slice-transients,flex-delete-all,flex-delete-manual,-,flex-quantize-pitch,flex-reset-pitch,-,flex-midi",
                     ">Tempo:apply-region-tempo,apply-project-tempo,smart-tempo-editor" } },
-        { "Track", { "new-track", "new-audio-track", "new-instrument-track", "duplicate-track", "duplicate-track-content", "-", "rename-track", "track-color", "track-icon", "delete-track", "-",
+        { "Track", { "new-track", "new-audio-track", "new-instrument-track", "new-drummer-track", "duplicate-track", "duplicate-track-content", "-", "rename-track", "track-color", "track-icon", "delete-track", "-",
                      "create-stack", "create-folder-stack", "create-summing-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-",
                      "groove-track", "match-groove", "-",
                      ">Global Tracks:global-tracks,global-arrangement,global-marker,global-signature,global-tempo", "add-section", "-",

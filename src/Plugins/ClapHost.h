@@ -152,6 +152,11 @@ public:
     /// Whether it has a note input (an instrument).
     bool takesNotes() const noexcept { return m_noteInput; }
 
+    /// Its audio output ports (the first is the channel's), with the names it gives them (multi-output
+    /// instruments: a drum kit's "Kick In", "Snare Top"…).
+    size_t outputPorts() const noexcept { return m_outputs.size(); }
+    const std::string &outputName(size_t port) const noexcept { return m_outputs[port].name; }
+
     std::vector<uint8_t> saveState() const;
     bool loadState(const std::vector<uint8_t> &state);
 
@@ -183,6 +188,11 @@ public:
     void process(float *left, float *right, int frames, const NoteEvent *notes = nullptr, int noteCount = 0,
                  const uint8_t (*midi)[3] = nullptr, int midiCount = 0) noexcept;
 
+    /// What output port @p port (from 1) played in the last process(), channel @p channel (0 left,
+    /// 1 right; a mono port gives its one channel for both). Null if it played nothing (bypassed,
+    /// failed, no such port).
+    const float *output(size_t port, int channel) const noexcept;
+
     /* Used by the host callbacks */
     std::atomic<bool> callbackRequested { false }, rescanRequested { false }, restartRequested { false }, latencyChanged { false };
 
@@ -202,6 +212,7 @@ private:
 
     struct Port
     {
+        std::string name;
         uint32_t channels { 0 };
         std::vector<std::vector<float>> data;
         std::vector<float*> pointers;
@@ -220,6 +231,7 @@ private:
     bool m_active { false };
     bool m_noteInput { false };
     bool m_processing { false }, m_failed { false }; // Rendering thread
+    bool m_played { false }; // Rendering thread: the last process() filled the output ports
     int m_sampleRate { 48000 };
     std::atomic<uint32_t> m_latency { 0 };
 

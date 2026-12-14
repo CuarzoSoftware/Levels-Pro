@@ -42,6 +42,7 @@ static int FreeBus(const ProjectState &s)
             {
                 used |= t.input.kind == Route::Bus && t.input.index == bus && t.aux();
                 used |= t.output.kind == Route::Bus && t.output.index == bus;
+                used |= std::find(t.portBuses.begin(), t.portBuses.end(), bus) != t.portBuses.end();
 
                 for (const Send &send : t.sends)
                     used |= send.bus == bus;
@@ -96,6 +97,7 @@ uint64_t Project::createStack(std::vector<uint64_t> ids, bool summing)
             n++;
 
         main.kind = Track::Kind::Aux;
+        main.sum = true;
         main.name = "Sum " + std::to_string(n);
         main.input = { Route::Bus, bus };
 
