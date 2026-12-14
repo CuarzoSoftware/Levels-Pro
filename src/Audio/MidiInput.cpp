@@ -7,9 +7,25 @@
 #include <spa/control/ump-utils.h>
 #include <spa/pod/iter.h>
 #include <spa/utils/dict.h>
+#include <type_traits>
 
 namespace LV
 {
+
+// PipeWire 1.6 changed spa_ump_to_midi to (const uint32_t **ump, size_t *size, midi, max, uint64_t *state),
+// 1.4 has (uint32_t *ump, size_t size, midi, max): call whichever the headers declare
+template<class F>
+static int UmpToMidi(F convert, uint32_t *ump, size_t size, uint8_t *midi, size_t max) noexcept
+{
+    if constexpr (std::is_invocable_v<F, const uint32_t**, size_t*, uint8_t*, size_t, uint64_t*>)
+    {
+        const uint32_t *in { ump };
+        uint64_t state { 0 };
+        return convert(&in, &size, midi, max, &state);
+    }
+    else
+        return convert(ump, size, midi, max);
+}
 
 struct MidiInput::Hooks
 {
@@ -53,7 +69,7 @@ struct MidiInput::Hooks
                                 break;
 
                             uint8_t midi[16];
-                            const int m { spa_ump_to_midi(ump, n * 4, midi, sizeof(midi)) };
+                            const int m { UmpToMidi(spa_ump_to_midi, ump, n * 4, midi, sizeof(midi)) };
 
                             if (m > 0)
                                 in.push(midi, m);
