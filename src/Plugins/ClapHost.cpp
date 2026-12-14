@@ -223,6 +223,17 @@ std::vector<fs::path> FindClapFiles()
     for (const char *dir : { "/usr/local/lib64/clap", "/usr/local/lib/clap", "/usr/lib64/clap", "/usr/lib/clap" })
         dirs.emplace_back(dir);
 
+    // Debian's multiarch libdirs (e.g. /usr/lib/aarch64-linux-gnu/clap), where plug-ins installed
+    // to <libdir>/clap end up
+    for (const char *lib : { "/usr/local/lib", "/usr/lib" })
+    {
+        std::error_code ec;
+
+        for (fs::directory_iterator it { lib, ec }, end; !ec && it != end; it.increment(ec))
+            if (it->path().filename().string().find("-linux-") != std::string::npos && fs::is_directory(it->path() / "clap", ec))
+                dirs.emplace_back(it->path() / "clap");
+    }
+
     std::vector<fs::path> files;
     std::set<std::string> seen;
 
