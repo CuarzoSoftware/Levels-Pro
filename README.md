@@ -47,6 +47,12 @@ meson compile -C build
 ./build/cz-levels-pro [project.levels | audio or MIDI files…]
 ```
 
+## License
+
+Levels Pro is licensed under the GNU Lesser General Public License 2.1 (see `LICENSE`). CLAP's
+headers in `third_party/clap` are MIT licensed (see `third_party/clap/LICENSE`), and AudioBox's
+kay-ui extension in `third_party/audiobox` is LGPL 2.1 (see `third_party/audiobox/LICENSE`).
+
 ## Documentation
 
 - [Design](docs/design/README.md): layout, colors, every view, key commands.
