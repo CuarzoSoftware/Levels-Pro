@@ -368,7 +368,7 @@ void Mixer::render(const MixSnapshot &snap, int64_t pos, int frames, float *cons
     std::memset(m_sum[1], 0, sizeof(float) * size_t(frames));
 
     for (int b = 0; b < BusCount; b++)
-        if (snap.buses & (1u << b))
+        if (snap.buses[size_t(b)])
             for (int c = 0; c < 2; c++)
                 std::memset(bus(b, c), 0, sizeof(float) * size_t(frames));
 

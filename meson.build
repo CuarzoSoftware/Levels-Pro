@@ -123,4 +123,4 @@ test('core', executable(
 
 install_data('data/org.cuarzo.LevelsPro.desktop', install_dir : get_option('datadir') / 'applications')
 install_data('data/org.cuarzo.LevelsPro.xml', install_dir : get_option('datadir') / 'mime/packages') # The .levels file type
-install_data('design/logo/icon.png', rename : 'org.cuarzo.LevelsPro.png', install_dir : get_option('datadir') / 'icons/hicolor/512x512/apps') # The speaker, no box
+install_data('design/logo/levels-pro.svg', rename : 'org.cuarzo.LevelsPro.svg', install_dir : get_option('datadir') / 'icons/hicolor/scalable/apps') # The app's logo

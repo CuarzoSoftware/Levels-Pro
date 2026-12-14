@@ -165,7 +165,9 @@ struct MixAuto
 
 /* ------------------------------------------- Routing ------------------------------------------ */
 
-inline constexpr int BusCount { 32 };          ///< Buses 1 to 32
+/// Buses 1 to 256, like Logic Pro (each multi-output Drummer kit takes a dozen): menus only list
+/// those used and a few free ones after them (see MainWindow::busItems())
+inline constexpr int BusCount { 256 };
 inline constexpr int MaxDeviceChannels { 32 }; ///< Of the audio interface, used at most
 
 /// Where a channel's audio comes from (its input) or goes to (its output).
@@ -339,7 +341,9 @@ struct MixSnapshot
 {
     std::vector<MixTrack> tracks;
     std::vector<MixTrack> auxes;  ///< Mixed after the tracks, each after those that feed it
-    uint32_t buses { 0 };         ///< The buses used (bit per bus)
+    std::bitset<BusCount> buses;  ///< The buses used (only those are cleared and mixed each block)
+
+    void useBus(int bus) noexcept { if (bus >= 0 && bus < BusCount) buses[size_t(bus)] = true; }
     std::shared_ptr<ChannelParams> master;
     std::vector<std::shared_ptr<PluginInstance>> masterPlugins; ///< The output's inserts
     int sampleRate { 48000 };

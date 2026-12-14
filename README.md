@@ -1,4 +1,4 @@
-<img src="design/logo/icon.png" width="128" alt="Levels Pro">
+<img src="design/logo/levels-pro.svg" width="128" alt="Levels Pro">
 
 # Levels Pro
 

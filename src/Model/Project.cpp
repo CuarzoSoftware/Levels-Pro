@@ -4856,12 +4856,12 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot(bool complete) const
         mt.output = t.output;
 
         if (t.output.kind == Route::Bus)
-            snap->buses |= 1u << t.output.index;
+            snap->useBus(t.output.index);
 
         for (const Send &s : t.sends)
         {
             mt.sends.push_back({ s.bus, s.mode, s.params });
-            snap->buses |= 1u << s.bus;
+            snap->useBus(s.bus);
         }
 
         for (const auto &slot : t.plugins)
@@ -4960,7 +4960,7 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot(bool complete) const
                     mt.portBuses.push_back(b >= 0 && b < BusCount ? b : -1);
 
                     if (b >= 0 && b < BusCount)
-                        snap->buses |= 1u << b;
+                        snap->useBus(b);
                 }
             snap->hasPlugins |= mt.instrument != nullptr;
 
@@ -5185,7 +5185,7 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot(bool complete) const
         if (aux.input.kind == Route::Bus)
         {
             mt.inputBus = aux.input.index;
-            snap->buses |= 1u << mt.inputBus;
+            snap->useBus(mt.inputBus);
         }
 
         snap->auxes.emplace_back(std::move(mt));
