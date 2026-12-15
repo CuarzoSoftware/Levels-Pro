@@ -1,3 +1,4 @@
+#include <CZ/Marco/Roles/MHelpTag.h>
 #include <UI/QuickHelp.h>
 #include <CZ/skia/core/SkBitmap.h>
 #include <CZ/Marco/MScreen.h>
@@ -286,8 +287,8 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     QuickHelp::Set(&m_name, "Track Name", "Double-click to rename the track (or Shift-Return).");
     QuickHelp::Set(&m_mute, "Mute", "Silences the track. (M)");
     QuickHelp::Set(&m_solo, "Solo", "Plays only the soloed tracks. (S)");
-    QuickHelp::SetTip(&m_mute, "Mute", "M");
-    QuickHelp::SetTip(&m_solo, "Solo", "S");
+    CZ::MHelpTag::Set(&m_mute, "Mute", "M");
+    CZ::MHelpTag::Set(&m_solo, "Solo", "S");
     QuickHelp::Set(&m_record, "Record Enable", "Arms the track: Record records its input on it (on an instrument track, what you play on a MIDI keyboard). It blinks while armed and stays red while recording. "
                                                "With no track armed, the selected one records (its R shows a red letter). Option-click arms only this track.");
     QuickHelp::Set(&m_monitor, "Input Monitoring", "Lets you hear the track's input through its channel strip (with its plug-ins), whether or not it's armed. On an instrument track: MIDI keyboards play it even when it isn't selected.");
@@ -2310,7 +2311,7 @@ ToolButton::ToolButton(Session &session, ToolSlot slot, AKNode *parent) noexcept
         QuickHelp::Set(this, "Left-click Tool", "The tool of the pointer in the Tracks area. Click to choose it, or press T over the tracks (T twice: the Pointer).");
 
     // Its tool's name and key (Logic's tooltip)
-    QuickHelp::SetTipDynamic(this, [this]{
+    CZ::MHelpTag::SetDynamic(this, [this]{
         const ToolInfo &info { Info(m_session.tool(m_slot)) };
         const char *which { m_slot == ToolSlot::Command ? "Control-click Tool: " : m_slot == ToolSlot::Right ? "Right-click Tool: " : "Left-click Tool: " };
         return std::pair { std::string(which) + info.name, std::string(info.key) };
@@ -2508,7 +2509,7 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     });
     QuickHelp::Set(&m_globalButton, "Global Tracks", "Shows or hides the global tracks over the tracks: Arrangement (the song's sections), "
                    "Marker, Signature (time and key) and Tempo. Right click chooses which are shown. (⌥G)");
-    QuickHelp::SetTip(&m_globalButton, "Show/Hide Global Tracks", "⌥G");
+    CZ::MHelpTag::Set(&m_globalButton, "Show/Hide Global Tracks", "⌥G");
     m_headersClip.layout().setFlex(1.f);
     m_headersClip.layout().setMinHeight(0.f);
     m_headersList.layout().setPositionType(YGPositionTypeAbsolute);
@@ -2636,16 +2637,16 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     QuickHelp::Set(&m_zoomIn, "Zoom In", "Shows the timeline in more detail. Also ⌃→, Option-scroll, Control-scrolling sideways or pinching. (Control-scrolling up or down makes every track taller or shorter.)");
     QuickHelp::Set(&m_add, "New Track", "Adds an audio track below the selected one. (⌃⌥A)");
     QuickHelp::Set(&m_catch, "Catch", "When on, the Tracks area follows the playhead: the page turns when it reaches the right end. Scrolling by hand while playing turns it off; starting playback or moving the playhead turns it on again (Settings › General › Catch). (`)");
-    QuickHelp::SetTip(&m_catch, "Catch Playhead Position", "`");
-    QuickHelp::SetTip(&m_autoButton, "Show/Hide Automation", "A");
+    CZ::MHelpTag::Set(&m_catch, "Catch Playhead Position", "`");
+    CZ::MHelpTag::Set(&m_autoButton, "Show/Hide Automation", "A");
     QuickHelp::Set(&m_flexButton, "Show/Hide Flex", "Shows Flex: each audio track's Flex button and Flex menu in its header, and on its regions the "
                    "transients and flex markers (Flex Time) or the notes (Flex Pitch). Click a waveform's upper half to make a flex marker, its lower "
                    "half to make three, then drag to stretch the audio. (⌃F)");
-    QuickHelp::SetTip(&m_flexButton, "Show/Hide Flex", "⌃F");
-    QuickHelp::SetTip(&m_snap, "Snap", "⌃G");
-    QuickHelp::SetTip(&m_zoomOut, "Zoom Out", "⌃←");
-    QuickHelp::SetTip(&m_zoomIn, "Zoom In", "⌃→");
-    QuickHelp::SetTip(&m_add, "New Audio Track", "⌃⌥A");
+    CZ::MHelpTag::Set(&m_flexButton, "Show/Hide Flex", "⌃F");
+    CZ::MHelpTag::Set(&m_snap, "Snap", "⌃G");
+    CZ::MHelpTag::Set(&m_zoomOut, "Zoom Out", "⌃←");
+    CZ::MHelpTag::Set(&m_zoomIn, "Zoom In", "⌃→");
+    CZ::MHelpTag::Set(&m_add, "New Audio Track", "⌃⌥A");
 
     m_snap.setOn(m_session.snap);
     rebuildHeaders();

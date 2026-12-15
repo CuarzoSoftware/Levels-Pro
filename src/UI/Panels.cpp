@@ -1,3 +1,4 @@
+#include <CZ/Marco/Roles/MHelpTag.h>
 #include <UI/Panels.h>
 #include <Model/Presets.h>
 #include <Core/Json.h>
@@ -929,7 +930,7 @@ void Toolbar::setTips(const std::function<std::string(const std::string&)> &shor
     for (size_t i = 0; i < m_items.size() && i < m_buttons.size(); i++)
         if (m_buttons[i])
             if (const std::string key { shortcut(m_items[i].command) }; !key.empty())
-                QuickHelp::SetTip(m_buttons[i].get(), m_items[i].label, key);
+                CZ::MHelpTag::Set(m_buttons[i].get(), m_items[i].label, key);
 }
 
 void Toolbar::update(const std::function<bool(const std::string&)> &enabled, const std::function<bool(const std::string&)> &on) noexcept

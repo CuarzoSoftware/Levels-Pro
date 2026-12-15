@@ -1,6 +1,5 @@
 #include <UI/Widgets/Controls.h>
 #include <UI/Tools.h>
-#include <CZ/Marco/Roles/MHelpTag.h>
 #include <UI/Theme.h>
 #include <UI/Widgets/Canvas.h>
 #include <CZ/Marco/MApp.h>
@@ -477,11 +476,4 @@ void ToolMenu::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
     }
 
     MMenu::keyboardKeyEvent(e);
-}
-
-CZ::MHelpTag &LV::HoverTag()
-{
-    // Never destroyed: it may outlive the windows (its parent), and Marco may be gone at exit
-    static CZ::MHelpTag *tag { new CZ::MHelpTag() };
-    return *tag;
 }

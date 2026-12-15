@@ -98,7 +98,6 @@ protected:
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
 
 private:
-    bool m_tipPressed { false }; ///< A button or a key went down since the last frame (the tooltip hides)
     struct Command
     {
         std::string title, shortcut;      ///< As shown in menus ("⌃S")

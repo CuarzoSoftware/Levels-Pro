@@ -44,9 +44,6 @@ void ShowCursorImage(int id, const std::function<void(SkCanvas &)> &draw, SkIPoi
 /// Back to the cursor shapes of the nodes.
 void ClearCursorImage();
 
-/// The app's help tag (macOS's tooltip): a control's name and key after the pointer rests on it a second.
-CZ::MHelpTag &HoverTag();
-
 /// The cursor shape to use for @p tool where images aren't set.
 CZ::CZCursorShape ToolCursorShape(Tool tool) noexcept;
 

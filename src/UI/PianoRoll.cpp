@@ -1,3 +1,4 @@
+#include <CZ/Marco/Roles/MHelpTag.h>
 #include <UI/PianoRoll.h>
 #include <UI/QuickHelp.h>
 #include <CZ/AK/AKApp.h>
@@ -1360,15 +1361,15 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
         updatePlayhead();
     });
     QuickHelp::Set(&m_linkButton, "Link", "When on (yellow), the Piano Roll shows the MIDI regions selected in the Tracks area. Off, it keeps showing its regions whatever is selected.");
-    QuickHelp::SetTip(&m_linkButton, "Link", "");
+    CZ::MHelpTag::Set(&m_linkButton, "Link", "");
     // Flex (shown with a track matching the groove track): edits change where the groove plays the notes
     m_flex.onClick.subscribe(this, [this]{ session.project.setFlexView(!session.project.flexView()); });
     QuickHelp::Set(&m_flex, "Flex", "Shown when the track matches the groove track: its notes are shown where they play, the groove's "
                    "(outlined: where they were played, kept as they are). On, moving or resizing a note changes where the groove plays it and "
                    "the original stays. Off, it moves the original, and the groove places it again. (⌃F)");
-    QuickHelp::SetTip(&m_flex, "Flex", "⌃F");
+    CZ::MHelpTag::Set(&m_flex, "Flex", "⌃F");
     QuickHelp::Set(&m_catch, "Catch", "When on, the Piano Roll follows the playhead: the page turns when it reaches the right end. Scrolling by hand while playing turns it off. (`)");
-    QuickHelp::SetTip(&m_catch, "Catch Playhead Position", "`");
+    CZ::MHelpTag::Set(&m_catch, "Catch Playhead Position", "`");
     m_barRight.layout().setFlex(1.f);
     m_barRight.layout().setJustifyContent(YGJustifyFlexEnd);
     m_barRight.setInputRegion(&NoInput);
@@ -1412,7 +1413,7 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     m_playhead.layout().setHeightPercent(100.f);
 
     QuickHelp::Set(&m_tab, "Piano Roll", "Shows the notes of the selected MIDI regions on a grid of keys over time. (E shows or hides it)");
-    QuickHelp::SetTip(&m_tab, "Piano Roll", "E");
+    CZ::MHelpTag::Set(&m_tab, "Piano Roll", "E");
     m_tab.onClick.subscribe(this, [this]{ setTab(Tab::PianoRoll); });
     QuickHelp::Set(&m_tempoTab, "Smart Tempo", "Shows the beats Smart Tempo found in the selected audio region, to correct its tempo and downbeat.");
     m_tempoTab.onClick.subscribe(this, [this]{ setTab(Tab::SmartTempo); });

@@ -1,3 +1,4 @@
+#include <CZ/Marco/Roles/MHelpTag.h>
 #include <UI/QuickHelp.h>
 #include <UI/ControlBar.h>
 #include <CZ/Core/CZTime.h>
@@ -534,7 +535,7 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     m_toolbar.onClick.subscribe(this, [this]{ m_session.ask("toggle-toolbar"); });
     m_notePad.onClick.subscribe(this, [this]{ m_session.ask("toggle-note-pad"); });
     QuickHelp::Set(&m_notePad, "Note Pad", "Shows or hides the Note Pad, at the right of the window: notes about the project and about each track. (⌃⌥P)");
-    QuickHelp::SetTip(&m_notePad, "Note Pad", "⌃⌥P");
+    CZ::MHelpTag::Set(&m_notePad, "Note Pad", "⌃⌥P");
 
     /* Quick Help */
     QuickHelp::Set(&m_library, "Library", "Shows or hides the Library, where the sounds for the selected track are chosen. (Y)");
@@ -555,21 +556,21 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     QuickHelp::Set(&m_cycle, "Cycle", "Turns the cycle on or off: playback repeats the range marked in the ruler in yellow. (C)");
 
     // Tooltips (Logic's help tags): the buttons with a key
-    QuickHelp::SetTip(&m_library, "Library", "Y");
-    QuickHelp::SetTip(&m_inspector, "Inspector", "I");
-    QuickHelp::SetTip(&m_quickHelp, "Quick Help", "?");
-    QuickHelp::SetTip(&m_toolbar, "Toolbar", "⌃⌥T");
-    QuickHelp::SetTip(&m_mixer, "Mixer", "X");
-    QuickHelp::SetTip(&m_editors, "Editors", "E");
-    QuickHelp::SetTip(&m_rewind, "Rewind", ",");
-    QuickHelp::SetTip(&m_forward, "Forward", ".");
-    QuickHelp::SetTip(&m_stop, "Stop", "Space");
-    QuickHelp::SetTip(&m_play, "Play", "Space");
-    QuickHelp::SetTip(&m_record, "Record", "R");
-    QuickHelp::SetTip(&m_tuner, "Tuner", "");
-    QuickHelp::SetTip(&m_countIn, "Count-in", "⇧K");
-    QuickHelp::SetTip(&m_metronome, "Metronome", "K");
-    QuickHelp::SetTip(&m_cycle, "Cycle", "C");
+    CZ::MHelpTag::Set(&m_library, "Library", "Y");
+    CZ::MHelpTag::Set(&m_inspector, "Inspector", "I");
+    CZ::MHelpTag::Set(&m_quickHelp, "Quick Help", "?");
+    CZ::MHelpTag::Set(&m_toolbar, "Toolbar", "⌃⌥T");
+    CZ::MHelpTag::Set(&m_mixer, "Mixer", "X");
+    CZ::MHelpTag::Set(&m_editors, "Editors", "E");
+    CZ::MHelpTag::Set(&m_rewind, "Rewind", ",");
+    CZ::MHelpTag::Set(&m_forward, "Forward", ".");
+    CZ::MHelpTag::Set(&m_stop, "Stop", "Space");
+    CZ::MHelpTag::Set(&m_play, "Play", "Space");
+    CZ::MHelpTag::Set(&m_record, "Record", "R");
+    CZ::MHelpTag::Set(&m_tuner, "Tuner", "");
+    CZ::MHelpTag::Set(&m_countIn, "Count-in", "⇧K");
+    CZ::MHelpTag::Set(&m_metronome, "Metronome", "K");
+    CZ::MHelpTag::Set(&m_cycle, "Cycle", "C");
     QuickHelp::SetDynamic(&m_lcd, [this]{ return m_lcd.help(); });
     QuickHelp::Set(&m_master, "Master Volume", "The output's volume, with its level inside the slider. Drag to change it; double-click to go back to 0 dB.");
     m_play.onClick.subscribe(this, [this]{ m_session.togglePlay(); });

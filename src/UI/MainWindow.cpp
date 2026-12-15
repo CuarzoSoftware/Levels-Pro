@@ -295,9 +295,6 @@ MainWindow::MainWindow() noexcept :
         if (m_quickHelpShown)
             m_inspector.setHelp(QuickHelp::UnderPointer());
 
-        // Tooltips: shown where the pointer rests, hidden by a move, a press or a key
-        QuickHelp::UpdateTip(std::exchange(m_tipPressed, false));
-
         // Once mapped, the window is exported for the file chooser (a child of it)
         if (mapped())
             m_export.exportSurface(wlSurface());
@@ -1073,13 +1070,11 @@ bool MainWindow::command(const std::string &id)
 void MainWindow::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     MToplevel::pointerButtonEvent(e);
-    m_tipPressed |= e.pressed;
 }
 
 void MainWindow::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
 {
     MToplevel::keyboardKeyEvent(e);
-    m_tipPressed |= e.isPressed;
 
     // Typing in a text field (a track's name, a search): the keys are its own, no command runs
     const bool typingText { dynamic_cast<AKCoreTextEditor*>(scene().keyboardFocus()) != nullptr };

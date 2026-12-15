@@ -1,3 +1,4 @@
+#include <CZ/Marco/Roles/MHelpTag.h>
 #include <UI/QuickHelp.h>
 #include <linux/input-event-codes.h>
 #include <UI/MixerView.h>
@@ -1284,8 +1285,8 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
     // The keys act on the selected track (Stereo Out's mute has none)
     if (!master)
     {
-        QuickHelp::SetTip(&m_mute, "Mute", "M");
-        QuickHelp::SetTip(&m_solo, "Solo", "S");
+        CZ::MHelpTag::Set(&m_mute, "Mute", "M");
+        CZ::MHelpTag::Set(&m_solo, "Solo", "S");
     }
     QuickHelp::Set(&m_record, "Record Enable", "Arms the track: Record records its input on it (on an instrument track, what you play on a MIDI keyboard). Option-click arms only this track.");
     QuickHelp::Set(&m_monitor, "Input Monitoring", "Lets you hear the track's input through this channel strip, whether or not it's armed. On an instrument track: MIDI keyboards play it even when it isn't selected.");
