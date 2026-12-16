@@ -1,5 +1,6 @@
 #include <UI/MainWindow.h>
 #include <CZ/Marco/MApp.h>
+#include <CZ/Marco/MAppRequest.h>
 #include <CZ/Core/CZTimer.h>
 #include <cstdlib>
 #include <filesystem>
@@ -12,6 +13,15 @@ int main(int argc, char **argv)
     // Asked by the app itself to list the plug-ins of a file (see ScanPlugins()): no window
     if (argc == 3 && std::string(argv[1]) == "--scan-clap")
         return LV::ScanClapMain(argv[2]);
+
+    MAppRequest request;
+
+    for (int i = 1; i < argc; i++)
+        request.files.emplace_back(std::filesystem::absolute(argv[i]));
+
+    // Already running: that one opens them
+    if (request.send("org.cuarzo.LevelsPro"))
+        return 0;
 
     auto app { MApp::Make() };
 
@@ -34,28 +44,8 @@ int main(int argc, char **argv)
     });
     window.setMapped(true);
 
-    // A project to open, or audio and MIDI files to import (each on a track of its own)
-    std::vector<std::filesystem::path> audio;
-
-    for (int i = 1; i < argc; i++)
-    {
-        const auto path { std::filesystem::absolute(argv[i]) };
-
-        // A project file, or a project folder
-        if (path.extension() == LV::Project::Extension || std::filesystem::is_directory(path))
-        {
-            window.openProject(path);
-            audio.clear();
-            break;
-        }
-
-        audio.emplace_back(path);
-    }
-
-    window.importMidiFiles(audio, 0);
-
-    if (!audio.empty())
-        window.importFiles(audio, 0, 0);
+    app->setRequestHandler([&window](const MAppRequest &request){ window.handle(request); });
+    window.handle(request);
 
     // For scripts and tests: commands to run a moment after startup ("toggle-mixer,play"), when
     // a project given to open has been read. "wait:500" waits that many milliseconds

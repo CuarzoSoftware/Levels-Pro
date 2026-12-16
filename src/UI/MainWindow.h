@@ -67,9 +67,16 @@ public:
 
     Session session;
 
-    /// Opens a project file (asks first if there are unsaved changes).
+    /// Opens a project file, in place of the project there is (its changes are lost, see confirmDiscard()).
     void openProject(const std::filesystem::path &path);
     void addRecent(const std::filesystem::path &path);
+
+    /**
+     * @brief What the app is launched for, by this process or another: it opens a project in place
+     *        of the one there is (asking about its changes first), or imports audio and MIDI files in
+     *        it, each on a track of its own. Without files it just comes forward.
+     */
+    void handle(const CZ::MAppRequest &request);
 
     /// Adds audio files as regions, one after another, on the track @p trackId (0: a new track for
     /// each file) starting at @p frame. @p atEnd: new tracks go below the last one (dropped files,

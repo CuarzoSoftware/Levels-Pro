@@ -53,6 +53,10 @@ meson compile -C build
 ./build/cz-levels-pro [project.levels | audio or MIDI files…]
 ```
 
+Only one instance runs, with one project open. Launched again it comes forward: a project opens in
+place of the current one (it asks about unsaved changes first), audio and MIDI files are imported in
+it.
+
 ## License
 
 Levels Pro is licensed under the GNU Lesser General Public License 2.1 (see `LICENSE`). CLAP's

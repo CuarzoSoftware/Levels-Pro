@@ -14,6 +14,7 @@
 #include <CZ/Core/Events/CZPointerMoveEvent.h>
 #include <CZ/Heaven/Client/HNClient.h>
 #include <CZ/Marco/MApp.h>
+#include <CZ/Marco/MAppRequest.h>
 #include <linux/input-event-codes.h>
 #include <algorithm>
 #include <chrono>
@@ -2177,6 +2178,39 @@ void MainWindow::openProject(const fs::path &chosen)
                 : result->warnings.empty() ? "Some plug-ins couldn’t be loaded. Their slots are kept, without effect."
                 : "Some audio files and plug-ins couldn’t be loaded.", list);
     });
+}
+
+void MainWindow::handle(const MAppRequest &request)
+{
+    std::vector<fs::path> audio;
+    std::error_code ec;
+
+    if (mapped())
+        activate(request.activationToken);
+
+    for (const std::string &file : request.files)
+    {
+        const fs::path path { file };
+
+        // A project file, or a project folder: just that one
+        if (path.extension() == Project::Extension || fs::is_directory(path, ec))
+        {
+            // Already open: nothing to do
+            if (const fs::path project { Project::ResolveProjectPath(path) }; !project.empty() && !session.project.path().empty() &&
+                fs::equivalent(project, session.project.path(), ec))
+                return;
+
+            confirmDiscard([this, path]{ openProject(path); });
+            return;
+        }
+
+        audio.emplace_back(path);
+    }
+
+    importMidiFiles(audio, 0);
+
+    if (!audio.empty())
+        importFiles(audio, 0, 0);
 }
 
 void MainWindow::addRecent(const fs::path &path)
