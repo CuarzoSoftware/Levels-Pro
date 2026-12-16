@@ -22,6 +22,7 @@
 #include <UI/Tools.h>
 #include <UI/Worker.h>
 #include <CZ/AK/Nodes/AKWindowButtonGroup.h>
+#include <CZ/Marco/Roles/MAboutWindow.h>
 #include <CZ/Marco/Roles/MDialog.h>
 #include <CZ/Marco/Roles/MMenu.h>
 #include <CZ/Marco/Roles/MToplevel.h>
@@ -183,6 +184,7 @@ private:
     void toggleMusicalTyping();
     void record();
     void openSettings(SettingsView::Pane pane);
+    void openAbout(const std::string &activationToken);
     void openProjectSettings(ProjectSettingsView::Pane pane);
 
     /// The command a key press is the shortcut of, if any, run.
@@ -284,6 +286,7 @@ private:
     std::map<uint64_t, std::unique_ptr<PluginWindow>> m_instrumentWindows; ///< By track
     std::unique_ptr<NewTrackDialog> m_newTrack;
     std::unique_ptr<SettingsWindow> m_settings;
+    std::unique_ptr<CZ::MAboutWindow> m_about;
     std::unique_ptr<ProjectSettingsWindow> m_projectSettings;
     std::unique_ptr<UndoHistoryWindow> m_undoHistory;
     std::unique_ptr<MixerWindow> m_mixerWindow; ///< Window › Mixer (the Mixer in a window of its own)

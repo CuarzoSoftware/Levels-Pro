@@ -683,6 +683,8 @@ void MainWindow::addCommands()
             p.setTrackInputMonitoring(t->id, !t->inputMonitoring);
     }, canArm);
     setChecked("input-monitoring", [&p]{ const Track *t { p.selectedTrack() }; return t && t->inputMonitoring; });
+    // Not in the menus: the bar has its own, in the menu with the app's name (see HNClient::onSettings)
+    add("about", "About Levels Pro…", "", 0, None, [this]{ later([this]{ openAbout(""); }); });
     add("settings", "Settings…", "⌃,", KEY_COMMA, Cmd, [this]{ openSettings(SettingsView::Pane::Audio); });
     add("project-settings", "Project Settings…", "⌥P", KEY_P, AltKey, [this]{ openProjectSettings(ProjectSettingsView::Pane::General); });
     add("audio-settings", "Audio Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Audio); });
@@ -1166,6 +1168,28 @@ void MainWindow::openSettings(SettingsView::Pane pane)
     m_settings->open(pane);
 }
 
+void MainWindow::openAbout(const std::string &activationToken)
+{
+    if (!m_about)
+    {
+        m_about = std::make_unique<MAboutWindow>(MAboutWindow::Info {
+            .name = "Levels Pro",
+            .version = APP_VERSION,
+            .description = "A digital audio workstation: record, edit and mix audio and software instruments, with plug-ins, automation and everything a song needs.",
+            .details = {
+                { "Developer", "Eduardo Hopperdietzel" },
+                { "Contact", "ehopperdietzel@gmail.com", "mailto:ehopperdietzel@gmail.com" },
+                { "Source Code", "github.com/CuarzoSoftware/Levels-Pro", "https://github.com/CuarzoSoftware/Levels-Pro" },
+                { "Report a Bug", "Issues on GitHub", "https://github.com/CuarzoSoftware/Levels-Pro/issues" },
+                { "License", "GNU LGPL 2.1", "https://github.com/CuarzoSoftware/Levels-Pro/blob/master/LICENSE" },
+                { "Part of", "Cuarzo Desktop", "https://github.com/CuarzoSoftware/Cuarzo" } },
+            .copyright = "Copyright © 2020–2026 Eduardo Hopperdietzel",
+            .icon = "org.cuarzo.LevelsPro" });
+    }
+
+    m_about->open(activationToken);
+}
+
 void MainWindow::openProjectSettings(ProjectSettingsView::Pane pane)
 {
     if (!m_projectSettings)
@@ -1390,7 +1414,7 @@ void MainWindow::buildMenuBar()
     }
 
     const std::vector<std::pair<std::string, std::vector<std::string>>> menus {
-        { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "project-settings", "settings", "-", "close" } },
+        { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "project-settings", "-", "close" } },
         { "Edit", { "undo", "redo", "undo-history", "delete-undo-history", "-", "cut", "copy", "paste", "delete", "select-all", "-", "split", "join", "repeat", "loop", "mute-regions", "-", "tool-menu", "-",
                     "quantize", "transpose-up", "transpose-down", "octave-up", "octave-down", "-",
                     "toggle-flex", ">Flex:slice-transients,flex-delete-all,flex-delete-manual,-,flex-quantize-pitch,flex-reset-pitch,-,flex-midi",
@@ -1514,7 +1538,8 @@ void MainWindow::buildMenuBar()
         m_heaven->commit();
     });
     m_heaven->onQuit.subscribe(this, [this]{ close(); });
-    m_heaven->onSettings.subscribe(this, [this]{ later([this]{ openSettings(SettingsView::Pane::Audio); }); });
+    m_heaven->onAbout.subscribe(this, [this]{ later([this, token { m_heaven->activationToken() }]{ openAbout(token); }); });
+    m_heaven->onSettings.subscribe(this, [this]{ later([this, token { m_heaven->activationToken() }]{ activate(token); openSettings(SettingsView::Pane::Audio); }); });
     m_heaven->setActiveTopbar(m_topbar.get());
     updateMenuBar();
 }

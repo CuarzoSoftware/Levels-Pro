@@ -46,7 +46,7 @@ dl_dep = meson.get_compiler('cpp').find_library('dl', required : false)
 # Cursors drawn by the app (the Loop pointer): needs a Marco with MApp::setCursorImage(). The
 # Marco built with it in the Cuarzo tree has it (and can't be probed: it isn't built yet)
 cpp = meson.get_compiler('cpp')
-ui_args = []
+ui_args = ['-DAPP_VERSION="' + meson.project_version() + '"']
 
 if cz_marco_dep.type_name() == 'internal'
     ui_args += '-DLV_CURSOR_IMAGE'
