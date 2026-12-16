@@ -21,16 +21,10 @@
 #include <UI/Tools.h>
 #include <UI/Worker.h>
 #include <CZ/AK/Nodes/AKWindowButtonGroup.h>
-#include <CZ/Marco/Roles/MAboutWindow.h>
+#include <CZ/Marco/MCommands.h>
 #include <CZ/Marco/Roles/MDialog.h>
 #include <CZ/Marco/Roles/MMenu.h>
 #include <CZ/Marco/Roles/MToplevel.h>
-#include <CZ/Heaven/Client/HNClient.h>
-#include <CZ/Heaven/Client/HNTopbar.h>
-#include <CZ/Heaven/Client/HNMenu.h>
-#include <CZ/Heaven/Client/HNAction.h>
-#include <CZ/Heaven/Client/HNToggle.h>
-#include <CZ/Heaven/Client/HNDivider.h>
 #include <CZ/Marco/MDNDOffer.h>
 #include <functional>
 #include <map>
@@ -98,22 +92,9 @@ protected:
     void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
 
 private:
-    struct Command
-    {
-        std::string title, shortcut;      ///< As shown in menus ("⌃S")
-        uint32_t key { 0 };                 ///< Key code (0: none)
-        bool ctrl { false }, shift { false }, alt { false };
-        std::function<void()> run;
-        std::function<bool()> enabled;    ///< Empty: always
-        std::function<bool()> checked;    ///< Set: shown with a check mark in the menu bar when true
-        bool radio { false };             ///< Its check is a radio button (one of a set)
-    };
-
     void addCommands();
-    void setChecked(const std::string &id, std::function<bool()> checked, bool radio = false) { m_commands[id].checked = std::move(checked); m_commands[id].radio = radio; }
-    void add(const std::string &id, const std::string &title, const std::string &shortcut, uint32_t key, int mods, std::function<void()> run, std::function<bool()> enabled = {});
+    void setChecked(const std::string &id, std::function<bool()> checked, bool radio = false) { auto *c { m_commands.find(id) }; c->checked = std::move(checked); c->radio = radio; }
     void buildMenuBar();
-    void fillRecentMenu();
     void updateMenuBar();
     void showMenu(const std::vector<std::string> &ids, const CZ::CZInputEvent *event);
 
@@ -169,11 +150,9 @@ private:
     void askName(const std::string &title, const std::string &name, std::function<void(const std::string&)> then);
     static std::string ScreensetName(int number) { return "Screenset " + std::to_string(number); }
     bool m_applyingScreenset { false };
-    std::shared_ptr<CZ::HNClientAPI::HNMenu> m_screensetMenu; // Its title: the screenset shown
     void updateToolbar();
     bool m_libraryShown { false }, m_inspectorShown { false }, m_quickHelpShown { false }, m_toolbarShown { false };
     void alert(const std::string &title, const std::string &message);
-    void later(std::function<void()> fn) { m_later.emplace_back(std::move(fn)); }
     void addTrack();
     void openNewTrackDialog();
 
@@ -183,7 +162,6 @@ private:
     void toggleMusicalTyping();
     void record();
     void openSettings(SettingsView::Pane pane);
-    void openAbout(const std::string &activationToken);
     void openProjectSettings(ProjectSettingsView::Pane pane);
 
     /// The command a key press is the shortcut of, if any, run.
@@ -268,11 +246,9 @@ private:
     NotePadView m_notePad { session, &m_main };
     CZ::AKContainer m_menuAnchor { YGFlexDirectionRow, false, this };
 
-    std::map<std::string, Command> m_commands;
-    std::vector<std::string> m_commandOrder;
+    CZ::MCommands m_commands { this };
     ToolMenu m_menu; ///< Every menu the window shows (a ToolMenu: the Tool menu's keys)
     MenuGuard m_menuGuard { m_menu };
-    std::unique_ptr<CZ::MDialog> m_dialog;
     CZ::MFileChooser m_fileChooser;
     Worker m_worker;
 
@@ -284,7 +260,6 @@ private:
     std::map<uint64_t, std::unique_ptr<PluginWindow>> m_instrumentWindows; ///< By track
     std::unique_ptr<NewTrackDialog> m_newTrack;
     std::unique_ptr<SettingsWindow> m_settings;
-    std::unique_ptr<CZ::MAboutWindow> m_about;
     std::unique_ptr<ProjectSettingsWindow> m_projectSettings;
     std::unique_ptr<UndoHistoryWindow> m_undoHistory;
     std::unique_ptr<MixerWindow> m_mixerWindow; ///< Window › Mixer (the Mixer in a window of its own)
@@ -292,18 +267,10 @@ private:
     std::unique_ptr<MusicalTyping> m_typing;
     std::string m_status; ///< What the worker is doing, shown in the title
     float m_splitStartHeight { 0.f };
-    std::vector<std::function<void()>> m_later; ///< Run on the next tick (what can't run inside a dialog's button)
     bool m_closing { false };
     bool m_maximizedOnOpen { false }; // Asked once, when the compositor said it can
 
     /* Global menu bar (Heaven) */
-    std::shared_ptr<CZ::HNClientAPI::HNClient> m_heaven;
-    std::shared_ptr<CZ::HNClientAPI::HNTopbar> m_topbar;
-    std::vector<std::shared_ptr<CZ::HNClientAPI::HNObject>> m_menuObjects;
-    std::vector<std::pair<std::string, std::shared_ptr<CZ::HNClientAPI::HNAction>>> m_menuActions;
-    std::vector<std::pair<std::string, std::shared_ptr<CZ::HNClientAPI::HNToggle>>> m_menuToggles;
-    std::shared_ptr<CZ::HNClientAPI::HNMenu> m_recentMenu; // File > Open Recent
-    std::vector<std::shared_ptr<CZ::HNClientAPI::HNObject>> m_recentItems;
 };
 
 }

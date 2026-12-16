@@ -12,6 +12,7 @@
 #include <CZ/Core/Events/CZKeyboardKeyEvent.h>
 #include <CZ/Core/Events/CZPointerButtonEvent.h>
 #include <CZ/Core/Events/CZPointerMoveEvent.h>
+#include <CZ/Heaven/Client/HNClient.h>
 #include <CZ/Marco/MApp.h>
 #include <linux/input-event-codes.h>
 #include <algorithm>
@@ -20,7 +21,6 @@
 #include <unistd.h>
 
 using namespace CZ;
-using namespace CZ::HNClientAPI;
 namespace fs = std::filesystem;
 
 namespace LV
@@ -282,15 +282,6 @@ MainWindow::MainWindow() noexcept :
     });
 
     session.onTick.subscribe(this, [this]{
-        if (!m_later.empty())
-        {
-            const auto fns { std::move(m_later) };
-            m_later.clear();
-
-            for (const auto &fn : fns)
-                fn();
-        }
-
         if (m_quickHelpShown)
             m_inspector.setHelp(QuickHelp::UnderPointer());
 
@@ -340,7 +331,7 @@ MainWindow::MainWindow() noexcept :
     });
 
     addCommands();
-    m_toolbar.setTips([this](const std::string &id){ const auto it { m_commands.find(id) }; return it == m_commands.end() ? std::string() : it->second.shortcut; });
+    m_toolbar.setTips([this](const std::string &id){ const auto *c { m_commands.find(id) }; return c ? c->shortcut.toSymbols() : std::string(); });
     buildMenuBar();
     scanPlugins();
 
@@ -399,10 +390,7 @@ MainWindow::MainWindow() noexcept :
                              std::function<void()> yes){
         // Out of the event that asked (a drag let go): the dialog opens on the next turn
         later([this, title, message, no, yesLabel, yes]{
-            m_dialog = std::make_unique<MDialog>(title, message);
-            m_dialog->addButton(no, MDialog::Role::Cancel);
-            m_dialog->addButton(yesLabel, MDialog::Role::Default, [this, yes]{ later(yes); return true; });
-            m_dialog->open(*this);
+            ask(title, message, { no, yesLabel }, [yes](size_t button){ if (button == 1) yes(); });
         });
     };
     session.startEngine();
@@ -417,12 +405,6 @@ MainWindow::~MainWindow() noexcept
 
 /* ------------------------------------------- Commands ------------------------------------------ */
 
-void MainWindow::add(const std::string &id, const std::string &title, const std::string &shortcut, UInt32 key, int mods, std::function<void()> run, std::function<bool()> enabled)
-{
-    m_commands[id] = { title, shortcut, key, bool(mods & Cmd), bool(mods & ShiftKey), bool(mods & AltKey), std::move(run), std::move(enabled) };
-    m_commandOrder.emplace_back(id);
-}
-
 void MainWindow::addCommands()
 {
     auto &p { session.project };
@@ -434,29 +416,29 @@ void MainWindow::addCommands()
     const auto hasTrack { [this]{ return session.project.selectedTrack() != nullptr; } };
 
     /* File */
-    add("new", "New", "⌃N", KEY_N, Cmd, [this]{ confirmDiscard([this]{ newProject(); }); });
-    add("open", "Open…", "⌃O", KEY_O, Cmd, [this]{ confirmDiscard([this]{ chooseProject(); }); });
-    add("save", "Save", "⌃S", KEY_S, Cmd, [this]{ save(); });
-    add("save-as", "Save As…", "⌃⇧S", KEY_S, Cmd | ShiftKey, [this]{ saveAs(); });
-    add("import", "Import Audio File…", "⌃⇧I", KEY_I, Cmd | ShiftKey, [this]{ chooseImport(); });
-    add("import-midi", "Import MIDI File…", "", 0, None, [this]{ chooseMidiImport(); });
-    add("bounce", "Bounce Project…", "⌃B", KEY_B, Cmd, [this]{ bounce(); }, [this]{ return session.project.length() > 0 && !m_worker.busy(); });
-    add("close", "Close", "⌃W", KEY_W, Cmd, [this]{ close(); });
+    m_commands.add("new", "New", "⌃N", [this]{ confirmDiscard([this]{ newProject(); }); });
+    m_commands.add("open", "Open…", "⌃O", [this]{ confirmDiscard([this]{ chooseProject(); }); });
+    m_commands.add("save", "Save", "⌃S", [this]{ save(); });
+    m_commands.add("save-as", "Save As…", "⌃⇧S", [this]{ saveAs(); });
+    m_commands.add("import", "Import Audio File…", "⌃⇧I", [this]{ chooseImport(); });
+    m_commands.add("import-midi", "Import MIDI File…", "", [this]{ chooseMidiImport(); });
+    m_commands.add("bounce", "Bounce Project…", "⌃B", [this]{ bounce(); }, [this]{ return session.project.length() > 0 && !m_worker.busy(); });
+    m_commands.add("close", "Close", "⌃W", [this]{ close(); });
 
     /* Edit */
-    add("undo", "Undo", "⌃Z", KEY_Z, Cmd, [&p]{ p.undo(); }, [&p]{ return p.canUndo(); });
-    add("redo", "Redo", "⌃⇧Z", KEY_Z, Cmd | ShiftKey, [&p]{ p.redo(); }, [&p]{ return p.canRedo(); });
-    add("undo-history", "Undo History…", "⌃⌥Z", KEY_Z, Cmd | AltKey, [this]{ openUndoHistory(); });
-    add("delete-undo-history", "Delete Undo History", "", 0, None, [&p]{ p.clearUndoHistory(); }, [&p]{ return p.canUndo() || p.canRedo(); });
-    add("cut", "Cut", "⌃X", KEY_X, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.cutNotes() : p.cutSelectedRegions(); },
+    m_commands.add("undo", "Undo", "⌃Z", [&p]{ p.undo(); }, [&p]{ return p.canUndo(); });
+    m_commands.add("redo", "Redo", "⌃⇧Z", [&p]{ p.redo(); }, [&p]{ return p.canRedo(); });
+    m_commands.add("undo-history", "Undo History…", "⌃⌥Z", [this]{ openUndoHistory(); });
+    m_commands.add("delete-undo-history", "Delete Undo History", "", [&p]{ p.clearUndoHistory(); }, [&p]{ return p.canUndo() || p.canRedo(); });
+    m_commands.add("cut", "Cut", "⌃X", [this, &p, roll]{ roll() ? m_pianoRoll.cutNotes() : p.cutSelectedRegions(); },
         [roll, hasRegions, hasNotes]{ return roll() ? hasNotes() : hasRegions(); });
-    add("copy", "Copy", "⌃C", KEY_C, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.copyNotes() : p.copySelectedRegions(); },
+    m_commands.add("copy", "Copy", "⌃C", [this, &p, roll]{ roll() ? m_pianoRoll.copyNotes() : p.copySelectedRegions(); },
         [roll, hasRegions, hasNotes]{ return roll() ? hasNotes() : hasRegions(); });
-    add("paste", "Paste", "⌃V", KEY_V, Cmd, [this, roll]{ roll() ? m_pianoRoll.pasteNotes() : session.project.pasteAt(session.playhead()); },
+    m_commands.add("paste", "Paste", "⌃V", [this, roll]{ roll() ? m_pianoRoll.pasteNotes() : session.project.pasteAt(session.playhead()); },
         [this, roll]{ return roll() ? m_pianoRoll.canPaste() && !m_pianoRoll.regions().empty()
                                     : session.project.canPaste() && session.project.selectedAudioTrack(); });
     const auto hasMarquee { [this]{ return !session.marquee.empty(); } };
-    add("delete", "Delete", "⌫", KEY_BACKSPACE, None, [this, &p, roll]{
+    m_commands.add("delete", "Delete", "⌫", [this, &p, roll]{
             // Selected automation points first (like Logic's), then the marquee, then the regions
             if (roll())
                 m_pianoRoll.deleteSelected();
@@ -471,8 +453,8 @@ void MainWindow::addCommands()
                 p.deleteSelectedRegions();
         },
         [&p, roll, hasRegions, hasNotes, hasMarquee]{ return roll() ? hasNotes() : hasRegions() || hasMarquee() || p.hasSelectedAutoPoints(); });
-    add("select-all", "Select All", "⌃A", KEY_A, Cmd, [this, &p, roll]{ roll() ? m_pianoRoll.selectAll() : p.selectAllRegions(); });
-    add("split", "Split at Playhead", "⌃T", KEY_T, Cmd, [this]{
+    m_commands.add("select-all", "Select All", "⌃A", [this, &p, roll]{ roll() ? m_pianoRoll.selectAll() : p.selectAllRegions(); });
+    m_commands.add("split", "Split at Playhead", "⌃T", [this]{
         // A marquee: at its edges
         if (const auto m { session.marquee }; !m.empty())
         {
@@ -482,34 +464,34 @@ void MainWindow::addCommands()
         else
             session.project.splitAt(session.playhead());
     });
-    add("join", "Join Regions", "⌃J", KEY_J, Cmd, [this]{
+    m_commands.add("join", "Join Regions", "⌃J", [this]{
         std::string error;
 
         if (!session.project.joinRegions(session.project.selectedRegionIds(), error))
             alert("The regions can't be joined", error);
     }, hasRegions);
-    add("mute-regions", "Mute/Unmute Regions", "⌃M", KEY_M, Cmd, [&p]{
+    m_commands.add("mute-regions", "Mute/Unmute Regions", "⌃M", [&p]{
         // The first one's new state goes for all of them
         const auto ids { p.selectedRegionIds() };
         const Region *first { ids.empty() ? nullptr : p.findRegion(ids.front()) };
         const bool mute { first && !first->muted };
         p.editRegions(ids, [mute](Track &, Region &r){ r.muted = mute; });
     }, hasRegions);
-    add("tool-menu", "Show Tool Menu", "T", KEY_T, None, [this]{ showToolMenu(ToolSlot::Left, nullptr); });
-    add("repeat", "Repeat", "⌃R", KEY_R, Cmd, [&p]{ p.repeatSelectedRegions(); }, hasRegions);
-    add("loop", "Loop", "L", KEY_L, None, [&p]{ p.toggleLoopSelectedRegions(); }, hasRegions);
-    add("cycle-regions", "Set Cycle by Regions", "⌃U", KEY_U, Cmd, [&p]{ p.setCycleBySelection(); }, hasRegions);
+    m_commands.add("tool-menu", "Show Tool Menu", "T", [this]{ showToolMenu(ToolSlot::Left, nullptr); });
+    m_commands.add("repeat", "Repeat", "⌃R", [&p]{ p.repeatSelectedRegions(); }, hasRegions);
+    m_commands.add("loop", "Loop", "L", [&p]{ p.toggleLoopSelectedRegions(); }, hasRegions);
+    m_commands.add("cycle-regions", "Set Cycle by Regions", "⌃U", [&p]{ p.setCycleBySelection(); }, hasRegions);
 
     /* Track */
-    add("new-track", "New Tracks…", "⌃⌥N", KEY_N, Cmd | AltKey, [this]{ openNewTrackDialog(); });
-    add("new-audio-track", "New Audio Track", "⌃⌥A", KEY_A, Cmd | AltKey, [this]{ addTrack(); });
-    add("new-instrument-track", "New Software Instrument Track", "⌃⌥S", KEY_S, Cmd | AltKey, [this]{
+    m_commands.add("new-track", "New Tracks…", "⌃⌥N", [this]{ openNewTrackDialog(); });
+    m_commands.add("new-audio-track", "New Audio Track", "⌃⌥A", [this]{ addTrack(); });
+    m_commands.add("new-instrument-track", "New Software Instrument Track", "⌃⌥S", [this]{
         session.project.addTrack({}, Track::Kind::Instrument);
     });
-    add("new-drummer-track", "New Drummer Track", "⌃⌥U", KEY_U, Cmd | AltKey, [this]{ makeDrummer(0, DefaultDrummer().id); });
-    add("rename-track", "Rename Track", "⇧Return", KEY_ENTER, ShiftKey, [this]{ m_tracks.renameSelectedTrack(); }, hasTrack);
-    add("track-color", "Track Color…", "⌥C", KEY_C, AltKey, [this]{ showTrackColorMenu(nullptr); }, hasTrack);
-    add("track-icon", "Track Icon…", "", 0, None, [this]{ showTrackIconMenu(nullptr); }, hasTrack);
+    m_commands.add("new-drummer-track", "New Drummer Track", "⌃⌥U", [this]{ makeDrummer(0, DefaultDrummer().id); });
+    m_commands.add("rename-track", "Rename Track", "⇧Return", [this]{ m_tracks.renameSelectedTrack(); }, hasTrack);
+    m_commands.add("track-color", "Track Color…", "⌥C", [this]{ showTrackColorMenu(nullptr); }, hasTrack);
+    m_commands.add("track-icon", "Track Icon…", "", [this]{ showTrackIconMenu(nullptr); }, hasTrack);
     const auto canDuplicate { [&p]{ const Track *t { p.selectedTrack() }; return t && p.trackIndex(t->id) >= 0 && !p.stackMain(*t); } }; // Not an aux nor a stack
 
     // Track stacks (Logic's): of the selected tracks
@@ -518,24 +500,24 @@ void MainWindow::addCommands()
     const auto stackOf { [&p]() -> uint64_t {
         const Track *t { p.selectedTrack() };
         return !t ? 0 : p.stackMain(*t) ? t->id : t->stack; } };
-    add("create-stack", "Create Track Stack…", "⌃⇧D", KEY_D, Cmd | ShiftKey, [this, &p]{
+    m_commands.add("create-stack", "Create Track Stack…", "⌃⇧D", [this, &p]{
         std::vector<MenuItem> items;
         items.push_back({ "Folder Stack: controls them as one, their routing as it is", [&p]{ p.createStack(p.selectedTrackIds(), false); } });
         items.push_back({ "Summing Stack: their outputs to one aux (a subgroup)", [&p]{ p.createStack(p.selectedTrackIds(), true); } });
         session.menuBelow = {};
         showItems(items, nullptr);
     }, canStack);
-    add("create-folder-stack", "Create Folder Stack", "⌃⇧H", KEY_H, Cmd | ShiftKey, [&p]{ p.createStack(p.selectedTrackIds(), false); }, canStack);
-    add("create-summing-stack", "Create Summing Stack", "⌃⇧G", KEY_G, Cmd | ShiftKey, [&p]{ p.createStack(p.selectedTrackIds(), true); }, canStack);
-    add("flatten-stack", "Flatten Stack", "", 0, None, [&p, stackOf]{ p.flattenStack(stackOf()); }, [stackOf]{ return stackOf() != 0; });
-    add("toggle-stack", "Show/Hide Subtracks", "", 0, None, [&p, stackOf]{
+    m_commands.add("create-folder-stack", "Create Folder Stack", "⌃⇧H", [&p]{ p.createStack(p.selectedTrackIds(), false); }, canStack);
+    m_commands.add("create-summing-stack", "Create Summing Stack", "⌃⇧G", [&p]{ p.createStack(p.selectedTrackIds(), true); }, canStack);
+    m_commands.add("flatten-stack", "Flatten Stack", "", [&p, stackOf]{ p.flattenStack(stackOf()); }, [stackOf]{ return stackOf() != 0; });
+    m_commands.add("toggle-stack", "Show/Hide Subtracks", "", [&p, stackOf]{
         if (const Track *m { p.track(stackOf()) }) p.setStackOpen(m->id, !m->stackOpen); }, [stackOf]{ return stackOf() != 0; });
-    add("duplicate-track", "New Track with Duplicate Settings", "⌃D", KEY_D, Cmd, [&p]{ p.duplicateTrack(p.selectedTrackId(), false); }, canDuplicate);
-    add("duplicate-track-content", "Duplicate Track with Content", "⌃⌥⇧D", KEY_D, Cmd | AltKey | ShiftKey,
+    m_commands.add("duplicate-track", "New Track with Duplicate Settings", "⌃D", [&p]{ p.duplicateTrack(p.selectedTrackId(), false); }, canDuplicate);
+    m_commands.add("duplicate-track-content", "Duplicate Track with Content", "⌃⌥⇧D", 
         [&p]{ p.duplicateTrack(p.selectedTrackId(), true); }, canDuplicate);
-    add("delete-track", "Delete Track", "⌃⌫", KEY_BACKSPACE, Cmd, [&p]{ p.removeTrack(p.selectedTrackId()); }, hasTrack);
-    add("mute", "Mute Track", "M", KEY_M, None, [&p]{ if (auto *t { p.selectedTrack() }) p.setTrackMute(t->id, !t->mute); }, hasTrack);
-    add("solo", "Solo Track", "S", KEY_S, None, [&p]{ if (auto *t { p.selectedTrack() }) p.setTrackSolo(t->id, !t->solo); }, hasTrack);
+    m_commands.add("delete-track", "Delete Track", "⌃⌫", [&p]{ p.removeTrack(p.selectedTrackId()); }, hasTrack);
+    m_commands.add("mute", "Mute Track", "M", [&p]{ if (auto *t { p.selectedTrack() }) p.setTrackMute(t->id, !t->mute); }, hasTrack);
+    m_commands.add("solo", "Solo Track", "S", [&p]{ if (auto *t { p.selectedTrack() }) p.setTrackSolo(t->id, !t->solo); }, hasTrack);
     // The next shown track (subtracks of closed stacks skipped)
     const auto step { [&p](int dir) {
         for (int i { p.trackIndex(p.selectedTrackId()) + dir }; i >= 0 && i < int(p.tracks().size()); i += dir)
@@ -545,11 +527,11 @@ void MainWindow::addCommands()
                 return;
             }
     } };
-    add("track-up", "Select Previous Track", "Up", KEY_UP, None, [step]{ step(-1); });
-    add("track-down", "Select Next Track", "Down", KEY_DOWN, None, [step]{ step(1); });
+    m_commands.add("track-up", "Select Previous Track", "Up", [step]{ step(-1); });
+    m_commands.add("track-down", "Select Next Track", "Down", [step]{ step(1); });
 
     /* MIDI: regions, the Piano Roll, Musical Typing */
-    add("create-midi-region", "Create MIDI Region", "", 0, None, [this]{
+    m_commands.add("create-midi-region", "Create MIDI Region", "", [this]{
         // A bar long, at the start of the bar right-clicked
         auto &p { session.project };
         const int64_t bar { p.barAtFrame(session.workspaceTarget.frame) }, at { p.barFrame(bar) };
@@ -558,7 +540,7 @@ void MainWindow::addCommands()
         const Track *t { session.project.track(session.workspaceTarget.trackId) };
         return t && t->instrumentTrack();
     });
-    add("open-piano-roll", "Open in Piano Roll", "", 0, None, [this]{
+    m_commands.add("open-piano-roll", "Open in Piano Roll", "", [this]{
         setEditorShown(true);
         m_pianoRoll.reveal();
     }, [this]{
@@ -567,22 +549,22 @@ void MainWindow::addCommands()
                 return true;
         return false;
     });
-    add("toggle-editor", "Show Editor", "E", KEY_E, None, [this]{ setEditorShown(!m_pianoRoll.visible()); });
-    add("musical-typing", "Show Musical Typing", "⌃K", KEY_K, Cmd, [this]{ toggleMusicalTyping(); });
-    add("quantize", "Quantize Notes", "Q", KEY_Q, None, [this]{ m_pianoRoll.quantizeNotes(); },
+    m_commands.add("toggle-editor", "Show Editor", "E", [this]{ setEditorShown(!m_pianoRoll.visible()); });
+    m_commands.add("musical-typing", "Show Musical Typing", "⌃K", [this]{ toggleMusicalTyping(); });
+    m_commands.add("quantize", "Quantize Notes", "Q", [this]{ m_pianoRoll.quantizeNotes(); },
         [this, roll]{ return roll() && !m_pianoRoll.regions().empty() && m_pianoRoll.quantize > 0; });
-    add("transpose-up", "Transpose Up a Semitone", "⌥↑", KEY_UP, AltKey, [this]{ m_pianoRoll.transpose(1); }, [roll, hasNotes]{ return roll() && hasNotes(); });
-    add("transpose-down", "Transpose Down a Semitone", "⌥↓", KEY_DOWN, AltKey, [this]{ m_pianoRoll.transpose(-1); }, [roll, hasNotes]{ return roll() && hasNotes(); });
-    add("octave-up", "Transpose Up an Octave", "⌥⇧↑", KEY_UP, ShiftKey | AltKey, [this]{ m_pianoRoll.transpose(12); }, [roll, hasNotes]{ return roll() && hasNotes(); });
-    add("octave-down", "Transpose Down an Octave", "⌥⇧↓", KEY_DOWN, ShiftKey | AltKey, [this]{ m_pianoRoll.transpose(-12); }, [roll, hasNotes]{ return roll() && hasNotes(); });
+    m_commands.add("transpose-up", "Transpose Up a Semitone", "⌥↑", [this]{ m_pianoRoll.transpose(1); }, [roll, hasNotes]{ return roll() && hasNotes(); });
+    m_commands.add("transpose-down", "Transpose Down a Semitone", "⌥↓", [this]{ m_pianoRoll.transpose(-1); }, [roll, hasNotes]{ return roll() && hasNotes(); });
+    m_commands.add("octave-up", "Transpose Up an Octave", "⌥⇧↑", [this]{ m_pianoRoll.transpose(12); }, [roll, hasNotes]{ return roll() && hasNotes(); });
+    m_commands.add("octave-down", "Transpose Down an Octave", "⌥⇧↓", [this]{ m_pianoRoll.transpose(-12); }, [roll, hasNotes]{ return roll() && hasNotes(); });
 
     /* Transport */
-    add("play", "Play or Stop", "Space", KEY_SPACE, None, [this]{ session.togglePlay(); });
-    add("return", "Go to Beginning", "Return", KEY_ENTER, None, [this]{
+    m_commands.add("play", "Play or Stop", "Space", [this]{ session.togglePlay(); });
+    m_commands.add("return", "Go to Beginning", "Return", [this]{
         session.locate(0);
         m_tracks.revealPlayhead();
     });
-    add("rewind", "Rewind", ",", KEY_COMMA, None, [this]{
+    m_commands.add("rewind", "Rewind", ",", [this]{
         const Project &p { session.project };
         int64_t bar { p.barAtFrame(session.playhead()) };
 
@@ -592,12 +574,12 @@ void MainWindow::addCommands()
         session.locate(std::max<int64_t>(0, p.barFrame(bar)));
         m_tracks.revealPlayhead();
     });
-    add("forward", "Forward", ".", KEY_DOT, None, [this]{
+    m_commands.add("forward", "Forward", ".", [this]{
         session.locate(session.project.barFrame(session.project.barAtFrame(session.playhead()) + 1));
         m_tracks.revealPlayhead();
     });
     /* Global tracks (Track › Global Tracks) and markers (Navigate) */
-    add("global-tracks", "Show Global Tracks", "⌥G", KEY_G, AltKey, [&p]{ p.setGlobalTracksShown(!p.globalTracksShown()); });
+    m_commands.add("global-tracks", "Show Global Tracks", "⌥G", [&p]{ p.setGlobalTracksShown(!p.globalTracksShown()); });
     setChecked("global-tracks", [&p]{ return p.globalTracksShown(); });
 
     for (const auto &[id, title, lane] : { std::tuple { "global-arrangement", "Arrangement Track", LaneArrangement },
@@ -605,14 +587,14 @@ void MainWindow::addCommands()
                                            std::tuple { "global-signature", "Signature Track", LaneSignature },
                                            std::tuple { "global-tempo", "Tempo Track", LaneTempo } })
     {
-        add(id, title, "", 0, None, [&p, lane]{
+        m_commands.add(id, title, "", [&p, lane]{
             p.setGlobalLaneShown(lane, !p.globalLaneShown(lane));
             p.setGlobalTracksShown(true);
         });
         setChecked(id, [&p, lane]{ return p.globalLaneShown(lane); });
     }
 
-    add("create-marker", "Create Marker", "", 0, None, [this, &p]{
+    m_commands.add("create-marker", "Create Marker", "", [this, &p]{
         // At the bar nearest the playhead (Logic's)
         const int64_t tick { p.framesToTicks(session.playhead()) };
         const int64_t bar { p.timeMap().barAt(double(tick)) };
@@ -620,21 +602,21 @@ void MainWindow::addCommands()
         p.addMarker(tick - a <= b - tick ? a : b);
         p.setGlobalLaneShown(LaneMarker, true);
     });
-    add("next-marker", "Go to Next Marker", "", 0, None, [this, &p]{
+    m_commands.add("next-marker", "Go to Next Marker", "", [this, &p]{
         if (const Marker *m { p.nextMarker(p.framesToTicks(session.playhead())) })
         {
             session.locate(p.ticksToFrames(m->tick));
             m_tracks.revealPlayhead();
         }
     }, [this, &p]{ return p.nextMarker(p.framesToTicks(session.playhead())) != nullptr; });
-    add("previous-marker", "Go to Previous Marker", "", 0, None, [this, &p]{
+    m_commands.add("previous-marker", "Go to Previous Marker", "", [this, &p]{
         if (const Marker *m { p.previousMarker(p.framesToTicks(session.playhead())) })
         {
             session.locate(p.ticksToFrames(m->tick));
             m_tracks.revealPlayhead();
         }
     }, [this, &p]{ return p.previousMarker(p.framesToTicks(session.playhead())) != nullptr; });
-    add("add-section", "Create Arrangement Marker", "", 0, None, [&p]{
+    m_commands.add("add-section", "Create Arrangement Marker", "", [&p]{
         p.addSection();
         p.setGlobalLaneShown(LaneArrangement, true);
         p.setGlobalTracksShown(true);
@@ -642,16 +624,16 @@ void MainWindow::addCommands()
 
     /* Record */
     const auto canArm { [this]{ const Track *t { session.project.selectedTrack() }; return t && t->canRecord(); } };
-    add("record", "Record", "R", KEY_R, None, [this]{ record(); }, [this]{ return !session.recording(); });
-    add("metronome", "Metronome", "K", KEY_K, None, [this]{ session.toggleMetronome(); });
+    m_commands.add("record", "Record", "R", [this]{ record(); }, [this]{ return !session.recording(); });
+    m_commands.add("metronome", "Metronome", "K", [this]{ session.toggleMetronome(); });
     setChecked("metronome", [this]{ return session.settings.metronome; });
-    add("count-in", "Count-in", "⇧K", KEY_K, ShiftKey, [this]{ session.toggleCountIn(); });
+    m_commands.add("count-in", "Count-in", "⇧K", [this]{ session.toggleCountIn(); });
     setChecked("count-in", [this]{ return session.settings.countIn; });
 
     for (int bars = 1; bars <= 4; bars++)
     {
         const std::string id { "count-in-" + std::to_string(bars) };
-        add(id, std::to_string(bars) + (bars == 1 ? " Bar" : " Bars"), "", 0, None, [this, bars]{ session.setCountInBars(bars); });
+        m_commands.add(id, std::to_string(bars) + (bars == 1 ? " Bar" : " Bars"), "", [this, bars]{ session.setCountInBars(bars); });
         setChecked(id, [this, bars]{ return session.settings.countInBars == bars; }, true);
     }
 
@@ -661,34 +643,34 @@ void MainWindow::addCommands()
                                               std::tuple { "midi-overlap-tracks-mute", "Create Tracks and Mute", MidiOverlap::CreateTracksAndMute },
                                               std::tuple { "midi-overlap-replace", "Replace", MidiOverlap::Replace } })
     {
-        add(id, title, "", 0, None, [this, overlap]{
+        m_commands.add(id, title, "", [this, overlap]{
             session.settings.midiOverlap = overlap;
             session.settings.save();
         });
         setChecked(id, [this, overlap]{ return session.settings.midiOverlap == overlap; }, true);
     }
 
-    add("record-enable", "Record Enable Track", "", 0, None, [&p]{
+    m_commands.add("record-enable", "Record Enable Track", "", [&p]{
         if (const Track *t { p.selectedTrack() })
             p.setTrackRecordEnabled(t->id, !t->recordEnabled);
     }, canArm);
     setChecked("record-enable", [&p]{ const Track *t { p.selectedTrack() }; return t && t->recordEnabled; });
-    add("input-monitoring", "Input Monitoring", "", 0, None, [&p]{
+    m_commands.add("input-monitoring", "Input Monitoring", "", [&p]{
         if (const Track *t { p.selectedTrack() })
             p.setTrackInputMonitoring(t->id, !t->inputMonitoring);
     }, canArm);
     setChecked("input-monitoring", [&p]{ const Track *t { p.selectedTrack() }; return t && t->inputMonitoring; });
     // Not in the menus: the bar has its own, in the menu with the app's name (see HNClient::onSettings)
-    add("about", "About Levels Pro…", "", 0, None, [this]{ later([this]{ openAbout(""); }); });
-    add("settings", "Settings…", "⌃,", KEY_COMMA, Cmd, [this]{ openSettings(SettingsView::Pane::Audio); });
-    add("project-settings", "Project Settings…", "⌥P", KEY_P, AltKey, [this]{ openProjectSettings(ProjectSettingsView::Pane::General); });
-    add("audio-settings", "Audio Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Audio); });
-    add("recording-settings", "Recording Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Recording); });
-    add("metronome-settings", "Metronome Settings…", "", 0, None, [this]{ openProjectSettings(ProjectSettingsView::Pane::Metronome); });
-    add("midi-settings", "MIDI Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Midi); });
-    add("automation-settings", "Automation Settings…", "", 0, None, [this]{ openSettings(SettingsView::Pane::Automation); });
+    m_commands.add("about", "About Levels Pro…", "", [this]{ later([this]{ MApp::Get()->showAbout(); }); });
+    m_commands.add("settings", "Settings…", "⌃,", [this]{ openSettings(SettingsView::Pane::Audio); });
+    m_commands.add("project-settings", "Project Settings…", "⌥P", [this]{ openProjectSettings(ProjectSettingsView::Pane::General); });
+    m_commands.add("audio-settings", "Audio Settings…", "", [this]{ openSettings(SettingsView::Pane::Audio); });
+    m_commands.add("recording-settings", "Recording Settings…", "", [this]{ openSettings(SettingsView::Pane::Recording); });
+    m_commands.add("metronome-settings", "Metronome Settings…", "", [this]{ openProjectSettings(ProjectSettingsView::Pane::Metronome); });
+    m_commands.add("midi-settings", "MIDI Settings…", "", [this]{ openSettings(SettingsView::Pane::Midi); });
+    m_commands.add("automation-settings", "Automation Settings…", "", [this]{ openSettings(SettingsView::Pane::Automation); });
 
-    add("cycle", "Cycle", "C", KEY_C, None, [this]{
+    m_commands.add("cycle", "Cycle", "C", [this]{
         auto &p { session.project };
         const auto &s { p.state() };
 
@@ -701,32 +683,32 @@ void MainWindow::addCommands()
 
     /* Plug-ins: the ones with a slot act on the insert last clicked (Session::pluginTarget) */
     const auto hasPlugin { [this]{ return session.project.plugin(session.pluginTarget.trackId, session.pluginTarget.slotId) != nullptr; } };
-    add("plugin-add", "Add Audio FX…", "", 0, None, [this]{ pickPlugin(session.pluginTarget.trackId); });
-    add("plugin-open", "Open", "", 0, None, [this]{ openPluginWindow(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
-    add("plugin-bypass", "Bypass", "", 0, None, [this]{
+    m_commands.add("plugin-add", "Add Audio FX…", "", [this]{ pickPlugin(session.pluginTarget.trackId); });
+    m_commands.add("plugin-open", "Open", "", [this]{ openPluginWindow(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
+    m_commands.add("plugin-bypass", "Bypass", "", [this]{
         if (const PluginSlot *slot { session.project.plugin(session.pluginTarget.trackId, session.pluginTarget.slotId) })
             session.project.setPluginBypass(session.pluginTarget.trackId, session.pluginTarget.slotId, !slot->bypass);
     }, hasPlugin);
-    add("plugin-replace", "Replace…", "", 0, None, [this]{ pickPlugin(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
-    add("plugin-remove", "Remove Plug-in", "", 0, None, [this]{ session.project.removePlugin(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
-    add("track-plugin", "Add Audio FX to Track…", "", 0, None, [this]{
+    m_commands.add("plugin-replace", "Replace…", "", [this]{ pickPlugin(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
+    m_commands.add("plugin-remove", "Remove Plug-in", "", [this]{ session.project.removePlugin(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
+    m_commands.add("track-plugin", "Add Audio FX to Track…", "", [this]{
         setMixerShown(true);
         pickPlugin(session.project.selectedTrackId());
     }, hasTrack);
-    add("show-plugins", "Show or Hide Plug-in Windows", "V", KEY_V, None, [this]{ togglePluginWindows(); });
+    m_commands.add("show-plugins", "Show or Hide Plug-in Windows", "V", [this]{ togglePluginWindows(); });
 
-    add("toggle-library", "Show Library", "Y", KEY_Y, None, [this]{ setPanels(!m_libraryShown, m_inspectorShown, m_quickHelpShown, m_toolbarShown); });
-    add("toggle-inspector", "Show Inspector", "I", KEY_I, None, [this]{ setPanels(m_libraryShown, !m_inspectorShown, m_quickHelpShown, m_toolbarShown); });
-    add("toggle-quick-help", "Show Quick Help", "?", KEY_SLASH, ShiftKey, [this]{ setPanels(m_libraryShown, m_inspectorShown, !m_quickHelpShown, m_toolbarShown); });
-    add("toggle-toolbar", "Show Toolbar", "⌃⌥T", KEY_T, Cmd | AltKey, [this]{ setPanels(m_libraryShown, m_inspectorShown, m_quickHelpShown, !m_toolbarShown); });
+    m_commands.add("toggle-library", "Show Library", "Y", [this]{ setPanels(!m_libraryShown, m_inspectorShown, m_quickHelpShown, m_toolbarShown); });
+    m_commands.add("toggle-inspector", "Show Inspector", "I", [this]{ setPanels(m_libraryShown, !m_inspectorShown, m_quickHelpShown, m_toolbarShown); });
+    m_commands.add("toggle-quick-help", "Show Quick Help", "?", [this]{ setPanels(m_libraryShown, m_inspectorShown, !m_quickHelpShown, m_toolbarShown); });
+    m_commands.add("toggle-toolbar", "Show Toolbar", "⌃⌥T", [this]{ setPanels(m_libraryShown, m_inspectorShown, m_quickHelpShown, !m_toolbarShown); });
 
     /* The groove track (Logic's): any track's timing, followed by the tracks that match it */
-    add("groove-track", "Groove Track", "", 0, None, [&p]{
+    m_commands.add("groove-track", "Groove Track", "", [&p]{
         if (const Track *t { p.selectedTrack() })
             p.setGrooveTrack(t->groove ? 0 : t->id);
     }, [&p]{ const Track *t { p.selectedTrack() }; return t && !t->aux(); });
     setChecked("groove-track", [&p]{ const Track *t { p.selectedTrack() }; return t && t->groove; });
-    add("match-groove", "Match Groove Track", "", 0, None, [&p]{
+    m_commands.add("match-groove", "Match Groove Track", "", [&p]{
         if (const Track *t { p.selectedTrack() })
             p.setMatchGroove(t->id, !t->matchGroove);
     }, [&p]{
@@ -736,7 +718,7 @@ void MainWindow::addCommands()
     setChecked("match-groove", [&p]{ const Track *t { p.selectedTrack() }; return t && t->matchGroove; });
 
     /* Flex (Logic's Flex Time and Flex Pitch) */
-    add("toggle-flex", "Show Flex Pitch/Time", "⌃F", KEY_F, Cmd, [&p]{ p.setFlexView(!p.flexView()); });
+    m_commands.add("toggle-flex", "Show Flex Pitch/Time", "⌃F", [&p]{ p.setFlexView(!p.flexView()); });
 
     // The selected audio regions (those of the selected track if none is)
     const auto audioRegions { [&p]{
@@ -750,28 +732,28 @@ void MainWindow::addCommands()
     } };
 
     const auto hasAudio { [audioRegions]{ return !audioRegions().empty(); } };
-    add("slice-transients", "Slice at Transient Markers", "", 0, None, [&p, audioRegions]{ p.sliceAtTransients(audioRegions()); }, hasAudio);
+    m_commands.add("slice-transients", "Slice at Transient Markers", "", [&p, audioRegions]{ p.sliceAtTransients(audioRegions()); }, hasAudio);
     // Smart Tempo (Logic's region shortcut menu › Tempo)
-    add("apply-region-tempo", "Apply Region Tempo to Project Tempo", "", 0, None, [this, &p, audioRegions]{
+    m_commands.add("apply-region-tempo", "Apply Region Tempo to Project Tempo", "", [this, &p, audioRegions]{
         const auto ids { audioRegions() };
 
         if (!ids.empty() && !p.applyRegionTempo(ids.front()))
             alert("The region has no tempo.", "Smart Tempo didn’t find a steady beat in its audio. Set its Tempo in the Region inspector.");
     }, [audioRegions]{ return audioRegions().size() == 1; });
-    add("apply-project-tempo", "Apply Project Tempo to Region", "", 0, None, [&p, audioRegions]{ p.applyProjectTempoToRegions(audioRegions()); }, hasAudio);
-    add("smart-tempo-editor", "Show Smart Tempo Editor", "", 0, None, [this]{
+    m_commands.add("apply-project-tempo", "Apply Project Tempo to Region", "", [&p, audioRegions]{ p.applyProjectTempoToRegions(audioRegions()); }, hasAudio);
+    m_commands.add("smart-tempo-editor", "Show Smart Tempo Editor", "", [this]{
         setEditorShown(true);
         m_pianoRoll.setTab(PianoRoll::Tab::SmartTempo);
     }, hasAudio);
-    add("flex-delete-all", "Delete All Flex Markers", "", 0, None, [&p, audioRegions]{
+    m_commands.add("flex-delete-all", "Delete All Flex Markers", "", [&p, audioRegions]{
         for (const uint64_t id : audioRegions())
             p.deleteFlexMarkers(id, false);
     }, hasAudio);
-    add("flex-delete-manual", "Delete Manually Created Flex Markers", "", 0, None, [&p, audioRegions]{
+    m_commands.add("flex-delete-manual", "Delete Manually Created Flex Markers", "", [&p, audioRegions]{
         for (const uint64_t id : audioRegions())
             p.deleteFlexMarkers(id, true);
     }, hasAudio);
-    add("flex-midi", "Create MIDI Track from Flex Pitch Data", "", 0, None, [this, &p]{
+    m_commands.add("flex-midi", "Create MIDI Track from Flex Pitch Data", "", [this, &p]{
         const Track *t { p.selectedTrack() };
 
         if (t && !p.createMidiFromFlexPitch(t->id))
@@ -804,26 +786,26 @@ void MainWindow::addCommands()
         }
     } };
 
-    add("flex-quantize-pitch", "Quantize Pitch", "", 0, None, [editNotes]{
+    m_commands.add("flex-quantize-pitch", "Quantize Pitch", "", [editNotes]{
         editNotes("Quantize Pitch", [](FlexNote &n){ n.pitch = std::round(n.pitch + n.fine / 100.f); n.fine = 0.f; });
     }, hasAudio);
-    add("flex-reset-pitch", "Set to Original Pitch", "", 0, None, [editNotes]{
+    m_commands.add("flex-reset-pitch", "Set to Original Pitch", "", [editNotes]{
         editNotes("Set to Original Pitch", [](FlexNote &n){ const bool sel { n.selected }; n = { n.start, n.end, n.detected, n.detected }; n.selected = sel; });
     }, hasAudio);
 
     // Varispeed (Logic's control bar): the whole project faster or slower
-    add("toggle-varispeed", "Varispeed", "", 0, None, [&p]{ Varispeed v { p.varispeed() }; v.on = !v.on; p.setVarispeed(v); });
+    m_commands.add("toggle-varispeed", "Varispeed", "", [&p]{ Varispeed v { p.varispeed() }; v.on = !v.on; p.setVarispeed(v); });
     setChecked("toggle-varispeed", [&p]{ return p.varispeed().on; });
 
     /* Mix: automation (like Logic's) */
-    add("toggle-automation", "Show Automation", "A", KEY_A, None, [&p]{ p.setAutoView(!p.autoView()); });
+    m_commands.add("toggle-automation", "Show Automation", "A", [&p]{ p.setAutoView(!p.autoView()); });
 
     // Mixer groups (Logic's): all of them on or off, and the Group Clutch (a channel changed alone)
-    add("groups-active", "Groups Active", "⇧G", KEY_G, ShiftKey, [&p]{ p.setGroupsActive(!p.groupsActive()); });
+    m_commands.add("groups-active", "Groups Active", "⇧G", [&p]{ p.setGroupsActive(!p.groupsActive()); });
     setChecked("groups-active", [&p]{ return p.groupsActive(); });
-    add("group-clutch", "Group Clutch", "G", KEY_G, None, [&p]{ p.groupClutch = !p.groupClutch; });
+    m_commands.add("group-clutch", "Group Clutch", "G", [&p]{ p.groupClutch = !p.groupClutch; });
     setChecked("group-clutch", [&p]{ return p.groupClutch; });
-    add("auto-next", "Show Next Parameter with Automation", "⌃Y", KEY_Y, Cmd, [&p]{
+    m_commands.add("auto-next", "Show Next Parameter with Automation", "⌃Y", [&p]{
         // On the selected track's lane, the next parameter that has automation
         const Track *t { p.selectedTrack() };
 
@@ -850,7 +832,7 @@ void MainWindow::addCommands()
         const Track *t { p.selectedTrack() };
         return t && std::any_of(t->automation.begin(), t->automation.end(), [](const AutoLane &l){ return !l.points.empty(); });
     });
-    add("auto-display-off", "Automation Display Off", "⌃⇧Y", KEY_Y, Cmd | ShiftKey, [&p]{
+    m_commands.add("auto-display-off", "Automation Display Off", "⌃⇧Y", [&p]{
         // The selected track's lane shows no automation (or its parameter again)
         const Track *t { p.selectedTrack() };
 
@@ -867,14 +849,14 @@ void MainWindow::addCommands()
         p.setAutoDisplayOff(t->id, !t->autoDisplayOff);
     }, hasTrack);
     setChecked("auto-display-off", [&p]{ const Track *t { p.selectedTrack() }; return p.autoView() && t && t->autoDisplayOff; });
-    add("auto-lanes-toggle", "Toggle Automation Lanes", "", 0, None, [&p]{
+    m_commands.add("auto-lanes-toggle", "Toggle Automation Lanes", "", [&p]{
         if (const Track *t { p.selectedTrack() })
         {
             p.setAutoView(true);
             p.setAutoSubLanesOpen(t->id, !t->autoSubLanesOpen);
         }
     }, hasTrack);
-    add("auto-lanes-used", "Show Automation Lanes with Data", "", 0, None, [&p]{
+    m_commands.add("auto-lanes-used", "Show Automation Lanes with Data", "", [&p]{
         if (const Track *t { p.selectedTrack() })
         {
             p.setAutoView(true);
@@ -884,12 +866,12 @@ void MainWindow::addCommands()
         const Track *t { p.selectedTrack() };
         return t && std::any_of(t->automation.begin(), t->automation.end(), [](const AutoLane &l){ return !l.points.empty(); });
     });
-    add("auto-autoselect", "Autoselect Automation Parameter in Read Mode", "", 0, None, [this]{
+    m_commands.add("auto-autoselect", "Autoselect Automation Parameter in Read Mode", "", [this]{
         session.settings.autoselectParameter = !session.settings.autoselectParameter;
         session.settings.save();
     });
     setChecked("auto-autoselect", [this]{ return session.settings.autoselectParameter; });
-    add("auto-delete-visible", "Delete Visible Automation on Selected Track", "⌃⌥⌫", KEY_BACKSPACE, Cmd | AltKey, [&p]{
+    m_commands.add("auto-delete-visible", "Delete Visible Automation on Selected Track", "⌃⌥⌫", [&p]{
         const Track *t { p.selectedTrack() };
 
         if (!t)
@@ -918,7 +900,7 @@ void MainWindow::addCommands()
 
         p.commitAutomation(false);
     }, [&p]{ return p.autoView() && p.selectedTrack(); });
-    add("auto-delete-all", "Delete All Automation on Selected Track", "⌃⌥⇧⌫", KEY_BACKSPACE, Cmd | AltKey | ShiftKey, [&p]{
+    m_commands.add("auto-delete-all", "Delete All Automation on Selected Track", "⌃⌥⇧⌫", [&p]{
         if (const Track *t { p.selectedTrack() })
             p.clearAutomation(t->id, {}, true);
     }, [&p]{
@@ -933,7 +915,7 @@ void MainWindow::addCommands()
         std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch){ return char(std::tolower(ch)); });
 
         // The selected track's mode
-        add("auto-mode-" + lower, name, "", 0, None, [&p, mode]{
+        m_commands.add("auto-mode-" + lower, name, "", [&p, mode]{
             if (const Track *t { p.selectedTrack() })
                 p.setAutoMode(t->id, mode);
         }, hasTrack);
@@ -941,30 +923,30 @@ void MainWindow::addCommands()
 
         // Every track's (Logic's Set All Tracks to…, without Write)
         if (mode != AutoMode::Write)
-            add("auto-all-" + lower, name, "", 0, None, [&p, mode]{ p.setAllAutoModes(mode); });
+            m_commands.add("auto-all-" + lower, name, "", [&p, mode]{ p.setAllAutoModes(mode); });
     }
 
     /* View */
-    add("toggle-mixer", "Show Mixer", "X", KEY_X, None, [this]{ setMixerShown(!m_mixer.visible()); });
-    add("open-mixer", "Mixer", "⌃2", KEY_2, Cmd, [this]{ openMixerWindow(); });
-    add("toggle-tuner", "Tuner", "", 0, None, [this]{ toggleTuner(); });
+    m_commands.add("toggle-mixer", "Show Mixer", "X", [this]{ setMixerShown(!m_mixer.visible()); });
+    m_commands.add("open-mixer", "Mixer", "⌃2", [this]{ openMixerWindow(); });
+    m_commands.add("toggle-tuner", "Tuner", "", [this]{ toggleTuner(); });
     setChecked("toggle-tuner", [this]{ return session.tunerShown(); });
-    add("toggle-note-pad", "Show Note Pad", "⌃⌥P", KEY_P, Cmd | AltKey, [this]{ setNotePadShown(!m_notePadShown); });
+    m_commands.add("toggle-note-pad", "Show Note Pad", "⌃⌥P", [this]{ setNotePadShown(!m_notePadShown); });
 
     // Catch: of the area the keyboard's commands go to (the Tracks area, or the Piano Roll)
     const auto editorFocused { [this]{ return session.focus == Session::Focus::PianoRoll && m_pianoRoll.visible(); } };
-    add("catch", "Catch Playhead Position", "`", KEY_GRAVE, None, [this, editorFocused]{
+    m_commands.add("catch", "Catch Playhead Position", "`", [this, editorFocused]{
         const bool editor { editorFocused() };
         session.setCatch(editor, !(editor ? session.catchEditor : session.catchTracks));
     });
     setChecked("catch", [this, editorFocused]{ return editorFocused() ? session.catchEditor : session.catchTracks; });
-    add("link", "Link", "", 0, None, [this]{ m_pianoRoll.setLink(!m_pianoRoll.link()); });
+    m_commands.add("link", "Link", "", [this]{ m_pianoRoll.setLink(!m_pianoRoll.link()); });
     setChecked("link", [this]{ return m_pianoRoll.link(); });
 
     /* Screensets: 1 … 9 recall them (a new number makes one, as the window is) */
     for (int n = 1; n <= 9; n++)
     {
-        add("screenset-" + std::to_string(n), std::to_string(n), std::to_string(n), UInt32(KEY_1 + n - 1), None, [this, n]{ recallScreenset(n); });
+        m_commands.add("screenset-" + std::to_string(n), std::to_string(n), std::to_string(n), [this, n]{ recallScreenset(n); });
         setChecked("screenset-" + std::to_string(n), [&p, n]{ return p.screenset() == n; }, true);
     }
 
@@ -973,14 +955,14 @@ void MainWindow::addCommands()
         return it == p.screensets().end() ? nullptr : &it->second;
     } };
 
-    add("screenset-lock", "Lock", "", 0, None, [this, currentSet]{
+    m_commands.add("screenset-lock", "Lock", "", [this, currentSet]{
         storeScreenset();
 
         if (Screenset *set { currentSet() })
             set->locked = !set->locked;
     });
     setChecked("screenset-lock", [currentSet]{ const Screenset *set { currentSet() }; return set && set->locked; });
-    add("screenset-revert", "Revert to Saved", "", 0, None, [this, &p]{
+    m_commands.add("screenset-revert", "Revert to Saved", "", [this, &p]{
         const auto it { p.savedScreensets().find(p.screenset()) };
 
         if (it == p.savedScreensets().end())
@@ -993,7 +975,7 @@ void MainWindow::addCommands()
         const auto now { p.screensets().find(p.screenset()) };
         return saved != p.savedScreensets().end() && (now == p.screensets().end() || !(now->second == saved->second));
     });
-    add("screenset-duplicate", "Duplicate…", "", 0, None, [this, &p]{
+    m_commands.add("screenset-duplicate", "Duplicate…", "", [this, &p]{
         storeScreenset();
         int free { 1 };
 
@@ -1014,7 +996,7 @@ void MainWindow::addCommands()
             updateMenuBar();
         });
     });
-    add("screenset-rename", "Rename…", "", 0, None, [this, &p, currentSet]{
+    m_commands.add("screenset-rename", "Rename…", "", [this, &p, currentSet]{
         storeScreenset();
         const Screenset *set { currentSet() };
         askName("Rename Screenset " + std::to_string(p.screenset()), set ? set->name : ScreensetName(p.screenset()), [this, &p](const std::string &chosen){
@@ -1026,7 +1008,7 @@ void MainWindow::addCommands()
             updateMenuBar();
         });
     });
-    add("screenset-delete", "Delete", "", 0, None, [this, &p]{
+    m_commands.add("screenset-delete", "Delete", "", [this, &p]{
         // The screenset shown goes; the closest one left is shown instead
         p.screensets().erase(p.screenset());
         int next { 0 };
@@ -1043,25 +1025,126 @@ void MainWindow::addCommands()
 
         updateMenuBar();
     }, [&p]{ return p.screensets().size() > 1; });
-    add("zoom-in", "Zoom In", "⌃→", KEY_RIGHT, Cmd, [this]{ nudgeZoom(1.25); });
-    add("zoom-out", "Zoom Out", "⌃←", KEY_LEFT, Cmd, [this]{ nudgeZoom(0.8); });
-    add("snap", "Snap to Grid", "⌃G", KEY_G, Cmd, [this]{
+    m_commands.add("zoom-in", "Zoom In", "⌃→", [this]{ nudgeZoom(1.25); });
+    m_commands.add("zoom-out", "Zoom Out", "⌃←", [this]{ nudgeZoom(0.8); });
+    m_commands.add("snap", "Snap to Grid", "⌃G", [this]{
         session.snap = !session.snap;
         session.onViewChanged.notify();
     });
+
+    // Their titles now
+    const auto shown { [this](const std::string &id, const std::string &what, std::function<bool()> visible){
+        m_commands.find(id)->dynamicTitle = [what, visible]{ return (visible() ? "Hide " : "Show ") + what; };
+    } };
+    shown("toggle-mixer", "Mixer", [this]{ return m_mixer.visible(); });
+    shown("toggle-automation", "Automation", [&p]{ return p.autoView(); });
+    shown("toggle-flex", "Flex Pitch/Time", [&p]{ return p.flexView(); });
+    shown("toggle-editor", "Editor", [this]{ return m_pianoRoll.visible(); });
+    shown("musical-typing", "Musical Typing", [this]{ return m_typing && m_typing->mapped(); });
+    shown("toggle-library", "Library", [this]{ return m_libraryShown; });
+    shown("toggle-inspector", "Inspector", [this]{ return m_inspectorShown; });
+    shown("toggle-quick-help", "Quick Help", [this]{ return m_quickHelpShown; });
+    shown("toggle-toolbar", "Toolbar", [this]{ return m_toolbarShown; });
+    shown("toggle-note-pad", "Note Pad", [this]{ return m_notePadShown; });
+    m_commands.find("undo")->dynamicTitle = [&p]{ return p.canUndo() ? "Undo " + p.undoName() : std::string("Undo"); };
+    m_commands.find("redo")->dynamicTitle = [&p]{ return p.canRedo() ? "Redo " + p.redoName() : std::string("Redo"); };
+
+    // The screensets: their number and name ("3 Mixing")
+    for (int n = 1; n <= 9; n++)
+        m_commands.find("screenset-" + std::to_string(n))->dynamicTitle = [&p, n]{
+            const auto &sets { p.screensets() };
+            const auto it { sets.find(n) };
+            return it == sets.end() ? std::to_string(n) : std::to_string(n) + "  " + (it->second.locked ? "• " : "") + it->second.name;
+        };
+
+    m_commands.onAboutToRun.subscribe(this, [this](const std::string &){ session.onEndEditing.notify(); });
+    m_commands.onRun.subscribe(this, [this](const std::string &){ updateToolbar(); });
+}
+
+void MainWindow::buildMenuBar()
+{
+    auto &p { session.project };
+
+    // Made each time it opens: the list may have changed in another instance
+    m_commands.addList("recent", [this]{
+        std::vector<MCommands::Item> items;
+        const auto paths { RecentProjects::Get() };
+
+        for (const fs::path &path : paths)
+        {
+            // The name, and where it is when another listed project has the same name
+            std::string title { path.stem().string() };
+
+            if (std::count_if(paths.begin(), paths.end(), [&](const fs::path &p){ return p.stem() == path.stem(); }) > 1)
+                title += " — " + path.parent_path().filename().string();
+
+            items.push_back({ .title = title, .run = [this, path]{ later([this, path]{ confirmDiscard([this, path]{ openProject(path); }); }); } });
+        }
+
+        if (!paths.empty())
+            items.emplace_back(); // A divider
+
+        items.push_back({ .title = "Clear Menu", .run = []{ RecentProjects::Clear(); }, .enabled = !paths.empty() });
+        return items;
+    });
+
+    // The last one is the Screenset menu: its title is the number of the screenset shown (Logic's)
+    m_commands.setMenuBar({
+        { "File", { "new", "open", ">Open Recent", "@recent", "<", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "project-settings", "-", "close" } },
+        { "Edit", { "undo", "redo", "undo-history", "delete-undo-history", "-", "cut", "copy", "paste", "delete", "select-all", "-", "split", "join", "repeat", "loop", "mute-regions", "-", "tool-menu", "-",
+                    "quantize", "transpose-up", "transpose-down", "octave-up", "octave-down", "-",
+                    "toggle-flex", ">Flex", "slice-transients", "flex-delete-all", "flex-delete-manual", "-", "flex-quantize-pitch", "flex-reset-pitch", "-", "flex-midi", "<",
+                    ">Tempo", "apply-region-tempo", "apply-project-tempo", "smart-tempo-editor", "<" } },
+        { "Track", { "new-track", "new-audio-track", "new-instrument-track", "new-drummer-track", "duplicate-track", "duplicate-track-content", "-", "rename-track", "track-color", "track-icon", "delete-track", "-",
+                     "create-stack", "create-folder-stack", "create-summing-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-",
+                     "groove-track", "match-groove", "-",
+                     ">Global Tracks", "global-tracks", "global-arrangement", "global-marker", "global-signature", "global-tempo", "<", "add-section", "-",
+                     "track-plugin", "-", "track-up", "track-down" } },
+        { "Navigate", { "play", "return", "rewind", "forward", "-", "create-marker", "previous-marker", "next-marker", "-",
+                        "cycle", "cycle-regions", "-", "toggle-varispeed" } },
+        { "Record", { "record", "-", "metronome", "count-in", ">Count-in Length", "count-in-1", "count-in-2", "count-in-3", "count-in-4", "<", "metronome-settings", "-",
+                      ">Overlapping MIDI Recordings", "midi-overlap-merge", "midi-overlap-tracks", "midi-overlap-tracks-mute", "midi-overlap-replace", "<", "-",
+                      "record-enable", "input-monitoring", "-", "recording-settings", "audio-settings", "midi-settings" } },
+        { "Mix", { "toggle-automation", "auto-next", "-", ">Automation Mode", "auto-mode-off", "auto-mode-read", "auto-mode-touch", "auto-mode-latch", "auto-mode-write", "<",
+                   ">Set All Tracks to", "auto-all-off", "auto-all-read", "auto-all-touch", "auto-all-latch", "<", "-", "auto-display-off", "auto-lanes-toggle", "auto-lanes-used",
+                   "auto-autoselect", "-", "auto-delete-visible", "auto-delete-all", "-", "automation-settings", "-", "groups-active", "group-clutch" } },
+        { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "toggle-note-pad", "-", "toggle-mixer", "toggle-editor", "toggle-automation", "show-plugins", "musical-typing", "-",
+                    "zoom-in", "zoom-out", "-", "snap", "catch", "link" } },
+        { "Window", { "open-mixer", "toggle-tuner" } },
+        { "1", { "screenset-1", "screenset-2", "screenset-3", "screenset-4", "screenset-5", "screenset-6", "screenset-7", "screenset-8", "screenset-9", "-",
+                 "screenset-duplicate", "screenset-rename", "screenset-delete", "-", "screenset-lock", "screenset-revert" }, [&p]{ return std::to_string(p.screenset()); } } });
+
+    MApp::Get()->setAbout(MAboutWindow::Info {
+        .name = "Levels Pro",
+        .version = APP_VERSION,
+        .description = "A digital audio workstation: record, edit and mix audio and software instruments, with plug-ins, automation and everything a song needs.",
+        .details = {
+            { "Developer", "Eduardo Hopperdietzel" },
+            { "Contact", "ehopperdietzel@gmail.com", "mailto:ehopperdietzel@gmail.com" },
+            { "Source Code", "github.com/CuarzoSoftware/Levels-Pro", "https://github.com/CuarzoSoftware/Levels-Pro" },
+            { "Report a Bug", "Issues on GitHub", "https://github.com/CuarzoSoftware/Levels-Pro/issues" },
+            { "License", "GNU LGPL 2.1", "https://github.com/CuarzoSoftware/Levels-Pro/blob/main/LICENSE" },
+            { "Part of", "Cuarzo Desktop", "https://github.com/CuarzoSoftware/Cuarzo" } },
+        .copyright = "Copyright © 2020–2026 Eduardo Hopperdietzel",
+        .icon = "org.cuarzo.LevelsPro" });
+
+    if (auto heaven { MApp::Get()->heaven() })
+        heaven->onSettings.subscribe(this, [this, heaven]{ later([this, token { heaven->activationToken() }]{ activate(token); openSettings(SettingsView::Pane::Audio); }); });
+
+    MApp::Get()->setQuitHandler([this]{ close(); });
+    m_commands.activate();
+    updateToolbar();
+}
+
+void MainWindow::updateMenuBar()
+{
+    updateToolbar();
+    m_commands.update();
 }
 
 bool MainWindow::command(const std::string &id)
 {
-    const auto it { m_commands.find(id) };
-
-    if (it == m_commands.end() || (it->second.enabled && !it->second.enabled()))
-        return false;
-
-    session.onEndEditing.notify();
-    it->second.run();
-    updateMenuBar();
-    return true;
+    return m_commands.run(id);
 }
 
 void MainWindow::pointerButtonEvent(const CZPointerButtonEvent &e)
@@ -1125,16 +1208,7 @@ void MainWindow::shortcut(const CZKeyboardKeyEvent &e)
         return;
     }
 
-    for (const auto &id : m_commandOrder)
-    {
-        const auto &c { m_commands[id] };
-
-        if (c.key != 0 && c.key == code && c.ctrl == ctrl && c.shift == shift && c.alt == alt)
-        {
-            command(id);
-            return;
-        }
-    }
+    m_commands.handleKey(e);
 }
 
 void MainWindow::addTrack()
@@ -1161,28 +1235,6 @@ void MainWindow::openSettings(SettingsView::Pane pane)
     }
 
     m_settings->open(pane);
-}
-
-void MainWindow::openAbout(const std::string &activationToken)
-{
-    if (!m_about)
-    {
-        m_about = std::make_unique<MAboutWindow>(MAboutWindow::Info {
-            .name = "Levels Pro",
-            .version = APP_VERSION,
-            .description = "A digital audio workstation: record, edit and mix audio and software instruments, with plug-ins, automation and everything a song needs.",
-            .details = {
-                { "Developer", "Eduardo Hopperdietzel" },
-                { "Contact", "ehopperdietzel@gmail.com", "mailto:ehopperdietzel@gmail.com" },
-                { "Source Code", "github.com/CuarzoSoftware/Levels-Pro", "https://github.com/CuarzoSoftware/Levels-Pro" },
-                { "Report a Bug", "Issues on GitHub", "https://github.com/CuarzoSoftware/Levels-Pro/issues" },
-                { "License", "GNU LGPL 2.1", "https://github.com/CuarzoSoftware/Levels-Pro/blob/master/LICENSE" },
-                { "Part of", "Cuarzo Desktop", "https://github.com/CuarzoSoftware/Cuarzo" } },
-            .copyright = "Copyright © 2020–2026 Eduardo Hopperdietzel",
-            .icon = "org.cuarzo.LevelsPro" });
-    }
-
-    m_about->open(activationToken);
 }
 
 void MainWindow::openProjectSettings(ProjectSettingsView::Pane pane)
@@ -1392,256 +1444,6 @@ void MainWindow::nudgeZoom(double factor)
 
 /* -------------------------------------------- Menus -------------------------------------------- */
 
-void MainWindow::buildMenuBar()
-{
-    m_heaven = HNClient::GetOrMake();
-
-    if (!m_heaven)
-        return;
-
-    m_heaven->setName("Levels Pro");
-    m_topbar = HNTopbar::Make();
-
-    if (!m_topbar)
-    {
-        m_heaven.reset();
-        return;
-    }
-
-    const std::vector<std::pair<std::string, std::vector<std::string>>> menus {
-        { "File", { "new", "open", "recent", "-", "save", "save-as", "-", "import", "import-midi", "bounce", "-", "project-settings", "-", "close" } },
-        { "Edit", { "undo", "redo", "undo-history", "delete-undo-history", "-", "cut", "copy", "paste", "delete", "select-all", "-", "split", "join", "repeat", "loop", "mute-regions", "-", "tool-menu", "-",
-                    "quantize", "transpose-up", "transpose-down", "octave-up", "octave-down", "-",
-                    "toggle-flex", ">Flex:slice-transients,flex-delete-all,flex-delete-manual,-,flex-quantize-pitch,flex-reset-pitch,-,flex-midi",
-                    ">Tempo:apply-region-tempo,apply-project-tempo,smart-tempo-editor" } },
-        { "Track", { "new-track", "new-audio-track", "new-instrument-track", "new-drummer-track", "duplicate-track", "duplicate-track-content", "-", "rename-track", "track-color", "track-icon", "delete-track", "-",
-                     "create-stack", "create-folder-stack", "create-summing-stack", "flatten-stack", "toggle-stack", "-", "mute", "solo", "-",
-                     "groove-track", "match-groove", "-",
-                     ">Global Tracks:global-tracks,global-arrangement,global-marker,global-signature,global-tempo", "add-section", "-",
-                     "track-plugin", "-", "track-up", "track-down" } },
-        { "Navigate", { "play", "return", "rewind", "forward", "-", "create-marker", "previous-marker", "next-marker", "-",
-                        "cycle", "cycle-regions", "-", "toggle-varispeed" } },
-        { "Record", { "record", "-", "metronome", "count-in", ">Count-in Length:count-in-1,count-in-2,count-in-3,count-in-4", "metronome-settings", "-",
-                      ">Overlapping MIDI Recordings:midi-overlap-merge,midi-overlap-tracks,midi-overlap-tracks-mute,midi-overlap-replace", "-",
-                      "record-enable", "input-monitoring", "-", "recording-settings", "audio-settings", "midi-settings" } },
-        { "Mix", { "toggle-automation", "auto-next", "-", ">Automation Mode:auto-mode-off,auto-mode-read,auto-mode-touch,auto-mode-latch,auto-mode-write",
-                   ">Set All Tracks to:auto-all-off,auto-all-read,auto-all-touch,auto-all-latch", "-", "auto-display-off", "auto-lanes-toggle", "auto-lanes-used",
-                   "auto-autoselect", "-", "auto-delete-visible", "auto-delete-all", "-", "automation-settings", "-", "groups-active", "group-clutch" } },
-        { "View", { "toggle-library", "toggle-inspector", "toggle-quick-help", "toggle-toolbar", "toggle-note-pad", "-", "toggle-mixer", "toggle-editor", "toggle-automation", "show-plugins", "musical-typing", "-",
-                    "zoom-in", "zoom-out", "-", "snap", "catch", "link" } },
-        { "Window", { "open-mixer", "toggle-tuner" } },
-        { "1", { "screenset-1", "screenset-2", "screenset-3", "screenset-4", "screenset-5", "screenset-6", "screenset-7", "screenset-8", "screenset-9", "-",
-                 "screenset-duplicate", "screenset-rename", "screenset-delete", "-", "screenset-lock", "screenset-revert" } } };
-
-    // A command as an item: a toggle if it has a check, an action otherwise
-    const auto addItem { [this](const std::string &id, HNMenu *menu) {
-        const auto &c { m_commands[id] };
-
-        if (c.checked)
-        {
-            auto toggle { HNToggle::Make(c.title, "", c.shortcut, c.checked(), true, menu) };
-
-            if (!toggle)
-                return;
-
-            if (c.radio)
-                toggle->setStyle(HNToggle::Style::Radio);
-
-            toggle->onClicked.subscribe(this, [this, id](HNObject*){ command(id); });
-            m_menuToggles.emplace_back(id, toggle);
-            return;
-        }
-
-        auto action { HNAction::Make(c.title, "", c.shortcut, true, menu) };
-
-        if (!action)
-            return;
-
-        action->onClicked.subscribe(this, [this, id](HNObject*){ command(id); });
-        m_menuActions.emplace_back(id, action);
-    } };
-
-    for (const auto &[title, ids] : menus)
-    {
-        auto menu { HNMenu::Make(title, "", true, m_topbar.get()) };
-
-        if (!menu)
-            continue;
-
-        // The Screenset menu: its title is the number of the screenset shown (Logic's)
-        if (title == "1")
-            m_screensetMenu = menu;
-
-        m_menuObjects.emplace_back(menu);
-
-        for (const auto &id : ids)
-        {
-            if (id == "-")
-            {
-                m_menuObjects.emplace_back(HNDivider::Make("", menu.get()));
-                continue;
-            }
-
-            // A submenu: ">Title:id,id…"
-            if (id[0] == '>')
-            {
-                const size_t colon { id.find(':') };
-                auto sub { HNMenu::Make(id.substr(1, colon - 1), "", true, menu.get()) };
-
-                if (!sub)
-                    continue;
-
-                m_menuObjects.emplace_back(sub);
-                std::string rest { id.substr(colon + 1) };
-
-                for (size_t start = 0; start <= rest.size(); )
-                {
-                    const size_t comma { std::min(rest.find(',', start), rest.size()) };
-
-                    if (rest.substr(start, comma - start) == "-")
-                        m_menuObjects.emplace_back(HNDivider::Make("", sub.get()));
-                    else
-                        addItem(rest.substr(start, comma - start), sub.get());
-
-                    start = comma + 1;
-                }
-
-                continue;
-            }
-
-            if (id == "recent")
-            {
-                // Filled each time it opens: the list may have changed in another instance
-                m_recentMenu = HNMenu::Make("Open Recent", "", true, menu.get());
-
-                if (m_recentMenu)
-                {
-                    m_recentMenu->onAboutToShow.subscribe(this, [this](HNMenu*){ fillRecentMenu(); });
-                    fillRecentMenu();
-                }
-                continue;
-            }
-
-            addItem(id, menu.get());
-        }
-    }
-
-    auto app { MApp::Get() };
-    m_heaven->setPrivateHandle(app->privateHandle());
-    app->onPrivateHandleChanged.subscribe(this, [this]{
-        m_heaven->setPrivateHandle(MApp::Get()->privateHandle());
-        m_heaven->commit();
-    });
-    m_heaven->onQuit.subscribe(this, [this]{ close(); });
-    m_heaven->onAbout.subscribe(this, [this]{ later([this, token { m_heaven->activationToken() }]{ openAbout(token); }); });
-    m_heaven->onSettings.subscribe(this, [this]{ later([this, token { m_heaven->activationToken() }]{ activate(token); openSettings(SettingsView::Pane::Audio); }); });
-    m_heaven->setActiveTopbar(m_topbar.get());
-    updateMenuBar();
-}
-
-void MainWindow::fillRecentMenu()
-{
-    if (!m_recentMenu)
-        return;
-
-    m_recentItems.clear(); // Destroying them removes them from the menu
-
-    const auto paths { RecentProjects::Get() };
-
-    for (const fs::path &path : paths)
-    {
-        // The name, and where it is when another listed project has the same name
-        std::string title { path.stem().string() };
-
-        if (std::count_if(paths.begin(), paths.end(), [&](const fs::path &p){ return p.stem() == path.stem(); }) > 1)
-            title += " — " + path.parent_path().filename().string();
-
-        auto item { HNAction::Make(title, "", "", true, m_recentMenu.get()) };
-
-        if (!item)
-            continue;
-
-        item->onClicked.subscribe(this, [this, path](HNObject*){
-            later([this, path]{ confirmDiscard([this, path]{ openProject(path); }); });
-        });
-        m_recentItems.emplace_back(item);
-    }
-
-    m_recentItems.emplace_back(HNDivider::Make("", m_recentMenu.get()));
-
-    if (auto clear { HNAction::Make("Clear Menu", "", "", !paths.empty(), m_recentMenu.get()) })
-    {
-        clear->onClicked.subscribe(this, [this](HNObject*){
-            RecentProjects::Clear();
-            fillRecentMenu();
-            m_heaven->commit();
-        });
-        m_recentItems.emplace_back(clear);
-    }
-
-    m_recentMenu->setEnabled(!paths.empty());
-}
-
-void MainWindow::updateMenuBar()
-{
-    updateToolbar();
-
-    if (!m_heaven)
-        return;
-
-    for (const auto &[id, action] : m_menuActions)
-    {
-        const auto &c { m_commands[id] };
-        action->setEnabled(!c.enabled || c.enabled());
-
-        if (id == "toggle-mixer")
-            action->setTitle(m_mixer.visible() ? "Hide Mixer" : "Show Mixer");
-        else if (id == "toggle-automation")
-            action->setTitle(session.project.autoView() ? "Hide Automation" : "Show Automation");
-        else if (id == "toggle-flex")
-            action->setTitle(session.project.flexView() ? "Hide Flex Pitch/Time" : "Show Flex Pitch/Time");
-        else if (id == "toggle-editor")
-            action->setTitle(m_pianoRoll.visible() ? "Hide Editor" : "Show Editor");
-        else if (id == "musical-typing")
-            action->setTitle(m_typing && m_typing->mapped() ? "Hide Musical Typing" : "Show Musical Typing");
-        else if (id == "toggle-library")
-            action->setTitle(m_libraryShown ? "Hide Library" : "Show Library");
-        else if (id == "toggle-inspector")
-            action->setTitle(m_inspectorShown ? "Hide Inspector" : "Show Inspector");
-        else if (id == "toggle-quick-help")
-            action->setTitle(m_quickHelpShown ? "Hide Quick Help" : "Show Quick Help");
-        else if (id == "toggle-toolbar")
-            action->setTitle(m_toolbarShown ? "Hide Toolbar" : "Show Toolbar");
-        else if (id == "toggle-note-pad")
-            action->setTitle(m_notePadShown ? "Hide Note Pad" : "Show Note Pad");
-        else if (id == "undo")
-            action->setTitle(session.project.canUndo() ? "Undo " + session.project.undoName() : "Undo");
-        else if (id == "redo")
-            action->setTitle(session.project.canRedo() ? "Redo " + session.project.redoName() : "Redo");
-    }
-
-    for (const auto &[id, toggle] : m_menuToggles)
-    {
-        const auto &c { m_commands[id] };
-        toggle->setEnabled(!c.enabled || c.enabled());
-        toggle->setChecked(c.checked());
-
-        // The screensets: their number and name ("3 Mixing")
-        if (id.starts_with("screenset-") && id.size() <= 11)
-        {
-            const int n { std::stoi(id.substr(10)) };
-            const auto &sets { session.project.screensets() };
-            const auto it { sets.find(n) };
-            toggle->setTitle(it == sets.end() ? std::to_string(n) : std::to_string(n) + "  " + (it->second.locked ? "• " : "") + it->second.name);
-        }
-    }
-
-    if (m_screensetMenu)
-        m_screensetMenu->setTitle(std::to_string(session.project.screenset()));
-
-    m_heaven->commit();
-}
-
 std::vector<MenuItem> MainWindow::commandItems(const std::vector<std::string> &ids)
 {
     std::vector<MenuItem> items;
@@ -1674,10 +1476,7 @@ std::vector<MenuItem> MainWindow::commandItems(const std::vector<std::string> &i
             continue;
         }
 
-        const auto &c { m_commands[id] };
-        const std::string title { id == "toggle-automation" && session.project.autoView() ? "Hide Automation" :
-                                  id == "toggle-flex" && session.project.flexView() ? "Hide Flex Pitch/Time" : c.title };
-        items.push_back({ title, [this, id]{ command(id); }, !c.enabled || c.enabled(), c.checked && c.checked() });
+        items.push_back({ m_commands.title(id), [this, id]{ command(id); }, m_commands.enabled(id), m_commands.checked(id) });
     }
 
     return items;
@@ -2248,22 +2047,7 @@ void MainWindow::showCurrentScreenset()
 
 void MainWindow::askName(const std::string &title, const std::string &name, std::function<void(const std::string&)> then)
 {
-    later([this, title, name, then]{
-        m_dialog = std::make_unique<MDialog>(title, "");
-        auto &input { m_dialog->own(std::make_unique<AKTextInput>("Name", &m_dialog->content)) };
-        input.setText(name);
-        input.editor.selectAll();
-        input.onSubmit.subscribe(m_dialog.get(), [this](const std::string &){ m_dialog->accept(); });
-        input.onCancel.subscribe(m_dialog.get(), [this]{ m_dialog->reject(); });
-        m_dialog->addButton("Cancel", MDialog::Role::Cancel);
-        m_dialog->addButton("OK", MDialog::Role::Default, [this, &input, then]{
-            const std::string chosen { input.text() };
-            later([then, chosen]{ then(chosen); });
-            return true;
-        });
-        m_dialog->open(*this);
-        input.focus();
-    });
+    later([this, title, name, then]{ prompt(title, "", "Name", name, "OK", then); });
 }
 
 void MainWindow::updateToolbar()
@@ -2272,8 +2056,7 @@ void MainWindow::updateToolbar()
         return;
 
     m_toolbar.update([this](const std::string &id){
-        const auto it { m_commands.find(id) };
-        return it != m_commands.end() && (!it->second.enabled || it->second.enabled());
+        return m_commands.enabled(id);
     }, [this](const std::string &id){
         return id == "snap" && session.snap;
     });
@@ -2309,9 +2092,7 @@ void MainWindow::setEditorShown(bool shown)
 
 void MainWindow::alert(const std::string &title, const std::string &message)
 {
-    m_dialog = std::make_unique<MDialog>(title, message);
-    m_dialog->addButton("OK", MDialog::Role::Default);
-    m_dialog->open(*this);
+    tell(title, message);
 }
 
 void MainWindow::confirmDiscard(std::function<void()> then)
@@ -2323,12 +2104,12 @@ void MainWindow::confirmDiscard(std::function<void()> then)
     }
 
     // The buttons only schedule: what they do may replace this very dialog
-    m_dialog = std::make_unique<MDialog>("Do you want to save the changes made to “" + session.project.name() + "”?",
-                                         "Your changes will be lost if you don’t save them.");
-    m_dialog->addButton("Don’t Save", MDialog::Role::Normal, [this, then]{ later(then); return true; });
-    m_dialog->addButton("Cancel", MDialog::Role::Cancel);
-    m_dialog->addButton("Save", MDialog::Role::Default, [this, then]{ later([this, then]{ save(then); }); return true; });
-    m_dialog->open(*this);
+    auto d { std::make_unique<MDialog>("Do you want to save the changes made to “" + session.project.name() + "”?",
+                                         "Your changes will be lost if you don’t save them.") };
+    d->addButton("Don’t Save", MDialog::Role::Normal, [this, then]{ later(then); return true; });
+    d->addButton("Cancel", MDialog::Role::Cancel);
+    d->addButton("Save", MDialog::Role::Default, [this, then]{ later([this, then]{ save(then); }); return true; });
+    showDialog(std::move(d));
 }
 
 void MainWindow::close()
@@ -2427,12 +2208,6 @@ void MainWindow::openProject(const fs::path &chosen)
 void MainWindow::addRecent(const fs::path &path)
 {
     RecentProjects::Add(path);
-
-    if (!m_heaven)
-        return;
-
-    fillRecentMenu();
-    m_heaven->commit();
 }
 
 void MainWindow::save(std::function<void()> then)

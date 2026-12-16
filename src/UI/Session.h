@@ -37,12 +37,12 @@ struct Level
 /// An item of a menu a view asks for (empty title: a divider).
 struct MenuItem
 {
-    std::string title;
-    std::function<void()> run;
+    std::string title {};
+    std::function<void()> run {};
     bool enabled { true }, checked { false };
-    std::shared_ptr<CZ::RImage> icon; ///< Before the title (the Tool menu's tools)
-    std::string shortcut;             ///< At the end, its key
-    std::vector<MenuItem> submenu;    ///< Not empty: it opens these while hovered (run isn't used)
+    std::shared_ptr<CZ::RImage> icon {}; ///< Before the title (the Tool menu's tools)
+    std::string shortcut {};             ///< At the end, its key
+    std::vector<MenuItem> submenu {};    ///< Not empty: it opens these while hovered (run isn't used)
 };
 
 /**
