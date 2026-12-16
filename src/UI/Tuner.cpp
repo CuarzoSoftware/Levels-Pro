@@ -432,7 +432,7 @@ void TunerWindow::open() noexcept
 {
     m_session.setTunerShown(true);
     updateTitle();
-    setMapped(true);
+    present();
     setKeyboardFocus(true);
 }
 

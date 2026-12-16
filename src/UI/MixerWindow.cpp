@@ -45,7 +45,7 @@ void MixerWindow::updateMinSize() noexcept
 
 void MixerWindow::open() noexcept
 {
-    setMapped(true);
+    present();
     setKeyboardFocus(true);
 }
 

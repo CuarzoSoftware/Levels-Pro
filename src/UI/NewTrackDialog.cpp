@@ -18,47 +18,7 @@ static constexpr SkColor CardFill      { 0xFF464646 };
 static constexpr SkColor CardSelected  { 0xFF4A4A4A };
 static constexpr SkColor MidiGreen     { 0xFF2F9B47 };
 static constexpr SkColor AudioBlue     { 0xFF1E73D6 };
-static constexpr SkColor DetailsFill   { 0xFF333333 };
 static constexpr SkColor ButtonFill    { 0xFF5A5A5A };
-static constexpr SkColor DefaultButton { 0xFF2F7BEA };
-
-static constexpr float CardHeight { 168.f }, DetailsTop { 214.f }, FooterHeight { 50.f };
-
-NewTrackView::NewTrackView(AKNode *parent) noexcept : AKCanvas(parent)
-{
-    layout().setFlex(1.f);
-    QuickHelp::Set(this, "Create New Track", "Choose the kind of track, its details and how many to create.");
-}
-
-NewTrackView::Rects NewTrackView::rects(const SkSize &s) const noexcept
-{
-    Rects r;
-    const float gap { 16.f }, cardWidth { (s.width() - 3.f * gap) * 0.5f };
-    r.midi = SkRect::MakeXYWH(gap, 16.f, cardWidth, CardHeight);
-    r.audio = SkRect::MakeXYWH(gap * 2.f + cardWidth, 16.f, cardWidth, CardHeight);
-    r.midiOption = SkRect::MakeXYWH(r.midi.left() + 14.f, r.midi.top() + 110.f, r.midi.width() - 28.f, 22.f);
-    r.audioOption = SkRect::MakeXYWH(r.audio.left() + 14.f, r.audio.top() + 110.f, r.audio.width() - 28.f, 22.f);
-    r.popup = SkRect::MakeXYWH(16.f, DetailsTop + 48.f, s.width() * 0.5f - 24.f, 24.f);
-    r.library = SkRect::MakeXYWH(16.f, DetailsTop + 82.f, 120.f, 18.f);
-    r.mono = SkRect::MakeXYWH(16.f, DetailsTop + 48.f, 74.f, 24.f);
-    r.stereo = SkRect::MakeXYWH(16.f + 74.f, DetailsTop + 48.f, 74.f, 24.f);
-
-    const float footerY { s.height() - FooterHeight + 13.f };
-    r.create = SkRect::MakeXYWH(s.width() - 16.f - 80.f, footerY, 80.f, 24.f);
-    r.cancel = SkRect::MakeXYWH(r.create.left() - 10.f - 80.f, footerY, 80.f, 24.f);
-    r.count = SkRect::MakeXYWH(s.width() * 0.5f - 10.f, footerY, 40.f, 24.f);
-    r.minus = SkRect::MakeXYWH(r.count.right() + 6.f, footerY, 24.f, 24.f);
-    r.plus = SkRect::MakeXYWH(r.minus.right() + 2.f, footerY, 24.f, 24.f);
-    return r;
-}
-
-std::string NewTrackView::instrumentName() const
-{
-    if (choice.clap)
-        return choice.clap->name;
-
-    return choice.patch;
-}
 
 static void DrawNoteGlyph(SkCanvas &c, float cx, float cy)
 {
@@ -95,186 +55,76 @@ static void DrawWaveGlyph(SkCanvas &c, float cx, float cy)
     }
 }
 
-void NewTrackView::draw(SkCanvas &c, const SkSize &s)
+/* ------------------------------------------- TrackCard ----------------------------------------- */
+
+TrackCard::TrackCard(bool midi, AKNode *parent) noexcept : AKCanvas(parent), m_midi(midi)
 {
-    const Rects r { rects(s) };
-    const SkFont title { Font(15.f, Weight::Semibold) }, option { Font(12.f) }, label { Font(12.f) }, bold { Font(12.f, Weight::Semibold) };
-
-    // The cards: the chosen one framed in its color
-    for (const bool midi : { true, false })
-    {
-        const SkRect card { midi ? r.midi : r.audio };
-        const bool chosen { choice.instrument == midi };
-        const SkColor color { midi ? MidiGreen : AudioBlue };
-        FillRRect(c, card, 9.f, chosen ? CardSelected : CardFill);
-
-        if (chosen)
-        {
-            SkPaint edge;
-            edge.setAntiAlias(true);
-            edge.setStyle(SkPaint::kStroke_Style);
-            edge.setStrokeWidth(2.f);
-            edge.setColor(color);
-            c.drawRRect(SkRRect::MakeRectXY(card.makeInset(1.f, 1.f), 8.f, 8.f), edge);
-        }
-
-        SkPaint circle;
-        circle.setAntiAlias(true);
-        circle.setColor(color);
-        const float cx { card.centerX() }, cy { card.top() + 40.f };
-        c.drawCircle(cx, cy, 23.f, circle);
-
-        if (midi)
-            DrawNoteGlyph(c, cx, cy);
-        else
-            DrawWaveGlyph(c, cx, cy);
-
-        DrawText(c, midi ? "MIDI" : "Audio", cx, card.top() + 92.f, title, Text, Align::Center);
-
-        const SkRect opt { midi ? r.midiOption : r.audioOption };
-        DrawPlate(c, opt, chosen ? color : ButtonFill, 5.f);
-        DrawText(c, midi ? "Software Instrument" : "Mic or Line", opt.centerX(), CenterBaseline(option, opt.top(), opt.height()), option, Text, Align::Center);
-
-        if (midi)
-        {
-            const SkRect other { opt.makeOffset(0.f, 28.f) };
-            FillRRect(c, other, 5.f, 0xFF3E3E3E);
-            DrawText(c, "External MIDI", other.centerX(), CenterBaseline(option, other.top(), other.height()), option, GlyphDisabled, Align::Center);
-        }
-    }
-
-    // Details of the kind chosen
-    FillRect(c, SkRect::MakeLTRB(0.f, DetailsTop, s.width(), s.height() - FooterHeight), DetailsFill);
-    DrawText(c, "Details", 16.f, DetailsTop + 22.f, bold, TextSecondary);
-
-    if (choice.instrument)
-    {
-        DrawText(c, "Instrument:", 16.f, DetailsTop + 42.f, label, Text);
-        DrawPopup(c, r.popup, instrumentName());
-
-        DrawCheckbox(c, r.library, choice.openLibrary, "Open Library");
-        DrawText(c, "Audio Output:", s.width() * 0.5f + 8.f, DetailsTop + 42.f, label, Text);
-        DrawText(c, "Stereo Out", s.width() * 0.5f + 8.f, DetailsTop + 66.f, option, TextSecondary);
-    }
-    else
-    {
-        DrawText(c, "Format:", 16.f, DetailsTop + 42.f, label, Text);
-        DrawPlate(c, r.mono, choice.stereo ? ButtonFill : DefaultButton, 5.f, false, true);
-        DrawPlate(c, r.stereo, choice.stereo ? DefaultButton : ButtonFill, 5.f, true, false);
-        DrawText(c, "Mono", r.mono.centerX(), CenterBaseline(option, r.mono.top(), r.mono.height()), option, Text, Align::Center);
-        DrawText(c, "Stereo", r.stereo.centerX(), CenterBaseline(option, r.stereo.top(), r.stereo.height()), option, Text, Align::Center);
-        DrawText(c, "Audio Output:", s.width() * 0.5f + 8.f, DetailsTop + 42.f, label, Text);
-        DrawText(c, "Stereo Out", s.width() * 0.5f + 8.f, DetailsTop + 66.f, option, TextSecondary);
-    }
-
-    // Footer: how many, Cancel and Create
-    FillRect(c, SkRect::MakeXYWH(0.f, s.height() - FooterHeight, s.width(), 1.f), Divider);
-    DrawText(c, "Number of tracks to create:", r.count.left() - 10.f, CenterBaseline(label, r.count.top(), r.count.height()), label, Text, Align::Right);
-    FillRRect(c, r.count, 4.f, 0xFF262626);
-    DrawText(c, std::to_string(choice.count), r.count.centerX(), CenterBaseline(bold, r.count.top(), r.count.height()), bold, Text, Align::Center);
-
-    for (const auto &[rect, text] : { std::pair { r.minus, "−" }, std::pair { r.plus, "+" } })
-    {
-        DrawPlate(c, rect, ButtonFill, 4.f);
-        DrawText(c, text, rect.centerX(), CenterBaseline(bold, rect.top(), rect.height()), bold, Text, Align::Center);
-    }
-
-    DrawPlate(c, r.cancel, ButtonFill, 5.f);
-    DrawText(c, "Cancel", r.cancel.centerX(), CenterBaseline(option, r.cancel.top(), r.cancel.height()), option, Text, Align::Center);
-    DrawPlate(c, r.create, DefaultButton, 5.f);
-    DrawText(c, "Create", r.create.centerX(), CenterBaseline(bold, r.create.top(), r.create.height()), bold, Text, Align::Center);
+    layout().setFlex(1.f);
+    layout().setHeight(168.f);
 }
 
-void NewTrackView::pointerButtonEvent(const CZPointerButtonEvent &e)
+void TrackCard::setChosen(bool chosen) noexcept
+{
+    if (m_chosen == chosen)
+        return;
+
+    m_chosen = chosen;
+    redraw();
+}
+
+void TrackCard::draw(SkCanvas &c, const SkSize &s)
+{
+    const SkFont title { Font(15.f, Weight::Semibold) }, option { Font(12.f) };
+    const SkRect card { SkRect::MakeSize(s) };
+    const SkColor color { m_midi ? MidiGreen : AudioBlue };
+    FillRRect(c, card, 9.f, m_chosen ? CardSelected : CardFill);
+
+    if (m_chosen)
+    {
+        SkPaint edge;
+        edge.setAntiAlias(true);
+        edge.setStyle(SkPaint::kStroke_Style);
+        edge.setStrokeWidth(2.f);
+        edge.setColor(color);
+        c.drawRRect(SkRRect::MakeRectXY(card.makeInset(1.f, 1.f), 8.f, 8.f), edge);
+    }
+
+    SkPaint circle;
+    circle.setAntiAlias(true);
+    circle.setColor(color);
+    const float cx { card.centerX() }, cy { card.top() + 40.f };
+    c.drawCircle(cx, cy, 23.f, circle);
+
+    if (m_midi)
+        DrawNoteGlyph(c, cx, cy);
+    else
+        DrawWaveGlyph(c, cx, cy);
+
+    DrawText(c, m_midi ? "MIDI" : "Audio", cx, card.top() + 92.f, title, Text, Align::Center);
+
+    const SkRect opt { SkRect::MakeXYWH(14.f, 110.f, card.width() - 28.f, 22.f) };
+    DrawPlate(c, opt, m_chosen ? color : ButtonFill, 5.f);
+    DrawText(c, m_midi ? "Software Instrument" : "Mic or Line", opt.centerX(), CenterBaseline(option, opt.top(), opt.height()), option, Text, Align::Center);
+
+    if (m_midi)
+    {
+        const SkRect other { opt.makeOffset(0.f, 28.f) };
+        FillRRect(c, other, 5.f, 0xFF3E3E3E);
+        DrawText(c, "External MIDI", other.centerX(), CenterBaseline(option, other.top(), other.height()), option, GlyphDisabled, Align::Center);
+    }
+}
+
+void TrackCard::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     AKCanvas::pointerButtonEvent(e);
 
     if (!e.pressed || e.button != BTN_LEFT)
         return;
 
-    const SkPoint p { pointerPos() };
-    const Rects r { rects(size()) };
-    const auto in = [&p](const SkRect &rect){ return rect.contains(p.x(), p.y()); };
+    onChosen.notify();
 
-    if (in(r.midi))
-    {
-        choice.instrument = true;
-
-        // A double click on the card creates it right away
-        if (doubleClick() && onCreate)
-            onCreate();
-    }
-    else if (in(r.audio))
-    {
-        choice.instrument = false;
-
-        if (doubleClick() && onCreate)
-            onCreate();
-    }
-    else if (in(r.create))
-    {
-        if (onCreate)
-            onCreate();
-        return;
-    }
-    else if (in(r.cancel))
-    {
-        if (onCancel)
-            onCancel();
-        return;
-    }
-    else if (in(r.minus))
-        choice.count = std::max(1, choice.count - 1);
-    else if (in(r.plus))
-        choice.count = std::min(32, choice.count + 1);
-    else if (choice.instrument && in(r.library))
-        choice.openLibrary = !choice.openLibrary;
-    else if (!choice.instrument && in(r.mono))
-        choice.stereo = false;
-    else if (!choice.instrument && in(r.stereo))
-        choice.stereo = true;
-    else if (choice.instrument && in(r.popup) && showMenu)
-    {
-        // The built-in patches by category, then the CLAP instruments installed
-        std::vector<MenuItem> items;
-        std::string category;
-
-        for (const Patch &patch : BuiltinPatches())
-        {
-            if (patch.category != category)
-            {
-                if (!category.empty())
-                    items.push_back({});
-
-                category = patch.category;
-                items.push_back({ category, {}, false });
-            }
-
-            items.push_back({ "    " + patch.name, [this, name = patch.name]{
-                choice.patch = name;
-                choice.clap.reset();
-                redraw();
-            }, true, !choice.clap && choice.patch == patch.name });
-        }
-
-        if (!instruments.empty())
-        {
-            items.push_back({});
-            items.push_back({ "CLAP Instruments", {}, false });
-
-            for (const PluginInfo &info : instruments)
-                items.push_back({ "    " + info.name, [this, info]{
-                    choice.clap = info;
-                    choice.patch.clear();
-                    redraw();
-                }, true, choice.clap && choice.clap->id == info.id });
-        }
-
-        showMenu(items, r.popup);
-        return;
-    }
-
-    redraw();
+    if (doubleClick())
+        onDoubleClick.notify();
 }
 
 /* ---------------------------------------- NewTrackDialog --------------------------------------- */
@@ -283,79 +133,112 @@ NewTrackDialog::NewTrackDialog() noexcept : ToolWindow("Create New Track", 560, 
 {
     setMinSize(SkISize::Make(520, 430));
     setKeyboardFocusable(true);
-    m_anchor.layout().setPositionType(YGPositionTypeAbsolute);
-    m_anchor.layout().setWidth(1.f);
-    m_anchor.layout().setHeight(1.f);
-    m_view.choice.patch = "Electric Piano";
-    m_view.onCreate = [this]{ create(); };
-    m_view.onCancel = [this]{ setMapped(false); };
+    QuickHelp::Set(&body, "Create New Track", "Choose the kind of track, its details and how many to create.");
 
-    m_timer.setCallback([this](CZTimer*){
-        if (auto fn { std::move(m_pending) })
-        {
-            m_pending = {};
-            fn();
-        }
-    });
+    m_cards.layout().setPadding(YGEdgeAll, 16.f);
+    m_cards.layout().setGap(YGGutterColumn, 16.f);
+    m_cards.layout().setFlexShrink(0.f);
 
-    m_view.showMenu = [this](const std::vector<MenuItem> &items, const SkRect &below){
-        // Below the popup, in the window's coordinates
-        const SkIRect view { m_view.worldRect() };
-        const SkIRect rect { SkIRect::MakeXYWH(view.x() - worldRect().x() + int(below.left()), view.y() - worldRect().y() + int(below.top()),
-                                               int(below.width()), int(below.height())) };
+    for (TrackCard *card : { &m_midi, &m_audio })
+    {
+        card->onChosen.subscribe(this, [this, card]{ choose(card == &m_midi); });
+        card->onDoubleClick.subscribe(this, [this]{ create(); }); // Right away
+    }
 
-        // The popup pressed again while its menu is shown: it only closes
-        if (!m_menuGuard.open(rect))
-            return;
+    m_details.layout().setFlexDirection(YGFlexDirectionColumn);
+    m_details.layout().setPadding(YGEdgeAll, 16.f);
+    m_details.layout().setGap(YGGutterRow, 10.f);
+    m_details.layout().setFlex(1.f);
+    m_detailsTitle.setTextColor(TextSecondary);
+    m_columns.layout().setGap(YGGutterColumn, 24.f);
 
-        m_menu.clear();
+    for (AKContainer *box : { &m_instrumentBox, &m_formatBox, &m_outputBox })
+    {
+        box->layout().setWidth(250.f);
+        box->layout().setGap(YGGutterRow, 8.f);
+        box->layout().setAlignItems(YGAlignFlexStart);
+    }
 
-        for (const MenuItem &item : items)
-        {
-            if (item.title.empty())
-            {
-                m_menu.addDivider();
-                continue;
-            }
+    m_format.layout().setWidth(148.f);
 
-            auto run { item.run };
-            m_menu.addAction(item.title, [this, run]{
-                if (!run)
-                    return;
+    m_instrument.onChoice = [this](const std::pair<bool, std::string> &chosen){
+        m_choice.clap.reset();
+        m_choice.patch.clear();
 
-                // Not from inside the menu's own click
-                m_pending = run;
-                m_timer.start(0);
-            }, item.enabled && item.run).setChecked(item.checked);
-        }
-
-        // On the next turn of the loop, after the press
-        m_pending = [this, rect]{
-            m_menu.popup(m_anchor);
-            m_menu.setAnchorRect(rect);
-        };
-        m_timer.start(0);
+        if (!chosen.first)
+            m_choice.patch = chosen.second;
+        else if (const auto it { std::find_if(m_instruments.begin(), m_instruments.end(), [&chosen](const PluginInfo &p){ return p.id == chosen.second; }) };
+                 it != m_instruments.end())
+            m_choice.clap = *it;
     };
+    m_library.onToggled.subscribe(this, [this](bool on){ m_choice.openLibrary = on; });
+    m_format.onSelected.subscribe(this, [this](size_t index){ m_choice.stereo = index == 1; });
+
+    m_footerLine.layout().setHeight(1.f);
+    m_footerLine.layout().setFlexShrink(0.f);
+    m_footer.layout().setHeight(50.f);
+    m_footer.layout().setFlexShrink(0.f);
+    m_footer.layout().setAlignItems(YGAlignCenter);
+    m_footer.layout().setPadding(YGEdgeHorizontal, 16.f);
+    m_footer.layout().setGap(YGGutterColumn, 10.f);
+    m_footerSpace.layout().setFlex(1.f);
+    m_count.setFieldWidth(40.f);
+    m_count.setDefaultValue(1);
+    m_count.onSubmit.subscribe(this, [this]{ create(); });
+    m_cancel.onClick.subscribe(this, [this](const CZPointerButtonEvent &){ setMapped(false); });
+    m_create.onClick.subscribe(this, [this](const CZPointerButtonEvent &){ create(); });
+
+    m_choice.patch = "Electric Piano";
+    choose(true);
+}
+
+void NewTrackDialog::choose(bool instrument) noexcept
+{
+    m_choice.instrument = instrument;
+    m_midi.setChosen(instrument);
+    m_audio.setChosen(!instrument);
+    m_instrumentBox.setVisible(instrument);
+    m_formatBox.setVisible(!instrument);
+}
+
+void NewTrackDialog::listInstruments() noexcept
+{
+    // The built-in patches by category, then the CLAP instruments installed
+    std::vector<Forms::Choice<std::pair<bool, std::string>>> choices;
+    std::string category;
+
+    for (const Patch &patch : BuiltinPatches())
+    {
+        choices.push_back({ patch.name, { false, patch.name }, true, patch.category != category, patch.category });
+        category = patch.category;
+    }
+
+    for (const PluginInfo &info : m_instruments)
+        choices.push_back({ info.name, { true, info.id }, true, &info == &m_instruments.front(), "CLAP Instruments" });
+
+    m_instrument.setChoices(choices, { m_choice.clap.has_value(), m_choice.clap ? m_choice.clap->id : m_choice.patch });
 }
 
 void NewTrackDialog::open(const std::vector<PluginInfo> &plugins, std::function<void(const NewTrackChoice&)> onCreate) noexcept
 {
     m_onCreate = std::move(onCreate);
-    m_view.instruments.clear();
+    m_instruments.clear();
 
     for (const PluginInfo &info : plugins)
         if (info.instrument())
-            m_view.instruments.push_back(info);
+            m_instruments.push_back(info);
 
-    m_view.choice.count = 1;
-    m_view.redraw();
-    setMapped(true);
+    listInstruments();
+    m_count.setValue(1);
+    present();
     setKeyboardFocus(true);
 }
 
 void NewTrackDialog::create() noexcept
 {
-    const NewTrackChoice choice { m_view.choice };
+    m_count.commit();
+    m_choice.count = int(m_count.value());
+    const NewTrackChoice choice { m_choice };
     setMapped(false);
 
     if (m_onCreate)
@@ -371,7 +254,7 @@ void NewTrackDialog::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
 
     if (e.code == KEY_ENTER || e.code == KEY_KPENTER)
         create();
-    else if (e.code == KEY_ESC)
+    else if (e.code == KEY_ESC && !typing())
         setMapped(false);
 }
 

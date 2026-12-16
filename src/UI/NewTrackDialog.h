@@ -2,9 +2,8 @@
 #define LV_NEWTRACKDIALOG_H
 
 #include <UI/PluginWindows.h>
-#include <CZ/Marco/Roles/MMenu.h>
-#include <UI/MenuGuard.h>
-#include <CZ/Core/CZTimer.h>
+#include <UI/Widgets/Forms.h>
+#include <CZ/AK/Nodes/AKSegmentedControl.h>
 #include <functional>
 #include <optional>
 
@@ -22,6 +21,24 @@ struct NewTrackChoice
     bool openLibrary { false };
 };
 
+/// A kind of track to create: its glyph and its options, framed in its color while chosen.
+class TrackCard final : public CZ::AKCanvas
+{
+public:
+    TrackCard(bool midi, CZ::AKNode *parent) noexcept;
+    void setChosen(bool chosen) noexcept;
+
+    CZ::CZSignal<> onChosen;
+    CZ::CZSignal<> onDoubleClick;
+
+protected:
+    void draw(SkCanvas &c, const SkSize &size) override;
+    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
+
+private:
+    bool m_midi, m_chosen { false };
+};
+
 /**
  * @brief The Create New Track dialog, like Logic's: a card per kind of track (MIDI: Software
  *        Instrument; Audio: Mic or Line), the details of the one chosen, and how many to create.
@@ -30,30 +47,8 @@ struct NewTrackChoice
  * [  Software Instrument  Mic or Line     ]
  * [ Details                               ]
  * [ Instrument: [Electric Piano     ⌃⌄]   ]
- * [ Number of tracks to create: [1]  Cancel  Create ]
- *
- * One node draws it all (cards, popups and buttons are drawn, as the Mixer's slots are).
+ * [ Number of tracks to create: [1][⌃⌄]  Cancel  Create ]
  */
-class NewTrackView final : public CZ::AKCanvas
-{
-public:
-    explicit NewTrackView(CZ::AKNode *parent) noexcept;
-
-    NewTrackChoice choice;
-    std::vector<PluginInfo> instruments;  ///< CLAP instruments to offer
-    std::function<void()> onCreate, onCancel;
-    std::function<void(const std::vector<MenuItem>&, const SkRect &below)> showMenu;
-
-protected:
-    void draw(SkCanvas &c, const SkSize &size) override;
-    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
-
-private:
-    struct Rects { SkRect midi, audio, midiOption, audioOption, popup, library, mono, stereo, count, minus, plus, cancel, create; };
-    Rects rects(const SkSize &size) const noexcept;
-    std::string instrumentName() const;
-};
-
 class NewTrackDialog final : public ToolWindow
 {
 public:
@@ -67,13 +62,38 @@ protected:
 
 private:
     void create() noexcept;
-    NewTrackView m_view { &body };
-    CZ::AKContainer m_anchor { YGFlexDirectionRow, false, this };
-    CZ::MMenu m_menu;
-    MenuGuard m_menuGuard { m_menu };
+    void choose(bool instrument) noexcept;
+    void listInstruments() noexcept;
+
+    NewTrackChoice m_choice;
+    std::vector<PluginInfo> m_instruments; ///< CLAP instruments to offer
     std::function<void(const NewTrackChoice&)> m_onCreate;
-    std::function<void()> m_pending; // Run by the timer, out of the event that asked for it
-    CZ::CZTimer m_timer;
+
+    using Text = Forms::Label::Kind;
+    CZ::AKContainer m_cards { YGFlexDirectionRow, false, &body };
+    TrackCard m_midi { true, &m_cards }, m_audio { false, &m_cards };
+
+    CZ::AKSolidColor m_details { 0xFF333333, &body };
+    Forms::Label m_detailsTitle { "Details", Text::Title, &m_details };
+    CZ::AKContainer m_columns { YGFlexDirectionRow, false, &m_details };
+    CZ::AKContainer m_instrumentBox { YGFlexDirectionColumn, false, &m_columns };
+    Forms::Label m_instrumentLabel { "Instrument:", Text::Normal, &m_instrumentBox };
+    Forms::PopUp<std::pair<bool, std::string>> m_instrument { 250.f, &m_instrumentBox }; ///< Whether it's a CLAP one, and its id (else the patch's name)
+    Forms::CheckBox m_library { "Open Library", &m_instrumentBox };
+    CZ::AKContainer m_formatBox { YGFlexDirectionColumn, false, &m_columns };
+    Forms::Label m_formatLabel { "Format:", Text::Normal, &m_formatBox };
+    CZ::AKSegmentedControl m_format { { "Mono", "Stereo" }, &m_formatBox };
+    CZ::AKContainer m_outputBox { YGFlexDirectionColumn, false, &m_columns };
+    Forms::Label m_outputLabel { "Audio Output:", Text::Normal, &m_outputBox };
+    Forms::Label m_output { "Stereo Out", Text::Value, &m_outputBox };
+
+    CZ::AKSolidColor m_footerLine { Theme::Divider, &body };
+    CZ::AKContainer m_footer { YGFlexDirectionRow, false, &body };
+    Forms::Label m_countLabel { "Number of tracks to create:", Text::Normal, &m_footer };
+    CZ::AKNumberField m_count { 1, 32, 0, &m_footer };
+    CZ::AKContainer m_footerSpace { YGFlexDirectionRow, false, &m_footer };
+    Forms::Button m_cancel { "Cancel", false, &m_footer };
+    Forms::Button m_create { "Create", true, &m_footer };
 };
 
 }

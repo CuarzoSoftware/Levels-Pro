@@ -3,7 +3,8 @@
 
 #include <CZ/AK/Nodes/AKCanvas.h>
 #include <cmath>
-#include <CZ/AK/Nodes/AKValueControl.h>
+#include <CZ/AK/Nodes/AKKnob.h>
+#include <CZ/AK/Nodes/AKLevelMeter.h>
 #include <CZ/AK/Nodes/AKRoundSolidColor.h>
 #include <CZ/AK/Nodes/AKText.h>
 #include <UI/Theme.h>
@@ -88,23 +89,11 @@ private:
 /// Logic's Flex icon (the Show/Hide Flex and Track Flex buttons' bow tie), centered at @p cx, @p cy.
 void DrawFlexIcon(SkCanvas &c, float cx, float cy, SkColor color);
 
-/**
- * @brief The pan knob: a ring open at the bottom, lit in green from the top to its value.
- *
- * Dragged up and down (Shift: finer). A double click or an Alt click centers it.
- */
-class Knob final : public CZ::AKValueControl
+/// The pan knob (-1 to 1): a ring lit in green from the top to its value. It sticks to the center.
+class Knob final : public CZ::AKKnob
 {
 public:
     explicit Knob(float diameter, CZ::AKNode *parent = nullptr) noexcept;
-
-protected:
-    void draw(SkCanvas &c, const SkSize &size) override;
-
-private:
-    bool m_dragging { false };
-    float travel() const noexcept override { return 150.f; }
-    float snapped(float value) const noexcept override { return std::abs(value) < 0.04f ? 0.f : value; } ///< Sticks to the center
 };
 
 /**
@@ -127,7 +116,6 @@ protected:
     void draw(SkCanvas &c, const SkSize &size) override;
 
 private:
-    bool m_dragging { false };
     float travel() const noexcept override { return size().height() - CapHeight; }
 };
 
@@ -149,19 +137,7 @@ protected:
     void draw(SkCanvas &c, const SkSize &size) override;
 
 private:
-    /// The bars, over the scale's right side: what's redrawn while the levels move
-    class Bars final : public CZ::AKCanvas
-    {
-    public:
-        explicit Bars(Meter &meter) noexcept;
-    protected:
-        void draw(SkCanvas &c, const SkSize &size) override;
-    private:
-        Meter &m_meter;
-    };
-
-    float m_db[2] { -120.f, -120.f }, m_hold[2] { -120.f, -120.f };
-    Bars m_bars { *this };
+    CZ::AKLevelMeter m_bars { this }; // Over the scale's right side: what's redrawn while the levels move
 };
 
 /**
@@ -180,7 +156,6 @@ protected:
 
 private:
     float m_db[2] { -120.f, -120.f };
-    bool m_dragging { false };
 };
 
 struct Track;

@@ -79,7 +79,7 @@ void NameDialog::open(const std::string &title, const std::string &prompt, const
     m_error.setVisible(false);
     m_name.setText(name);
     m_name.editor.selectAll();
-    setMapped(true);
+    present();
     m_name.focus();
 }
 
@@ -160,6 +160,19 @@ ToolWindow::ToolWindow(const std::string &title, int width, int height) noexcept
 ToolWindow::~ToolWindow() noexcept
 {
     Session::SetWindowActive(this, false);
+}
+
+void ToolWindow::present() noexcept
+{
+    if (mapped())
+        activate();
+    else
+        setMapped(true);
+}
+
+bool ToolWindow::typing() noexcept
+{
+    return dynamic_cast<AKCoreTextEditor*>(scene().keyboardFocus()) != nullptr;
 }
 
 void ToolWindow::setWindowTitle(const std::string &title) noexcept
@@ -300,7 +313,7 @@ void PluginPicker::open(std::function<void(const PluginInfo&)> onPick) noexcept
     m_onPick = std::move(onPick);
     m_search.setText("");
     filter();
-    setMapped(true);
+    present();
     m_search.focus();
 }
 

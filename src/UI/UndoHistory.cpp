@@ -185,7 +185,7 @@ UndoHistoryWindow::UndoHistoryWindow(Session &session) noexcept :
 
 void UndoHistoryWindow::open() noexcept
 {
-    setMapped(true);
+    present();
     setKeyboardFocus(true);
     m_view.sync();
 }

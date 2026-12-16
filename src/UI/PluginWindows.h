@@ -32,6 +32,12 @@ public:
     ~ToolWindow() noexcept;
     void setWindowTitle(const std::string &title) noexcept;
 
+    /// Shows it or, if it's already open (maybe behind the main window), brings it to the front.
+    void present() noexcept;
+
+    /// If a field has the keyboard: its Escape undoes what was typed, it doesn't close the window.
+    bool typing() noexcept;
+
     CZ::AKSolidColor titleBar { Theme::ControlBar, this };
     CZ::AKWindowButtonGroup windowButtons { &titleBar };
     CZ::AKContainer titleBox { YGFlexDirectionRow, false, &titleBar };

@@ -9,6 +9,7 @@
 #include <CZ/skia/core/SkRRect.h>
 #include <CZ/skia/effects/SkGradientShader.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 using namespace CZ;
@@ -499,54 +500,23 @@ void Button::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 /* --------------------------------------------- Knob -------------------------------------------- */
 
-Knob::Knob(float diameter, AKNode *parent) noexcept : AKValueControl(Axis::Vertical, parent)
+Knob::Knob(float diameter, AKNode *parent) noexcept : AKKnob(diameter, parent)
 {
-    layout().setWidth(diameter);
-    layout().setHeight(diameter);
-    layout().setFlexShrink(0.f);
+    Style style;
+    style.track = PanRing;
+    style.fill = PanArc;
+    style.capTop = style.capBottom = PanCap;
+    style.pointer = 0xFF2A2A2A;
+    style.ringWidth = std::max(2.5f, diameter * 0.105f);
+    style.pointerWidth = std::max(1.2f, diameter * 0.045f);
+    style.pointerStart = 0.45f;
+    style.pointerEnd = 0.86f;
+    style.roundEnds = false;
+    style.bipolar = style.centerMark = true;
+    setStyle(style);
     setRange(-1.f, 1.f);
-    onReset.subscribe(this, [this]{
-        setValue(0.f);
-        onValueChanged.notify(0.f);
-    });
-}
-
-void Knob::draw(SkCanvas &c, const SkSize &s)
-{
-    const float d { std::min(s.width(), s.height()) };
-    const float ring { std::max(2.5f, d * 0.105f) };
-    const float cx { s.width() * 0.5f }, cy { s.height() * 0.5f };
-    const SkRect arc { SkRect::MakeLTRB(cx - d * 0.5f + ring * 0.5f, cy - d * 0.5f + ring * 0.5f, cx + d * 0.5f - ring * 0.5f, cy + d * 0.5f - ring * 0.5f) };
-
-    SkPaint p;
-    p.setAntiAlias(true);
-    p.setStyle(SkPaint::kStroke_Style);
-    p.setStrokeWidth(ring);
-    p.setColor(PanRing);
-    c.drawArc(arc, 135.f, 270.f, false, p);
-
-    // From the top to the value. Centered: a small tick, so it's seen at a glance
-    p.setColor(PanArc);
-
-    if (std::abs(value()) < 0.005f)
-        c.drawArc(arc, 268.f, 4.f, false, p);
-    else
-        c.drawArc(arc, 270.f, value() * 135.f, false, p);
-
-    SkPaint cap;
-    cap.setAntiAlias(true);
-    cap.setColor(PanCap);
-    const float capR { d * 0.5f - ring - 1.f };
-    c.drawCircle(cx, cy, capR, cap);
-
-    // The pointer line, turning with the value
-    const float a { (270.f + value() * 135.f) * float(M_PI) / 180.f };
-    SkPaint tick;
-    tick.setAntiAlias(true);
-    tick.setColor(0xFF2A2A2A);
-    tick.setStrokeWidth(std::max(1.2f, d * 0.045f));
-    tick.setStrokeCap(SkPaint::kRound_Cap);
-    c.drawLine(cx + std::cos(a) * capR * 0.45f, cy + std::sin(a) * capR * 0.45f, cx + std::cos(a) * capR * 0.86f, cy + std::sin(a) * capR * 0.86f, tick);
+    setDefaultValue(0.f);
+    setDetent(0.04f);
 }
 
 /* -------------------------------------------- Fader -------------------------------------------- */
@@ -596,31 +566,26 @@ Meter::Meter(AKNode *parent) noexcept : AKCanvas(parent)
     layout().setWidth(ScaleWidth + BarsWidth);
     layout().setFlexShrink(0.f);
     setPassive();
-}
 
-Meter::Bars::Bars(Meter &meter) noexcept : AKCanvas(&meter), m_meter(meter)
-{
-    layout().setPositionType(YGPositionTypeAbsolute);
-    layout().setPosition(YGEdgeRight, 0.f);
-    layout().setPosition(YGEdgeTop, 0.f);
-    layout().setWidth(BarsWidth);
-    layout().setHeightPercent(100.f);
-    setPassive();
+    AKLevelMeter::Style style;
+    style.track = Well;
+    style.normal = MeterGreen;
+    style.loud = MeterYellow;
+    style.clip = ClipRed;
+    style.inset = Fader::CapHeight * 0.5f - 4.f; // The same travel as the fader beside it
+    m_bars.setStyle(style);
+    m_bars.setScale(&MeterPosition);
+    m_bars.setLevels(std::array { -120.f, -120.f });
+    m_bars.layout().setPositionType(YGPositionTypeAbsolute);
+    m_bars.layout().setPosition(YGEdgeRight, 0.f);
+    m_bars.layout().setPosition(YGEdgeTop, 0.f);
+    m_bars.layout().setWidth(BarsWidth);
+    m_bars.layout().setHeightPercent(100.f);
 }
 
 void Meter::setLevels(float left, float right, float holdLeft, float holdRight) noexcept
 {
-    // Only when something visible changes: most meters sit still most of the time
-    const auto same = [](float a, float b){ return std::abs(MeterPosition(a) - MeterPosition(b)) < 0.002f; };
-
-    if (same(m_db[0], left) && same(m_db[1], right) && same(m_hold[0], holdLeft) && same(m_hold[1], holdRight))
-        return;
-
-    m_db[0] = left;
-    m_db[1] = right;
-    m_hold[0] = holdLeft;
-    m_hold[1] = holdRight;
-    m_bars.redraw();
+    m_bars.setLevels(std::array { left, right }, std::array { holdLeft, holdRight });
 }
 
 void Meter::draw(SkCanvas &c, const SkSize &s)
@@ -645,40 +610,6 @@ void Meter::draw(SkCanvas &c, const SkSize &s)
         lastY = y;
         DrawText(c, std::to_string(db), x - 6.f, std::min(y + 5.f, bottom), font, ScaleText, Align::Right);
         FillRect(c, SkRect::MakeXYWH(x - 4.f, std::min(std::round(y), bottom - 1.f), 3.f, 1.f), 0xFF7A7A7A);
-    }
-}
-
-void Meter::Bars::draw(SkCanvas &c, const SkSize &s)
-{
-    const float top { Fader::CapHeight * 0.5f - 4.f }, bottom { s.height() - Fader::CapHeight * 0.5f + 4.f };
-    const float h { bottom - top };
-    const float x { 0.f };
-    const float *db { m_meter.m_db }, *hold { m_meter.m_hold };
-    const float barW { (BarsWidth - 1.f) * 0.5f };
-
-    for (int ch = 0; ch < 2; ch++)
-    {
-        const float bx { x + float(ch) * (barW + 1.f) };
-        FillRect(c, SkRect::MakeXYWH(bx, top, barW, h), Well);
-        const float level { MeterPosition(db[ch]) };
-
-        if (level > 0.f)
-        {
-            // Green, turning yellow over the last 12 dB
-            SkPaint p;
-            const SkPoint pts[2] { { 0.f, bottom }, { 0.f, top } };
-            const SkColor colors[] { MeterGreen, MeterGreen, MeterYellow };
-            const SkScalar stops[] { 0.f, MeterPosition(-12.f), 1.f };
-            p.setShader(SkGradientShader::MakeLinear(pts, colors, stops, 3, SkTileMode::kClamp));
-            c.drawRect(SkRect::MakeLTRB(bx, bottom - level * h, bx + barW, bottom), p);
-        }
-
-        // The held peak: red once it reached full scale
-        if (hold[ch] > -59.f)
-        {
-            const float y { std::max(top, bottom - MeterPosition(hold[ch]) * h) };
-            FillRect(c, SkRect::MakeXYWH(bx, y, barW, 1.5f), hold[ch] >= 0.f ? ClipRed : hold[ch] > -12.f ? MeterYellow : MeterGreen);
-        }
     }
 }
 
