@@ -3,6 +3,7 @@
 
 #include <UI/Session.h>
 #include <UI/Widgets/Controls.h>
+#include <CZ/AK/Nodes/AKDragHandle.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKCoreTextEditor.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
@@ -69,7 +70,7 @@ private:
     CZ::AKContainer m_titleBox { YGFlexDirectionRow, false, this };
     CZ::AKText m_title { "", &m_titleBox };
     Page m_page { *this, this };
-    EdgeGrip m_grip { EdgeGrip::Horizontal, this }; // Its left edge: the width
+    CZ::AKDragHandle m_grip { CZ::AKDragHandle::Axis::Horizontal, this }; // Its left edge: the width
     float m_gripStart { 0.f };
 };
 

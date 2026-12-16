@@ -126,13 +126,14 @@ LibraryView::LibraryView(Session &session, AKNode *parent) noexcept : AKSolidCol
     QuickHelp::Set(&m_delete, "Delete", "Deletes the user patch or Drummer preset chosen last.");
     QuickHelp::Set(&m_save, "Save", "Saves the selected track's instrument and plug-ins as a user patch; with a Drummer region selected, its settings as a Drummer preset.");
 
+    m_grip.layout().setPositionType(YGPositionTypeAbsolute);
     m_grip.layout().setPosition(YGEdgeRight, 0.f);
     m_grip.layout().setPosition(YGEdgeTop, 0.f);
-    m_grip.layout().setWidth(EdgeGrip::Thickness);
+    m_grip.layout().setWidth(AKDragHandle::Thickness);
     m_grip.layout().setHeightPercent(100.f);
-    m_grip.onBegin = [this]{ m_gripStart = layout().width().value; };
-    m_grip.onDrag = [this](float dx){ layout().setWidth(std::clamp(m_gripStart + dx, LibraryMinWidth, LibraryMaxWidth)); };
-    m_grip.onReset = [this]{ layout().setWidth(LibraryWidth); };
+    m_grip.onBegin.subscribe(this, [this]{ m_gripStart = layout().width().value; });
+    m_grip.onDrag.subscribe(this, [this](float dx){ layout().setWidth(std::clamp(m_gripStart + dx, LibraryMinWidth, LibraryMaxWidth)); });
+    m_grip.onReset.subscribe(this, [this]{ layout().setWidth(LibraryWidth); });
     QuickHelp::Set(&m_grip, "Library Width", "Drag to make the Library wider or narrower. Double-click: its usual width.");
 
     for (AKNode *node : std::initializer_list<AKNode*> { &m_title, &m_scope, &m_trackName })
@@ -784,21 +785,23 @@ InspectorView::InspectorView(Session &session, AKNode *parent) noexcept : AKSoli
     m_trackSlot.layout().setFlexGrow(1.f);
     m_trackSlot.layout().setFlexBasis(0.f);
 
+    m_widthGrip.layout().setPositionType(YGPositionTypeAbsolute);
     m_widthGrip.layout().setPosition(YGEdgeRight, 0.f);
     m_widthGrip.layout().setPosition(YGEdgeTop, 0.f);
-    m_widthGrip.layout().setWidth(EdgeGrip::Thickness);
+    m_widthGrip.layout().setWidth(AKDragHandle::Thickness);
     m_widthGrip.layout().setHeightPercent(100.f);
-    m_widthGrip.onBegin = [this]{ m_gripStart = layout().width().value; };
-    m_widthGrip.onDrag = [this](float dx){ layout().setWidth(std::clamp(m_gripStart + dx, InspectorWidth, InspectorMaxWidth)); };
-    m_widthGrip.onReset = [this]{ layout().setWidth(InspectorWidth); };
+    m_widthGrip.onBegin.subscribe(this, [this]{ m_gripStart = layout().width().value; });
+    m_widthGrip.onDrag.subscribe(this, [this](float dx){ layout().setWidth(std::clamp(m_gripStart + dx, InspectorWidth, InspectorMaxWidth)); });
+    m_widthGrip.onReset.subscribe(this, [this]{ layout().setWidth(InspectorWidth); });
     QuickHelp::Set(&m_widthGrip, "Inspector Width", "Drag to make the Inspector's channel strips wider or narrower. Double-click: their usual width.");
 
+    m_helpGrip.layout().setPositionType(YGPositionTypeAbsolute);
     m_helpGrip.layout().setPosition(YGEdgeLeft, 0.f);
     m_helpGrip.layout().setWidthPercent(100.f);
-    m_helpGrip.layout().setHeight(EdgeGrip::Thickness);
-    m_helpGrip.onBegin = [this]{ m_gripStart = m_help.layout().height().value; };
-    m_helpGrip.onDrag = [this](float dy){ setHelpHeight(m_gripStart + dy); };
-    m_helpGrip.onReset = [this]{ setHelpHeight(QuickHelpHeight); };
+    m_helpGrip.layout().setHeight(AKDragHandle::Thickness);
+    m_helpGrip.onBegin.subscribe(this, [this]{ m_gripStart = m_help.layout().height().value; });
+    m_helpGrip.onDrag.subscribe(this, [this](float dy){ setHelpHeight(m_gripStart + dy); });
+    m_helpGrip.onReset.subscribe(this, [this]{ setHelpHeight(QuickHelpHeight); });
     QuickHelp::Set(&m_helpGrip, "Quick Help Height", "Drag to make Quick Help taller or shorter. Double-click: its usual height.");
     setHelpHeight(QuickHelpHeight);
     m_stripsDivider.layout().setWidth(1.f);
@@ -835,7 +838,7 @@ void InspectorView::setHelpHeight(float height) noexcept
 {
     height = std::clamp(height, QuickHelpMinHeight, QuickHelpMaxHeight);
     m_help.layout().setHeight(height);
-    m_helpGrip.layout().setPosition(YGEdgeTop, height - EdgeGrip::Thickness * 0.5f);
+    m_helpGrip.layout().setPosition(YGEdgeTop, height - AKDragHandle::Thickness * 0.5f);
 }
 
 void InspectorView::setSections(bool quickHelp, bool strips) noexcept

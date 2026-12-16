@@ -49,7 +49,8 @@ Splitter::Splitter(AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setHeight(7.f);
     layout().setFlexShrink(0.f);
-    setCursor(CZCursorShape::ResizeRow);
+    handle.layout().setWidthPercent(100.f);
+    handle.layout().setHeightPercent(100.f);
 }
 
 void Splitter::draw(SkCanvas &c, const SkSize &size)
@@ -61,33 +62,6 @@ void Splitter::draw(SkCanvas &c, const SkSize &size)
 
     // The grip
     Theme::FillRRect(c, SkRect::MakeXYWH(size.width() * 0.5f - 14.f, size.height() * 0.5f - 1.f, 28.f, 2.f), 1.f, 0xFF6A6A6A);
-}
-
-void Splitter::pointerButtonEvent(const CZPointerButtonEvent &e)
-{
-    AKCanvas::pointerButtonEvent(e);
-
-    if (e.button != BTN_LEFT)
-        return;
-
-    m_dragging = e.pressed;
-    grabPointer(e.pressed);
-
-    if (e.pressed)
-    {
-        m_startY = AKApp::Get()->pointer().pos().y();
-
-        if (onBegin)
-            onBegin();
-    }
-}
-
-void Splitter::pointerMoveEvent(const CZPointerMoveEvent &e)
-{
-    AKCanvas::pointerMoveEvent(e);
-
-    if (m_dragging && onDrag)
-        onDrag(AKApp::Get()->pointer().pos().y() - m_startY);
 }
 
 /* ------------------------------------------ MainWindow ----------------------------------------- */
@@ -181,7 +155,7 @@ MainWindow::MainWindow() noexcept :
     m_inspectorLine.layout().setFlexShrink(0.f);
     m_tracks.layout().setFlex(1.f);
     m_tracks.layout().setMinHeight(0.f);
-    QuickHelp::Set(&m_splitter, "Mixer Height", "Drag to make the Mixer taller or shorter.");
+    QuickHelp::Set(&m_splitter.handle, "Mixer Height", "Drag to make the Mixer taller or shorter.");
     m_mixer.layout().setFlexShrink(0.f);
 
     m_menuAnchor.layout().setPositionType(YGPositionTypeAbsolute);
@@ -189,14 +163,14 @@ MainWindow::MainWindow() noexcept :
     m_menuAnchor.layout().setHeight(1.f);
 
     // It resizes the pane shown below the Tracks area: the Mixer or the Piano Roll
-    m_splitter.onBegin = [this]{ m_splitStartHeight = m_mixer.visible() ? m_mixer.layout().height().value : m_pianoRoll.layout().height().value; };
-    m_splitter.onDrag = [this](float dy){
+    m_splitter.handle.onBegin.subscribe(this, [this]{ m_splitStartHeight = m_mixer.visible() ? m_mixer.layout().height().value : m_pianoRoll.layout().height().value; });
+    m_splitter.handle.onDrag.subscribe(this, [this](float dy){
         const bool mixer { m_mixer.visible() };
         const float min { mixer ? m_mixer.minHeight() : 200.f };
         const float max { std::max(min, SkIntToScalar(m_content.worldRect().height()) - 160.f) };
         (mixer ? static_cast<AKNode&>(m_mixer) : static_cast<AKNode&>(m_pianoRoll)).layout().setHeight(std::clamp(m_splitStartHeight - dy, min, max));
         storeScreenset();
-    };
+    });
 
     m_notePadLine.layout().setWidth(1.f);
     m_notePadLine.layout().setFlexShrink(0.f);

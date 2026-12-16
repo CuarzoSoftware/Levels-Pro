@@ -10,6 +10,7 @@
 #include <optional>
 #include <tuple>
 #include <UI/Widgets/Controls.h>
+#include <CZ/AK/Nodes/AKDragHandle.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
 #include <CZ/AK/Nodes/AKSubScene.h>
@@ -23,27 +24,6 @@
 
 namespace LV
 {
-
-/// The bottom edge of a track header: dragged, it resizes the track; double-clicked, it goes back
-/// to the default height.
-class ResizeGrip final : public CZ::AKCanvas
-{
-public:
-    static constexpr float Height { 6.f };
-    explicit ResizeGrip(CZ::AKNode *parent) noexcept;
-    std::function<void()> onBegin;
-    std::function<void(float dy)> onDrag; ///< How far the pointer is from where the drag began
-    std::function<void()> onDoubleClick;  ///< Instead of a drag
-
-protected:
-    void draw(SkCanvas &, const SkSize &) override {}
-    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
-    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
-
-private:
-    bool m_dragging { false };
-    float m_startY { 0.f };
-};
 
 /// Beside a track's take lanes (an open take folder): the header's color, nothing in it (like Logic's).
 class TakeLanesHeader final : public CZ::AKCanvas
@@ -257,7 +237,7 @@ private:
     AutoRow m_autoRow { m_session, m_id, -1, &m_column };
     CZ::AKSolidColor m_separator { Theme::HeaderSeparator, this };
     GrooveStrip m_groove { m_session, m_id, this };
-    ResizeGrip m_grip { this };
+    CZ::AKDragHandle m_grip { CZ::AKDragHandle::Axis::Vertical, this }; // Its bottom edge: the track's height (double click: the default one)
     float m_gripStartHeight { 0.f };
 };
 

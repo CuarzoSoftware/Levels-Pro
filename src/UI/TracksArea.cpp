@@ -37,50 +37,6 @@ static void StyleText(AKText &text, float size, SkColor color, Weight weight = W
     text.setPassive();
 }
 
-/* ------------------------------------------ ResizeGrip ----------------------------------------- */
-
-ResizeGrip::ResizeGrip(AKNode *parent) noexcept : AKCanvas(parent)
-{
-    setCursor(CZCursorShape::ResizeRow);
-}
-
-void ResizeGrip::pointerButtonEvent(const CZPointerButtonEvent &e)
-{
-    AKCanvas::pointerButtonEvent(e);
-
-    if (e.button != BTN_LEFT)
-        return;
-
-    if (e.pressed && doubleClick() && onDoubleClick)
-    {
-        m_dragging = false;
-        onDoubleClick();
-        return;
-    }
-
-    if (!e.pressed && !m_dragging)
-        return;
-
-    m_dragging = e.pressed;
-    grabPointer(e.pressed);
-
-    if (e.pressed)
-    {
-        m_startY = AKApp::Get()->pointer().pos().y();
-
-        if (onBegin)
-            onBegin();
-    }
-}
-
-void ResizeGrip::pointerMoveEvent(const CZPointerMoveEvent &e)
-{
-    AKCanvas::pointerMoveEvent(e);
-
-    if (m_dragging && onDrag)
-        onDrag(AKApp::Get()->pointer().pos().y() - m_startY);
-}
-
 /* ------------------------------------------ StackArrow ----------------------------------------- */
 
 StackArrow::StackArrow(Session &session, uint64_t trackId, AKNode *parent) noexcept :
@@ -306,13 +262,13 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     m_grip.layout().setPosition(YGEdgeLeft, 0.f);
     m_grip.layout().setPosition(YGEdgeBottom, 0.f);
     m_grip.layout().setWidthPercent(100.f);
-    m_grip.layout().setHeight(ResizeGrip::Height);
-    m_grip.onBegin = [this]{
+    m_grip.layout().setHeight(AKDragHandle::Thickness);
+    m_grip.onBegin.subscribe(this, [this]{
         if (const Track *t { m_session.project.track(m_id) })
             m_gripStartHeight = t->height;
-    };
-    m_grip.onDrag = [this](float dy){ m_session.project.setTrackHeight(m_id, m_gripStartHeight + dy, AKCanvas::Shift()); };
-    m_grip.onDoubleClick = [this]{
+    });
+    m_grip.onDrag.subscribe(this, [this](float dy){ m_session.project.setTrackHeight(m_id, m_gripStartHeight + dy, AKCanvas::Shift()); });
+    m_grip.onReset.subscribe(this, [this]{
         Project &p { m_session.project };
 
         if (!p.trackSelected(m_id))
@@ -320,7 +276,7 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
 
         for (uint64_t id : p.selectedTrackIds())
             p.setTrackHeight(id, DefaultTrackHeight);
-    };
+    });
 
     m_mute.onClick.subscribe(this, [this]{
         if (const Track *t { m_session.project.track(m_id) })
@@ -353,11 +309,11 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
             m_session.project.setTrackInputMonitoring(m_id, !t->inputMonitoring);
     });
 
-    m_volume.onChanged.subscribe(this, [this](float pos){ m_session.project.setTrackGain(m_id, FaderToDb(pos)); });
+    m_volume.onValueChanged.subscribe(this, [this](float pos){ m_session.project.setTrackGain(m_id, FaderToDb(pos)); });
     m_volume.onTouch.subscribe(this, [this](bool down){ m_session.touchControl(m_id, { AutoTarget::Kind::Volume }, down); });
     m_pan.onTouch.subscribe(this, [this](bool down){ m_session.touchControl(m_id, { AutoTarget::Kind::Pan }, down); });
     m_volume.onReset.subscribe(this, [this]{ m_session.project.setTrackGain(m_id, 0.f); });
-    m_pan.onChanged.subscribe(this, [this](float pan){ m_session.project.setTrackPan(m_id, pan); });
+    m_pan.onValueChanged.subscribe(this, [this](float pan){ m_session.project.setTrackPan(m_id, pan); });
     sync();
 }
 

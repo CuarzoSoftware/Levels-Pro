@@ -600,7 +600,7 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
             project.setCycle(!st.cycle, st.cycleStart, st.cycleEnd);
     });
 
-    m_master.onChanged.subscribe(this, [&project](float pos){ project.setMasterGain(FaderToDb(pos)); });
+    m_master.onValueChanged.subscribe(this, [&project](float pos){ project.setMasterGain(FaderToDb(pos)); });
     m_master.onReset.subscribe(this, [&project]{ project.setMasterGain(0.f); });
 
     project.onChanged.subscribe(this, [this](uint32_t changes){

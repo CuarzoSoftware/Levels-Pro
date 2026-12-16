@@ -2,6 +2,8 @@
 #define LV_CONTROLS_H
 
 #include <CZ/AK/Nodes/AKCanvas.h>
+#include <cmath>
+#include <CZ/AK/Nodes/AKValueControl.h>
 #include <CZ/AK/Nodes/AKRoundSolidColor.h>
 #include <CZ/AK/Nodes/AKText.h>
 #include <UI/Theme.h>
@@ -91,23 +93,18 @@ void DrawFlexIcon(SkCanvas &c, float cx, float cy, SkColor color);
  *
  * Dragged up and down (Shift: finer). A double click or an Alt click centers it.
  */
-class Knob final : public CZ::AKCanvas
+class Knob final : public CZ::AKValueControl
 {
 public:
     explicit Knob(float diameter, CZ::AKNode *parent = nullptr) noexcept;
-    void setValue(float value) noexcept; ///< -1 … 1
-    float value() const noexcept { return m_value; }
-    CZ::CZSignal<float> onChanged;
-    CZ::CZSignal<bool> onTouch; ///< Taken hold of (true) and let go (false): automation writes meanwhile
 
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
-    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
-    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
 
 private:
-    float m_value { 0.f }, m_dragValue { 0.f }, m_dragY { 0.f };
     bool m_dragging { false };
+    float travel() const noexcept override { return 150.f; }
+    float snapped(float value) const noexcept override { return std::abs(value) < 0.04f ? 0.f : value; } ///< Sticks to the center
 };
 
 /**
@@ -116,29 +113,22 @@ private:
  * Its value is the cap's travel (0 bottom, 1 top), see DbToFader(). Dragged from anywhere on it,
  * without jumping (Shift: finer). A double click or an Alt click emits onReset (0 dB).
  */
-class Fader final : public CZ::AKCanvas
+class Fader final : public CZ::AKValueControl
 {
 public:
     static constexpr float CapWidth { 18.f }, CapHeight { 37.f }, Width { 30.f };
 
     explicit Fader(CZ::AKNode *parent = nullptr) noexcept;
-    void setValue(float pos) noexcept;
-    float value() const noexcept { return m_value; }
-    CZ::CZSignal<float> onChanged;
-    CZ::CZSignal<bool> onTouch; ///< Taken hold of (true) and let go (false): automation writes meanwhile
-    CZ::CZSignal<> onReset;
 
     /// The y of the cap's center for a travel @p pos in a fader @p height tall (meters line up with it).
     static float YForValue(float pos, float height) noexcept;
 
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
-    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
-    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
 
 private:
-    float m_value { 0.f }, m_dragValue { 0.f }, m_dragY { 0.f };
     bool m_dragging { false };
+    float travel() const noexcept override { return size().height() - CapHeight; }
 };
 
 /**
@@ -178,55 +168,19 @@ private:
  * @brief The volume slider of a track header: a dark pill with the track's level inside and a
  *        round knob. Same value and gestures as Fader.
  */
-class VolumeSlider final : public CZ::AKCanvas
+class VolumeSlider final : public CZ::AKValueControl
 {
 public:
     explicit VolumeSlider(CZ::AKNode *parent = nullptr) noexcept;
-    void setValue(float pos) noexcept;
-    float value() const noexcept { return m_value; }
     void setLevels(float left, float right) noexcept; ///< dBFS
-    CZ::CZSignal<float> onChanged;
-    CZ::CZSignal<bool> onTouch; ///< Taken hold of (true) and let go (false): automation writes meanwhile
-    CZ::CZSignal<> onReset;
 
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
-    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
-    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
+    float travel() const noexcept override { return size().width() - size().height(); }
 
 private:
-    float m_value { 0.f }, m_dragValue { 0.f }, m_dragX { 0.f };
     float m_db[2] { -120.f, -120.f };
     bool m_dragging { false };
-};
-
-/**
- * @brief An invisible strip on the edge of a panel that resizes it when dragged.
- *
- * The owner positions it (absolute, over its edge) and applies the drag: onDrag gives how far
- * the pointer is from where it was pressed, along the axis the panel resizes in. A double click
- * calls onReset.
- */
-class EdgeGrip final : public CZ::AKCanvas
-{
-public:
-    enum Axis { Horizontal, Vertical };
-    static constexpr float Thickness { 6.f };
-
-    EdgeGrip(Axis axis, CZ::AKNode *parent) noexcept;
-    std::function<void()> onBegin, onReset;
-    std::function<void(float delta)> onDrag;
-
-protected:
-    void draw(SkCanvas &, const SkSize &) override {}
-    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
-    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
-
-private:
-    float axisPos() const noexcept;
-    Axis m_axis;
-    bool m_dragging { false };
-    float m_start { 0.f };
 };
 
 struct Track;

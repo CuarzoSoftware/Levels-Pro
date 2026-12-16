@@ -499,22 +499,16 @@ void Button::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 /* --------------------------------------------- Knob -------------------------------------------- */
 
-Knob::Knob(float diameter, AKNode *parent) noexcept : AKCanvas(parent)
+Knob::Knob(float diameter, AKNode *parent) noexcept : AKValueControl(Axis::Vertical, parent)
 {
     layout().setWidth(diameter);
     layout().setHeight(diameter);
     layout().setFlexShrink(0.f);
-}
-
-void Knob::setValue(float value) noexcept
-{
-    value = std::clamp(value, -1.f, 1.f);
-
-    if (m_value == value)
-        return;
-
-    m_value = value;
-    redraw();
+    setRange(-1.f, 1.f);
+    onReset.subscribe(this, [this]{
+        setValue(0.f);
+        onValueChanged.notify(0.f);
+    });
 }
 
 void Knob::draw(SkCanvas &c, const SkSize &s)
@@ -534,10 +528,10 @@ void Knob::draw(SkCanvas &c, const SkSize &s)
     // From the top to the value. Centered: a small tick, so it's seen at a glance
     p.setColor(PanArc);
 
-    if (std::abs(m_value) < 0.005f)
+    if (std::abs(value()) < 0.005f)
         c.drawArc(arc, 268.f, 4.f, false, p);
     else
-        c.drawArc(arc, 270.f, m_value * 135.f, false, p);
+        c.drawArc(arc, 270.f, value() * 135.f, false, p);
 
     SkPaint cap;
     cap.setAntiAlias(true);
@@ -546,7 +540,7 @@ void Knob::draw(SkCanvas &c, const SkSize &s)
     c.drawCircle(cx, cy, capR, cap);
 
     // The pointer line, turning with the value
-    const float a { (270.f + m_value * 135.f) * float(M_PI) / 180.f };
+    const float a { (270.f + value() * 135.f) * float(M_PI) / 180.f };
     SkPaint tick;
     tick.setAntiAlias(true);
     tick.setColor(0xFF2A2A2A);
@@ -555,75 +549,12 @@ void Knob::draw(SkCanvas &c, const SkSize &s)
     c.drawLine(cx + std::cos(a) * capR * 0.45f, cy + std::sin(a) * capR * 0.45f, cx + std::cos(a) * capR * 0.86f, cy + std::sin(a) * capR * 0.86f, tick);
 }
 
-void Knob::pointerButtonEvent(const CZPointerButtonEvent &e)
-{
-    AKCanvas::pointerButtonEvent(e);
-
-    if (e.button != BTN_LEFT)
-        return;
-
-    if (e.pressed)
-    {
-        if (doubleClick() || Alt())
-        {
-            setValue(0.f);
-            onChanged.notify(0.f);
-            return;
-        }
-
-        m_dragging = true;
-        m_dragValue = m_value;
-        m_dragY = pointerPos().y();
-        grabPointer(true);
-        onTouch.notify(true);
-    }
-    else if (m_dragging)
-    {
-        m_dragging = false;
-        grabPointer(false);
-        onTouch.notify(false);
-    }
-}
-
-void Knob::pointerMoveEvent(const CZPointerMoveEvent &e)
-{
-    AKCanvas::pointerMoveEvent(e);
-
-    if (!m_dragging)
-        return;
-
-    // The whole range in 150 points (750 with Shift)
-    const float y { pointerPos().y() };
-    m_dragValue = std::clamp(m_dragValue + (m_dragY - y) / (Shift() ? 375.f : 75.f), -1.f, 1.f);
-    m_dragY = y;
-
-    // Sticks to the center
-    const float value { std::abs(m_dragValue) < 0.04f ? 0.f : m_dragValue };
-
-    if (value == m_value)
-        return;
-
-    setValue(value);
-    onChanged.notify(m_value);
-}
-
 /* -------------------------------------------- Fader -------------------------------------------- */
 
-Fader::Fader(AKNode *parent) noexcept : AKCanvas(parent)
+Fader::Fader(AKNode *parent) noexcept : AKValueControl(Axis::Vertical, parent)
 {
     layout().setWidth(Width);
     layout().setFlexShrink(0.f);
-}
-
-void Fader::setValue(float pos) noexcept
-{
-    pos = std::clamp(pos, 0.f, 1.f);
-
-    if (m_value == pos)
-        return;
-
-    m_value = pos;
-    redraw();
 }
 
 float Fader::YForValue(float pos, float height) noexcept
@@ -652,58 +583,10 @@ void Fader::draw(SkCanvas &c, const SkSize &s)
     FillRRect(c, SkRect::MakeXYWH(cx - 1.5f, CapHeight * 0.5f - 4.f, 3.f, s.height() - CapHeight + 8.f), 1.5f, Well);
 
     // Cap: flat silver, a dark line across its middle
-    const float y { YForValue(m_value, s.height()) };
+    const float y { YForValue(value(), s.height()) };
     const SkRect cap { SkRect::MakeXYWH(cx - CapWidth * 0.5f, y - CapHeight * 0.5f, CapWidth, CapHeight) };
     FillRRect(c, cap, 2.f, FaderCap);
     FillRect(c, SkRect::MakeXYWH(cap.left(), y - 1.f, CapWidth, 2.f), 0xFF414141);
-}
-
-void Fader::pointerButtonEvent(const CZPointerButtonEvent &e)
-{
-    AKCanvas::pointerButtonEvent(e);
-
-    if (e.button != BTN_LEFT)
-        return;
-
-    if (e.pressed)
-    {
-        if (doubleClick() || Alt())
-        {
-            onReset.notify();
-            return;
-        }
-
-        m_dragging = true;
-        m_dragValue = m_value;
-        m_dragY = pointerPos().y();
-        grabPointer(true);
-        onTouch.notify(true);
-    }
-    else if (m_dragging)
-    {
-        m_dragging = false;
-        grabPointer(false);
-        onTouch.notify(false);
-    }
-}
-
-void Fader::pointerMoveEvent(const CZPointerMoveEvent &e)
-{
-    AKCanvas::pointerMoveEvent(e);
-
-    if (!m_dragging)
-        return;
-
-    const float travel { std::max(1.f, size().height() - CapHeight) };
-    const float y { pointerPos().y() };
-    m_dragValue = std::clamp(m_dragValue + (m_dragY - y) / travel * (Shift() ? 0.2f : 1.f), 0.f, 1.f);
-    m_dragY = y;
-
-    if (m_dragValue == m_value)
-        return;
-
-    setValue(m_dragValue);
-    onChanged.notify(m_value);
 }
 
 /* -------------------------------------------- Meter -------------------------------------------- */
@@ -801,21 +684,10 @@ void Meter::Bars::draw(SkCanvas &c, const SkSize &s)
 
 /* ----------------------------------------- VolumeSlider ---------------------------------------- */
 
-VolumeSlider::VolumeSlider(AKNode *parent) noexcept : AKCanvas(parent)
+VolumeSlider::VolumeSlider(AKNode *parent) noexcept : AKValueControl(Axis::Horizontal, parent)
 {
     layout().setHeight(18.f);
     layout().setMinWidth(40.f);
-}
-
-void VolumeSlider::setValue(float pos) noexcept
-{
-    pos = std::clamp(pos, 0.f, 1.f);
-
-    if (m_value == pos)
-        return;
-
-    m_value = pos;
-    redraw();
 }
 
 void VolumeSlider::setLevels(float left, float right) noexcept
@@ -853,7 +725,7 @@ void VolumeSlider::draw(SkCanvas &c, const SkSize &s)
         c.drawRect(SkRect::MakeXYWH(inset, h * 0.5f - 3.f + float(ch) * 3.5f, range * level, 2.5f), p);
     }
 
-    const float cx { inset + m_value * range };
+    const float cx { inset + value() * range };
     SkPaint p;
     p.setAntiAlias(true);
     p.setColor(0x40000000);
@@ -861,54 +733,6 @@ void VolumeSlider::draw(SkCanvas &c, const SkSize &s)
     p.setColor(SliderKnob);
     p.setAlphaf(0.94f);
     c.drawCircle(cx, h * 0.5f, knob * 0.5f, p);
-}
-
-void VolumeSlider::pointerButtonEvent(const CZPointerButtonEvent &e)
-{
-    AKCanvas::pointerButtonEvent(e);
-
-    if (e.button != BTN_LEFT)
-        return;
-
-    if (e.pressed)
-    {
-        if (doubleClick() || Alt())
-        {
-            onReset.notify();
-            return;
-        }
-
-        m_dragging = true;
-        m_dragValue = m_value;
-        m_dragX = pointerPos().x();
-        grabPointer(true);
-        onTouch.notify(true);
-    }
-    else if (m_dragging)
-    {
-        m_dragging = false;
-        grabPointer(false);
-        onTouch.notify(false);
-    }
-}
-
-void VolumeSlider::pointerMoveEvent(const CZPointerMoveEvent &e)
-{
-    AKCanvas::pointerMoveEvent(e);
-
-    if (!m_dragging)
-        return;
-
-    const float range { std::max(1.f, size().width() - size().height()) };
-    const float x { pointerPos().x() };
-    m_dragValue = std::clamp(m_dragValue + (x - m_dragX) / range * (Shift() ? 0.2f : 1.f), 0.f, 1.f);
-    m_dragX = x;
-
-    if (m_dragValue == m_value)
-        return;
-
-    setValue(m_dragValue);
-    onChanged.notify(m_value);
 }
 
 /* ------------------------------------------ TrackIcon ------------------------------------------ */
@@ -1224,57 +1048,6 @@ void TrackIcon::Draw(SkCanvas &c, const SkSize &s, Kind kind, SkColor color) noe
         c.drawLine(x, s.height() * 0.5f - half, x, s.height() * 0.5f + half, p);
     }
 }
-
-/* ------------------------------------------- EdgeGrip ------------------------------------------ */
-
-EdgeGrip::EdgeGrip(Axis axis, AKNode *parent) noexcept : AKCanvas(parent), m_axis(axis)
-{
-    layout().setPositionType(YGPositionTypeAbsolute);
-    setCursor(axis == Horizontal ? CZCursorShape::ResizeColumn : CZCursorShape::ResizeRow);
-}
-
-float EdgeGrip::axisPos() const noexcept
-{
-    const SkPoint p { AKApp::Get()->pointer().pos() };
-    return m_axis == Horizontal ? p.x() : p.y();
-}
-
-void EdgeGrip::pointerButtonEvent(const CZPointerButtonEvent &e)
-{
-    AKCanvas::pointerButtonEvent(e);
-
-    if (e.button != BTN_LEFT)
-        return;
-
-    if (e.pressed && doubleClick())
-    {
-        m_dragging = false;
-
-        if (onReset)
-            onReset();
-        return;
-    }
-
-    m_dragging = e.pressed;
-    grabPointer(e.pressed);
-
-    if (e.pressed)
-    {
-        m_start = axisPos();
-
-        if (onBegin)
-            onBegin();
-    }
-}
-
-void EdgeGrip::pointerMoveEvent(const CZPointerMoveEvent &e)
-{
-    AKCanvas::pointerMoveEvent(e);
-
-    if (m_dragging && onDrag)
-        onDrag(axisPos() - m_start);
-}
-
 
 /* ---------------------------------------- ReorderOverlay --------------------------------------- */
 

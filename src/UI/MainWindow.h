@@ -2,6 +2,7 @@
 #define LV_MAINWINDOW_H
 
 #include <UI/ControlBar.h>
+#include <CZ/AK/Nodes/AKDragHandle.h>
 #include <CZ/Marco/MFileChooser.h>
 #include <UI/MenuGuard.h>
 #include <UI/MixerView.h>
@@ -40,17 +41,10 @@ class Splitter final : public CZ::AKCanvas
 {
 public:
     explicit Splitter(CZ::AKNode *parent) noexcept;
-    std::function<void()> onBegin;
-    std::function<void(float dy)> onDrag; ///< How far the pointer is from where the drag began
+    CZ::AKDragHandle handle { CZ::AKDragHandle::Axis::Vertical, this }; ///< All of it
 
 protected:
     void draw(SkCanvas &c, const SkSize &size) override;
-    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
-    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
-
-private:
-    bool m_dragging { false };
-    float m_startY { 0.f };
 };
 
 /**

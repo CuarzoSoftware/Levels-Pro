@@ -153,13 +153,14 @@ NotePadView::NotePadView(Session &session, AKNode *parent) noexcept : AKSolidCol
     m_title.setPassive();
 
     // Its left edge: the width
+    m_grip.layout().setPositionType(YGPositionTypeAbsolute);
     m_grip.layout().setPosition(YGEdgeLeft, 0.f);
     m_grip.layout().setPosition(YGEdgeTop, 0.f);
-    m_grip.layout().setWidth(EdgeGrip::Thickness);
+    m_grip.layout().setWidth(AKDragHandle::Thickness);
     m_grip.layout().setHeightPercent(100.f);
-    m_grip.onBegin = [this]{ m_gripStart = layout().width().value; };
-    m_grip.onDrag = [this](float dx){ layout().setWidth(std::clamp(m_gripStart - dx, NotePadMinWidth, NotePadMaxWidth)); };
-    m_grip.onReset = [this]{ layout().setWidth(NotePadWidth); };
+    m_grip.onBegin.subscribe(this, [this]{ m_gripStart = layout().width().value; });
+    m_grip.onDrag.subscribe(this, [this](float dx){ layout().setWidth(std::clamp(m_gripStart - dx, NotePadMinWidth, NotePadMaxWidth)); });
+    m_grip.onReset.subscribe(this, [this]{ layout().setWidth(NotePadWidth); });
 
     QuickHelp::Set(this, "Note Pad", "Notes about the project (Project) or about the selected track (Track), saved with the project. Click and type; Return starts a new line.");
     QuickHelp::Set(&m_projectTab, "Project Notes", "Notes about the whole project: one page per project.");

@@ -8,6 +8,7 @@
 #include <UI/FlexInspector.h>
 #include <UI/GroupInspector.h>
 #include <UI/Widgets/Controls.h>
+#include <CZ/AK/Nodes/AKDragHandle.h>
 #include <CZ/AK/Nodes/AKContainer.h>
 #include <CZ/AK/Nodes/AKSolidColor.h>
 #include <CZ/AK/Nodes/AKText.h>
@@ -121,7 +122,7 @@ private:
     CZ::AKContainer m_footerSpacer { YGFlexDirectionRow, false, &m_footer };
     Button m_delete { "Delete", &m_footer };
     Button m_save { "Save\u2026", &m_footer };
-    EdgeGrip m_grip { EdgeGrip::Horizontal, this }; // Its right edge: the width
+    CZ::AKDragHandle m_grip { CZ::AKDragHandle::Axis::Horizontal, this }; // Its right edge: the width
     float m_gripStart { 0.f };
     std::string m_mode; // What it lists: "instrument", "audio" or "drummer" (a Drummer region's presets)
 };
@@ -173,8 +174,8 @@ private:
     CZ::AKSolidColor m_trackSlot { Theme::Strip, &m_strips }; // Where the selected track's strip goes
     CZ::AKSolidColor m_stripsDivider { Theme::Divider, &m_strips };
     std::unique_ptr<ChannelStrip> m_track, m_dest; // The selected channel, and where it goes (an aux or Stereo Out)
-    EdgeGrip m_widthGrip { EdgeGrip::Horizontal, this };  // Its right edge: the width (the strips share it)
-    EdgeGrip m_helpGrip { EdgeGrip::Vertical, this };     // Quick Help's bottom edge: its height
+    CZ::AKDragHandle m_widthGrip { CZ::AKDragHandle::Axis::Horizontal, this };  // Its right edge: the width (the strips share it)
+    CZ::AKDragHandle m_helpGrip { CZ::AKDragHandle::Axis::Vertical, this };     // Quick Help's bottom edge: its height
     float m_gripStart { 0.f };
     void setHelpHeight(float height) noexcept;
 };

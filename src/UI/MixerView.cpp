@@ -1224,7 +1224,7 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
 
     if (master)
     {
-        m_fader.onChanged.subscribe(this, [&project](float pos){ project.setMasterGain(FaderToDb(pos)); });
+        m_fader.onValueChanged.subscribe(this, [&project](float pos){ project.setMasterGain(FaderToDb(pos)); });
         m_fader.onReset.subscribe(this, [&project]{ project.setMasterGain(0.f); });
         m_mute.onClick.subscribe(this, [this, &project]{
             project.masterParams->mute.store(!project.masterParams->mute.load());
@@ -1233,9 +1233,9 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
     }
     else
     {
-        m_fader.onChanged.subscribe(this, [this, &project](float pos){ project.setTrackGain(m_id, FaderToDb(pos)); });
+        m_fader.onValueChanged.subscribe(this, [this, &project](float pos){ project.setTrackGain(m_id, FaderToDb(pos)); });
         m_fader.onReset.subscribe(this, [this, &project]{ project.setTrackGain(m_id, 0.f); });
-        m_pan.onChanged.subscribe(this, [this, &project](float pan){ project.setTrackPan(m_id, pan); });
+        m_pan.onValueChanged.subscribe(this, [this, &project](float pan){ project.setTrackPan(m_id, pan); });
         m_fader.onTouch.subscribe(this, [this](bool down){ m_session.touchControl(m_id, { AutoTarget::Kind::Volume }, down); });
         m_pan.onTouch.subscribe(this, [this](bool down){ m_session.touchControl(m_id, { AutoTarget::Kind::Pan }, down); });
         m_mute.onClick.subscribe(this, [this, &project]{

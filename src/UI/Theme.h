@@ -1,6 +1,7 @@
 #ifndef LV_THEME_H
 #define LV_THEME_H
 
+#include <CZ/AK/AKDraw.h>
 #include <CZ/skia/core/SkCanvas.h>
 #include <CZ/skia/core/SkColor.h>
 #include <CZ/skia/core/SkFont.h>
@@ -193,25 +194,17 @@ constexpr SkColor Pale(SkColor c) noexcept { return Mix(0xFFFFFFFF, c, 0.76f); }
 /* ----------------------------------------- Drawing help ---------------------------------------- */
 
 enum class Weight { Light = 300, Regular = 400, Medium = 500, Semibold = 600, Bold = 700 };
-enum class Align { Left, Center, Right };
+using CZ::AKDraw::Align;
 
 /// The interface font (Inter, the closest free match of SF Pro) at @p size points.
 SkFont Font(float size, Weight weight = Weight::Regular) noexcept;
 
-/// Draws @p text with its baseline at @p y. With Align::Center and Right, @p x is its center or right end.
-/// Returns its width.
-float DrawText(SkCanvas &c, std::string_view text, float x, float y, const SkFont &font, SkColor color, Align align = Align::Left) noexcept;
-
-float TextWidth(std::string_view text, const SkFont &font) noexcept;
-
-/// @p text cut with an ellipsis so it fits in @p maxWidth.
-std::string Elide(std::string_view text, const SkFont &font, float maxWidth) noexcept;
-
-/// The baseline that centers the font's capitals vertically in [top, top + height].
-float CenterBaseline(const SkFont &font, float top, float height) noexcept;
-
-void FillRRect(SkCanvas &c, const SkRect &rect, float radius, SkColor color) noexcept;
-void FillRect(SkCanvas &c, const SkRect &rect, SkColor color) noexcept;
+using CZ::AKDraw::DrawText;
+using CZ::AKDraw::TextWidth;
+using CZ::AKDraw::Elide;
+using CZ::AKDraw::CenterBaseline;
+using CZ::AKDraw::FillRRect;
+using CZ::AKDraw::FillRect;
 
 /// A flat button or slot: a rounded rect in @p color. A joined side is square (buttons side by side).
 void DrawPlate(SkCanvas &c, const SkRect &rect, SkColor color, float radius = 3.f, bool joinLeft = false, bool joinRight = false) noexcept;
