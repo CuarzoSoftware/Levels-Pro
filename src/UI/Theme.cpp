@@ -1,5 +1,6 @@
 #include <UI/Theme.h>
 #include <CZ/AK/AKApp.h>
+#include <CZ/AK/AKEmoji.h>
 #include <CZ/skia/core/SkFontMetrics.h>
 #include <CZ/skia/core/SkFontMgr.h>
 #include <CZ/skia/core/SkRRect.h>
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <map>
 #include <string>
+#include <vector>
 
 using namespace CZ;
 
@@ -111,19 +113,15 @@ std::string Elide(std::string_view text, const SkFont &font, float maxWidth) noe
     if (TextWidth(text, font) <= maxWidth)
         return std::string(text);
 
-    std::string out { text };
+    // Where it can be cut: never inside a character (e.g. an emoji of several code points)
+    std::vector<size_t> cuts;
 
-    while (!out.empty())
-    {
-        // A whole UTF-8 character at a time
-        while (out.size() > 1 && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80)
-            out.pop_back();
+    for (size_t pos = 0; pos < text.size(); pos = AKNextCharacter(text, pos))
+        cuts.push_back(pos);
 
-        out.pop_back();
-
-        if (TextWidth(out + "…", font) <= maxWidth)
-            return out + "…";
-    }
+    for (auto cut { cuts.rbegin() }; cut != cuts.rend() && *cut > 0; ++cut)
+        if (std::string out { std::string(text.substr(0, *cut)) + "…" }; TextWidth(out, font) <= maxWidth)
+            return out;
 
     return {};
 }

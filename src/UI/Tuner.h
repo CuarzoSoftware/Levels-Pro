@@ -3,7 +3,7 @@
 
 #include <UI/PluginWindows.h>
 #include <UI/Session.h>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <vector>
 
 namespace LV
@@ -37,7 +37,7 @@ void NearestNote(double hz, double reference, int &midi, double &cents) noexcept
  *
  * It listens to the selected audio track's input (see Session::setTunerShown()).
  */
-class TunerView final : public Canvas
+class TunerView final : public CZ::AKCanvas
 {
 public:
     TunerView(Session &session, CZ::AKNode *parent) noexcept;

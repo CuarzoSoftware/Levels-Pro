@@ -6,11 +6,9 @@ using namespace CZ;
 namespace LV
 {
 
-static const SkRegion NoInput;
-
-Icon::Icon(AKNode *parent) noexcept : Canvas(parent)
+Icon::Icon(AKNode *parent) noexcept : AKCanvas(parent)
 {
-    setInputRegion(&NoInput);
+    setPassive();
     layout().setFlexShrink(0.f);
 }
 
@@ -20,7 +18,7 @@ SlotPlate::SlotPlate(float height, AKNode *parent) noexcept :
     m_left(this),
     m_right(this)
 {
-    setInputRegion(&NoInput);
+    setPassive();
     setStrokeWidth(0);
     layout().setHeight(height);
     layout().setFlexShrink(0.f);
@@ -28,7 +26,7 @@ SlotPlate::SlotPlate(float height, AKNode *parent) noexcept :
     layout().setJustifyContent(YGJustifyCenter);
     layout().setAlignItems(YGAlignCenter);
 
-    m_label.setInputRegion(&NoInput);
+    m_label.setPassive();
     m_label.enableReplaceImageColor(true);
     m_label.setTruncates(true);
     m_label.layout().setFlexShrink(1.f);

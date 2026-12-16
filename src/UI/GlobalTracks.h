@@ -2,7 +2,7 @@
 #define LV_GLOBALTRACKS_H
 
 #include <UI/Session.h>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <vector>
 
 namespace LV
@@ -29,7 +29,7 @@ void ShowGlobalTracksMenu(Session &session, const CZ::CZInputEvent *event);
  *        marker at the playhead), the tempo at the playhead on the Tempo track. Right click:
  *        which of them are shown.
  */
-class GlobalHeaders final : public Canvas
+class GlobalHeaders final : public CZ::AKCanvas
 {
 public:
     GlobalHeaders(Session &session, CZ::AKNode *parent) noexcept;
@@ -58,7 +58,7 @@ private:
  * - **Tempo**: the tempo as a line, a point at each change. A point dragged moves it (and its
  *   tempo); the line dragged up or down changes that tempo; double-click adds a change there.
  */
-class GlobalLanes final : public Canvas
+class GlobalLanes final : public CZ::AKCanvas
 {
 public:
     GlobalLanes(Session &session, CZ::AKNode *parent) noexcept;

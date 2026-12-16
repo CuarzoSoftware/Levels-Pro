@@ -27,7 +27,7 @@ std::string Fixed(float v, int decimals, const char *unit = "")
 
 }
 
-FlexInspector::FlexInspector(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+FlexInspector::FlexInspector(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     layout().setFlexShrink(0.f);
     layout().setHeight(TitleHeight);
@@ -241,7 +241,7 @@ void FlexInspector::draw(SkCanvas &c, const SkSize &s)
 
 void FlexInspector::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
     Project &project { m_session.project };
     const Track *t { track() };
 
@@ -315,7 +315,7 @@ void FlexInspector::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void FlexInspector::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
     const Track *t { track() };
 
     if (m_dragRow < 0 || size_t(m_dragRow) >= m_rows.size() || !t)

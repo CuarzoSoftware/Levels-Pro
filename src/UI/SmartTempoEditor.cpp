@@ -21,7 +21,7 @@ namespace LV
 static constexpr SkColor DownbeatColor { 0xFFE8A33C }, BeatColor { 0xFF8A8A8A }, InspectorBg { 0xFF2E2E2E }; // The Piano Roll's inspector's
 static constexpr float BeatGrab { 5.f }; // Points either side of a beat's line that grab it
 
-SmartTempoEditor::SmartTempoEditor(Session &s, AKNode *parent) noexcept : Canvas(parent), session(s)
+SmartTempoEditor::SmartTempoEditor(Session &s, AKNode *parent) noexcept : AKCanvas(parent), session(s)
 {
     layout().setFlex(1.f);
     layout().setMinHeight(0.f);
@@ -139,7 +139,7 @@ void SmartTempoEditor::scroll(double dx, double dy, bool zoom) noexcept
 
 void SmartTempoEditor::layoutEvent(const CZLayoutEvent &e)
 {
-    Canvas::layoutEvent(e);
+    AKCanvas::layoutEvent(e);
 
     if (m_fitPending)
         fit();
@@ -414,7 +414,7 @@ void SmartTempoEditor::showMenu(const CZPointerButtonEvent &e) noexcept
 
 void SmartTempoEditor::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
     session.focus = Session::Focus::PianoRoll;
 
     if (!e.pressed)
@@ -473,7 +473,7 @@ void SmartTempoEditor::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void SmartTempoEditor::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
     const Region *r { region() };
 
     if (m_drag == Part::None || !r)

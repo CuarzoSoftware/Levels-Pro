@@ -3,7 +3,7 @@
 
 #include <UI/Session.h>
 #include <UI/WaveCache.h>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 
 namespace LV
 {
@@ -28,7 +28,7 @@ namespace LV
  * Edits only change how the region is read (its tempo and downbeat, kept in the project), never
  * its file. Scroll moves along the file, ⌃ scroll zooms.
  */
-class SmartTempoEditor final : public Canvas
+class SmartTempoEditor final : public CZ::AKCanvas
 {
 public:
     static constexpr float InspectorWidth { 182.f }, RulerHeight { 40.f };

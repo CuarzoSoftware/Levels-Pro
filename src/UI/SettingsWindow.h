@@ -39,7 +39,7 @@ namespace LV
  * The devices and the buffer change when Apply is clicked (the engine restarts); the rest right away.
  * One node draws it all, as the Create New Track dialog.
  */
-class SettingsView final : public Canvas
+class SettingsView final : public CZ::AKCanvas
 {
 public:
     enum class Pane { General, Audio, Recording, Midi, Automation };

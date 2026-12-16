@@ -22,22 +22,6 @@ systemd_dep     = dependency(['libsystemd', 'libelogind', 'basu'])
 threads_dep     = dependency('threads')
 wayland_dep     = dependency('wayland-client')
 
-# Touchpad pinches (pointer-gestures), which Marco doesn't deliver
-wl_protocols_dir = dependency('wayland-protocols').get_variable('pkgdatadir')
-wl_scanner = find_program(dependency('wayland-scanner', native : true).get_variable('wayland_scanner'))
-gestures_xml = wl_protocols_dir / 'unstable/pointer-gestures/pointer-gestures-unstable-v1.xml'
-gestures_h = custom_target('pointer-gestures-h', input : gestures_xml,
-    output : 'pointer-gestures-unstable-v1-client-protocol.h', command : [wl_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
-gestures_c = custom_target('pointer-gestures-c', input : gestures_xml,
-    output : 'pointer-gestures-unstable-v1-protocol.c', command : [wl_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
-
-# Exports the main window (xdg-foreign) so the portal's file chooser opens as its child
-foreign_xml = wl_protocols_dir / 'unstable/xdg-foreign/xdg-foreign-unstable-v2.xml'
-foreign_h = custom_target('xdg-foreign-h', input : foreign_xml,
-    output : 'xdg-foreign-unstable-v2-client-protocol.h', command : [wl_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
-foreign_c = custom_target('xdg-foreign-c', input : foreign_xml,
-    output : 'xdg-foreign-unstable-v2-protocol.c', command : [wl_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
-
 inc = include_directories('src')
 clap_inc = include_directories('third_party/clap/include', is_system : true) # CLAP's headers (MIT)
 audiobox_inc = include_directories('third_party/audiobox/include') # AudioBox's kay-ui CLAP extension (LGPL 2.1, a header)
@@ -102,7 +86,7 @@ core_dep = declare_dependency(
 
 executable(
     'cz-levels-pro',
-    sources : run_command('find', './src/UI', './src/main.cpp', '-type', 'f', '-name', '*.cpp', check : true).stdout().strip().split('\n') + [gestures_h, gestures_c, foreign_h, foreign_c],
+    sources : run_command('find', './src/UI', './src/main.cpp', '-type', 'f', '-name', '*.cpp', check : true).stdout().strip().split('\n'),
     include_directories : inc,
     cpp_args : ui_args,
     dependencies : [

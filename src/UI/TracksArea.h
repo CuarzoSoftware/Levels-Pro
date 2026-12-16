@@ -16,7 +16,6 @@
 #include <CZ/AK/Nodes/AKText.h>
 #include <CZ/AK/Nodes/AKTextInput.h>
 #include <CZ/Core/CZLinearAnimation.h>
-#include <UI/PinchGesture.h>
 #include <CZ/Core/Events/CZPointerScrollEvent.h>
 #include <functional>
 #include <memory>
@@ -27,7 +26,7 @@ namespace LV
 
 /// The bottom edge of a track header: dragged, it resizes the track; double-clicked, it goes back
 /// to the default height.
-class ResizeGrip final : public Canvas
+class ResizeGrip final : public CZ::AKCanvas
 {
 public:
     static constexpr float Height { 6.f };
@@ -47,7 +46,7 @@ private:
 };
 
 /// Beside a track's take lanes (an open take folder): the header's color, nothing in it (like Logic's).
-class TakeLanesHeader final : public Canvas
+class TakeLanesHeader final : public CZ::AKCanvas
 {
 public:
     TakeLanesHeader(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
@@ -73,7 +72,7 @@ private:
  *
  * Dragging the value moves the whole curve up or down (the control itself if there's none).
  */
-class AutoRow final : public Canvas
+class AutoRow final : public CZ::AKCanvas
 {
 public:
     static constexpr float Height { 18.f };
@@ -135,7 +134,7 @@ SkColor AutoColor(const AutoTarget &target, bool plays) noexcept;
  *
  * [ Audio 1        Monophonic ⌃⌄ ]
  */
-class FlexMenu final : public Canvas
+class FlexMenu final : public CZ::AKCanvas
 {
 public:
     static constexpr float Width { 104.f }, Height { 16.f };
@@ -158,7 +157,7 @@ void ShowFlexModeMenu(Session &session, const std::vector<uint64_t> &ids, FlexMo
  *        shows a star, the others a Match Groove Track checkbox. Without a groove track, a star
  *        shows under the pointer: a click makes the track the groove track.
  */
-class GrooveStrip final : public Canvas
+class GrooveStrip final : public CZ::AKCanvas
 {
 public:
     GrooveStrip(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
@@ -180,7 +179,7 @@ private:
  * @brief Before a track header's icon: a stack's main track has the disclosure arrow that shows or
  *        hides its subtracks (Option-click: every stack's); a subtrack is indented by it.
  */
-class StackArrow final : public Canvas
+class StackArrow final : public CZ::AKCanvas
 {
 public:
     StackArrow(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
@@ -268,7 +267,7 @@ private:
  * Upper half: a click on the cycle strip turns the cycle on and off, a drag sets its range (or
  * moves one of its ends). Lower half: a click or drag moves the playhead.
  */
-class Ruler final : public Canvas
+class Ruler final : public CZ::AKCanvas
 {
 public:
     Ruler(Session &session, CZ::AKNode *parent) noexcept;
@@ -394,7 +393,7 @@ private:
     /// Whether the overlay shows something (to draw it again when the view scrolls).
     bool overlayActive() const noexcept;
 
-    class Overlay final : public Canvas
+    class Overlay final : public CZ::AKCanvas
     {
     public:
         Overlay(Workspace &workspace) noexcept;
@@ -613,7 +612,7 @@ private:
 };
 
 /// The playhead: its head on the lower half of the ruler and a line down the workspace.
-class PlayheadMarker final : public Canvas
+class PlayheadMarker final : public CZ::AKCanvas
 {
 public:
     static constexpr float Width { 17.f };
@@ -633,7 +632,7 @@ private:
  * @brief A Tool menu button of the Tracks area's bar (Logic's two, at its right): the tool's icon and
  *        an arrow. A click opens the menu below it.
  */
-class ToolButton final : public Canvas
+class ToolButton final : public CZ::AKCanvas
 {
 public:
     ToolButton(Session &session, ToolSlot slot, CZ::AKNode *parent) noexcept;
@@ -675,6 +674,7 @@ public:
     void revealPlayhead() noexcept;
 
 protected:
+    bool event(const CZ::CZEvent &e) noexcept override; // Touchpad pinches
     void pointerScrollEvent(const CZ::CZPointerScrollEvent &e) override;
     void layoutEvent(const CZ::CZLayoutEvent &e) override;
 
@@ -722,7 +722,7 @@ private:
     CZ::CZLinearAnimation m_glider;
     uint64_t m_lastGlideUs { 0 };
     double m_glided[2] { 0.0, 0.0 }; // Where gliding left the view (it stops if something else moved it)
-    PinchGesture m_pinch;
+    double m_pinchScale { 0.0 }; // The one of the pinch under way's last update (0: none)
 
     Session &m_session;
 

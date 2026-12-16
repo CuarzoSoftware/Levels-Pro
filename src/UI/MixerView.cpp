@@ -41,8 +41,6 @@ static void SelectFromStrip(const AKNode *node, Session &session, uint64_t id)
 
 using namespace Theme;
 
-static const SkRegion NoInput;
-
 // The arrow of a slot's menu, centered at (cx, cy)
 static void DrawChevron(SkCanvas &c, float cx, float cy, SkColor color, float w = 2.5f, float h = 1.25f, float stroke = 1.2f)
 {
@@ -72,7 +70,7 @@ static std::string FormatDb(float db) noexcept
 
 /* ------------------------------------------- ValueBox ------------------------------------------ */
 
-ValueBox::ValueBox(AKNode *parent) noexcept : Canvas(parent)
+ValueBox::ValueBox(AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setWidth(29.f);
     layout().setHeight(19.f);
@@ -99,7 +97,7 @@ void ValueBox::draw(SkCanvas &c, const SkSize &s)
 
 void ValueBox::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button == BTN_LEFT && e.pressed)
         onClick.notify();
@@ -108,7 +106,7 @@ void ValueBox::pointerButtonEvent(const CZPointerButtonEvent &e)
 /* ------------------------------------------ StripLabel ----------------------------------------- */
 
 StripLabel::StripLabel(Session &session, uint64_t trackId, AKNode *parent) noexcept :
-    Canvas(parent), m_session(session), m_id(trackId)
+    AKCanvas(parent), m_session(session), m_id(trackId)
 {
     layout().setHeight(25.f);
     layout().setFlexShrink(0.f);
@@ -126,7 +124,7 @@ StripLabel::StripLabel(Session &session, uint64_t trackId, AKNode *parent) noexc
     m_session.onEndEditing.subscribe(this, [this]{ endRename(true); });
 
     if (trackId == 0)
-        setInputRegion(&NoInput); // Stereo Out's name can't change: the strip gets the clicks
+        setPassive(); // Stereo Out's name can't change: the strip gets the clicks
 }
 
 void StripLabel::set(const std::string &text, SkColor color) noexcept
@@ -185,13 +183,13 @@ void StripLabel::endRename(bool apply) noexcept
 
 void StripLabel::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (!e.pressed || m_id == 0 || m_renaming)
         return;
 
     // Shift or ⌃: the strip picks the range, or this one in or out (see ChannelStrip)
-    if (e.button == BTN_LEFT && (Canvas::Shift() || Canvas::Ctrl()))
+    if (e.button == BTN_LEFT && (AKCanvas::Shift() || AKCanvas::Ctrl()))
         return;
 
     SelectFromStrip(this, m_session, m_id);
@@ -206,7 +204,7 @@ void StripLabel::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 SendSlots::Row::Row(AKNode *parent) noexcept : AKContainer(YGFlexDirectionRow, false, parent)
 {
-    setInputRegion(&NoInput);
+    setPassive();
     layout().setGap(YGGutterColumn, 1.f);
     layout().setFlexShrink(0.f);
     plate.layout().setFlexGrow(1.f);
@@ -453,7 +451,7 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
         {
             m_session.touchControl(m_id, { AutoTarget::Kind::Send, m_dragging }, false);
             m_dragging = 0;
-            GrabPointer(*this, false);
+            grabPointer(false);
             updateRows();
         }
         return;
@@ -483,7 +481,7 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
             if (!m_session.shownSend(m_id, sendId))
                 m_session.toggleShownSend(m_id, sendId);
 
-            if (m_doubleClick() || Canvas::Alt())
+            if (m_doubleClick.press() || AKCanvas::Alt())
             {
                 m_session.project.setSendLevel(m_id, sendId, 0.f);
                 return;
@@ -505,7 +503,7 @@ void SendSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
                     m_dragStartPos = now;
             }
 
-            GrabPointer(*this, true);
+            grabPointer(true);
             updateRows();
             return;
         }
@@ -547,7 +545,7 @@ void SendSlots::pointerMoveEvent(const CZPointerMoveEvent &e)
     }
 
     const float dy { m_dragStartY - AKApp::Get()->pointer().pos().y() };
-    const float pos { std::clamp(m_dragStartPos + dy / (Canvas::Shift() ? 600.f : 150.f), 0.f, 1.f) };
+    const float pos { std::clamp(m_dragStartPos + dy / (AKCanvas::Shift() ? 600.f : 150.f), 0.f, 1.f) };
     m_session.project.setSendLevel(m_id, m_dragging, FaderToDb(pos));
 }
 
@@ -1101,7 +1099,7 @@ void GroupSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
     std::vector<MenuItem> items;
     Session *s { &m_session };
     const uint64_t id { m_id };
-    const bool shift { Canvas::Shift() };
+    const bool shift { AKCanvas::Shift() };
 
     items.push_back({ "No Group", [s, id]{ s->project.setTrackGroup(id, 0, false); }, true, t->groups.empty() });
     items.push_back({});
@@ -1214,7 +1212,7 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
     m_solo.setColors(StripButton, SoloOn);
     m_solo.setVisible(!master);
 
-    m_separator.setInputRegion(&NoInput);
+    m_separator.setPassive();
     m_separator.layout().setPositionType(YGPositionTypeAbsolute);
     m_separator.layout().setPosition(YGEdgeRight, 0.f);
     m_separator.layout().setPosition(YGEdgeTop, 0.f);
@@ -1255,12 +1253,12 @@ ChannelStrip::ChannelStrip(Session &session, uint64_t trackId, AKNode *parent, b
                 return;
 
             // Option-click: only this track (as in Logic)
-            if (Canvas::Alt())
+            if (AKCanvas::Alt())
                 for (const uint64_t other : project.recordEnabledTracks())
                     if (other != m_id)
                         project.setTrackRecordEnabled(other, false);
 
-            project.setTrackRecordEnabled(m_id, Canvas::Alt() ? true : !t->recordEnabled);
+            project.setTrackRecordEnabled(m_id, AKCanvas::Alt() ? true : !t->recordEnabled);
         });
         m_monitor.onClick.subscribe(this, [this, &project]{
             if (const Track *t { project.track(m_id) })
@@ -1467,11 +1465,11 @@ void ChannelStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
     // this one, ⌃ puts this one in or out of the selection
     const AKNode *focus { scene() ? scene()->pointerFocus() : nullptr };
 
-    if (e.button == BTN_LEFT && !m_inInspector && (Canvas::Shift() || Canvas::Ctrl()) &&
+    if (e.button == BTN_LEFT && !m_inInspector && (AKCanvas::Shift() || AKCanvas::Ctrl()) &&
         (focus == this || focus == &m_icon || focus == &m_label || focus == &m_panBox || focus == &m_values ||
          focus == &m_faderRow || focus == &m_buttons || focus == &m_recButtons))
     {
-        if (Canvas::Shift())
+        if (AKCanvas::Shift())
             m_session.project.selectTrackRange(m_id);
         else
             m_session.project.toggleTrackSelected(m_id);
@@ -1530,12 +1528,12 @@ void ChannelStrip::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 /* ----------------------------------------- MixerLabels ----------------------------------------- */
 
-MixerLabels::MixerLabels(const ChannelStrip &reference, AKNode *parent) noexcept : Canvas(parent), m_ref(reference)
+MixerLabels::MixerLabels(const ChannelStrip &reference, AKNode *parent) noexcept : AKCanvas(parent), m_ref(reference)
 {
     layout().setWidth(Width);
     layout().setFlexShrink(0.f);
     layout().setAlignSelf(YGAlignStretch);
-    setInputRegion(&NoInput);
+    setPassive();
 }
 
 void MixerLabels::draw(SkCanvas &c, const SkSize &s)
@@ -1579,7 +1577,7 @@ MixerView::MixerView(Session &session, AKNode *parent) noexcept :
     m_bar.layout().setPadding(YGEdgeHorizontal, 12.f);
     m_title.setFontSize(11.5f);
     m_title.setTextColor(CZAdaptiveColor(TextSecondary));
-    m_title.setInputRegion(&NoInput);
+    m_title.setPassive();
     m_barLine.layout().setHeight(1.f);
     m_barLine.layout().setFlexShrink(0.f);
 

@@ -2,7 +2,7 @@
 #define LV_GROUPINSPECTOR_H
 
 #include <UI/Session.h>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <CZ/AK/Nodes/AKTextInput.h>
 #include <string>
 #include <vector>
@@ -18,7 +18,7 @@ namespace LV
  * all of them, ⇧G), the group's On and Name (a click edits it), then what it links: Editing
  * (Selection), Automation Mode, Volume, Mute, Pan, Solo, Record and Sends.
  */
-class GroupInspector final : public Canvas
+class GroupInspector final : public CZ::AKCanvas
 {
 public:
     GroupInspector(Session &session, CZ::AKNode *parent) noexcept;

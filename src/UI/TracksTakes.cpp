@@ -22,7 +22,7 @@ static constexpr SkColor TakeGray { 0xFF4C4C4C }, TakeGrayWave { 0xFF8E8E8E };
 /* --------------------------------------- TakeLanesHeader --------------------------------------- */
 
 TakeLanesHeader::TakeLanesHeader(Session &session, uint64_t trackId, AKNode *parent) noexcept :
-    Canvas(parent), m_session(session), m_id(trackId)
+    AKCanvas(parent), m_session(session), m_id(trackId)
 {
     layout().setFlexShrink(0.f);
     QuickHelp::Set(this, "Take Lanes", "The takes of the track's open take folders, the newest on top. What the comp plays of each is in color: "

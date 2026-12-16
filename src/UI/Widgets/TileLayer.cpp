@@ -1,5 +1,5 @@
 #include <UI/Widgets/TileLayer.h>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <CZ/AK/AKApp.h>
 #include <CZ/AK/AKScene.h>
 #include <CZ/AK/Events/AKRenderEvent.h>
@@ -170,6 +170,6 @@ bool TileLayer::doubleClick() noexcept
     return twice;
 }
 
-bool TileLayer::Ctrl() noexcept { return Canvas::Ctrl(); }
-bool TileLayer::Shift() noexcept { return Canvas::Shift(); }
-bool TileLayer::Alt() noexcept { return Canvas::Alt(); }
+bool TileLayer::Ctrl() noexcept { return AKCanvas::Ctrl(); }
+bool TileLayer::Shift() noexcept { return AKCanvas::Shift(); }
+bool TileLayer::Alt() noexcept { return AKCanvas::Alt(); }

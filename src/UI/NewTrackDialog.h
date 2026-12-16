@@ -34,7 +34,7 @@ struct NewTrackChoice
  *
  * One node draws it all (cards, popups and buttons are drawn, as the Mixer's slots are).
  */
-class NewTrackView final : public Canvas
+class NewTrackView final : public CZ::AKCanvas
 {
 public:
     explicit NewTrackView(CZ::AKNode *parent) noexcept;

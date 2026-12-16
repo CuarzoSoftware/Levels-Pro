@@ -147,10 +147,9 @@ ToolWindow::ToolWindow(const std::string &title, int width, int height) noexcept
     titleRight.layout().setWidth(3 * AKTheme::WindowButtonSize.width() + 2 * AKTheme::WindowButtonGap);
 
     // The title and the spaces around it take no input: a drag anywhere on the bar moves the window
-    static const SkRegion NoTitleInput;
-    titleBox.setInputRegion(&NoTitleInput);
-    titleText.setInputRegion(&NoTitleInput);
-    titleRight.setInputRegion(&NoTitleInput);
+    titleBox.setPassive();
+    titleText.setPassive();
+    titleRight.setPassive();
     titleLine.layout().setHeight(1.f);
     titleLine.layout().setFlexShrink(0.f);
     body.layout().setFlex(1.f);
@@ -171,7 +170,7 @@ void ToolWindow::setWindowTitle(const std::string &title) noexcept
 
 /* ------------------------------------------ PickerList ----------------------------------------- */
 
-PickerList::PickerList(AKNode *parent) noexcept : Canvas(parent)
+PickerList::PickerList(AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setFlex(1.f);
     layout().setMinHeight(0.f);
@@ -224,7 +223,7 @@ void PickerList::draw(SkCanvas &c, const SkSize &s)
 
 void PickerList::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT || e.pressed)
         return;
@@ -236,7 +235,7 @@ void PickerList::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void PickerList::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (const int row { rowAt(pointerPos().y()) }; row != m_hover)
     {
@@ -247,7 +246,7 @@ void PickerList::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 void PickerList::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
-    Canvas::pointerLeaveEvent(e);
+    AKCanvas::pointerLeaveEvent(e);
 
     if (m_hover != -1)
     {
@@ -258,7 +257,7 @@ void PickerList::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 
 void PickerList::pointerScrollEvent(const CZPointerScrollEvent &e)
 {
-    Canvas::pointerScrollEvent(e);
+    AKCanvas::pointerScrollEvent(e);
     m_scroll = std::max(0.f, m_scroll + ScrollDelta(e));
     m_hover = rowAt(pointerPos().y());
     redraw();
@@ -320,7 +319,7 @@ void PluginPicker::filter() noexcept
 
 /* ------------------------------------------ ParamList ------------------------------------------ */
 
-ParamList::ParamList(std::shared_ptr<ParamSource> plugin, AKNode *parent) noexcept : Canvas(parent), m_plugin(std::move(plugin))
+ParamList::ParamList(std::shared_ptr<ParamSource> plugin, AKNode *parent) noexcept : AKCanvas(parent), m_plugin(std::move(plugin))
 {
     layout().setFlex(1.f);
     layout().setMinHeight(0.f);
@@ -491,7 +490,7 @@ void ParamList::setFromPointer(Row &row) noexcept
 
 void ParamList::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -545,7 +544,7 @@ void ParamList::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void ParamList::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_dragging >= 0 && m_dragging < int(m_rows.size()))
         setFromPointer(m_rows[size_t(m_dragging)]);
@@ -553,7 +552,7 @@ void ParamList::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 void ParamList::pointerScrollEvent(const CZPointerScrollEvent &e)
 {
-    Canvas::pointerScrollEvent(e);
+    AKCanvas::pointerScrollEvent(e);
 
     if (m_dragging >= 0)
         return;

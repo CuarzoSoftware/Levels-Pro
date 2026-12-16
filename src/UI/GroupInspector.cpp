@@ -13,7 +13,7 @@ using namespace CZ;
 
 static constexpr float TitleHeight { 24.f }, RowHeight { 18.f }, BottomPad { 6.f };
 
-GroupInspector::GroupInspector(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+GroupInspector::GroupInspector(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     layout().setFlexShrink(0.f);
     layout().setHeight(0.f);
@@ -220,7 +220,7 @@ void GroupInspector::draw(SkCanvas &c, const SkSize &s)
 
 void GroupInspector::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT || !e.pressed)
         return;

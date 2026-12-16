@@ -1,7 +1,7 @@
 #include <UI/Widgets/Controls.h>
 #include <UI/Tools.h>
 #include <UI/Theme.h>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <CZ/Marco/MApp.h>
 #include <CZ/Marco/MScreen.h>
 #include <CZ/Ream/RCore.h>
@@ -469,7 +469,7 @@ void LV::ShowToolCursor(Tool tool)
 
 void ToolMenu::keyboardKeyEvent(const CZKeyboardKeyEvent &e)
 {
-    if (e.isPressed && onKey && onKey(e.code, Canvas::Shift()))
+    if (e.isPressed && onKey && onKey(e.code, AKCanvas::Shift()))
     {
         setMapped(false);
         return;

@@ -25,7 +25,7 @@ std::string Signed(int64_t v)
 
 }
 
-RegionInspector::RegionInspector(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+RegionInspector::RegionInspector(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     layout().setFlexShrink(0.f);
     layout().setHeight(TitleHeight);
@@ -465,7 +465,7 @@ void RegionInspector::draw(SkCanvas &c, const SkSize &s)
 
 void RegionInspector::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
     Project &project { m_session.project };
     const SkPoint p { pointerPos() };
 
@@ -601,7 +601,7 @@ void RegionInspector::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void RegionInspector::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_dragRow < 0 || size_t(m_dragRow) >= m_rows.size())
         return;

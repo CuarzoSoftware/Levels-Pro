@@ -116,7 +116,7 @@ void NearestNote(double hz, double reference, int &midi, double &cents) noexcept
 
 /* ------------------------------------------- TunerView ----------------------------------------- */
 
-TunerView::TunerView(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+TunerView::TunerView(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     layout().setFlex(1.f);
     QuickHelp::Set(this, "Tuner", "Tunes the instrument plugged into the selected audio track's input. The note nearest to what's played shows "
@@ -334,7 +334,7 @@ void TunerView::draw(SkCanvas &c, const SkSize &s)
 
 void TunerView::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -372,7 +372,7 @@ void TunerView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void TunerView::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     // A tenth of a Hz a point (Shift: finer)
     if (m_dragging)
@@ -381,7 +381,7 @@ void TunerView::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 void TunerView::pointerScrollEvent(const CZPointerScrollEvent &e)
 {
-    Canvas::pointerScrollEvent(e);
+    AKCanvas::pointerScrollEvent(e);
     const SkPoint pos { pointerPos() };
 
     if (!e.hasY || e.axes.y() == 0.f || !rects(size()).reference.contains(pos.x(), pos.y()))

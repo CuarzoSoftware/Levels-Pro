@@ -22,7 +22,7 @@ namespace LV
  * The tempo is dragged up and down (or scrolled; Shift: tenths), a double click sets it back to
  * 120. A click on the time signature goes through the common ones.
  */
-class LCD final : public Canvas
+class LCD final : public CZ::AKCanvas
 {
 public:
     LCD(Session &session, CZ::AKNode *parent) noexcept;
@@ -45,7 +45,7 @@ private:
 
     /// The position's digits, over the LCD: the part redrawn while playing (the rest only when
     /// the tempo or the time signature change)
-    class Digits final : public Canvas
+    class Digits final : public CZ::AKCanvas
     {
     public:
         explicit Digits(LCD &lcd) noexcept;
@@ -87,7 +87,7 @@ private:
  * on; a double click sets it back to 0. Its menu (right-click, or the label): Speed Only (the
  * pitch stays), Varispeed (Speed and Pitch, like a tape), Varispeed and MIDI.
  */
-class VarispeedControl final : public Canvas
+class VarispeedControl final : public CZ::AKCanvas
 {
 public:
     VarispeedControl(Session &session, CZ::AKNode *parent) noexcept;

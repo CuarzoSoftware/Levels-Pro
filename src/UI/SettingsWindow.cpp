@@ -25,7 +25,7 @@ static constexpr float ToolbarHeight { 64.f }, LabelRight { 196.f }, ControlLeft
 static constexpr float AutoLabelRight { 254.f }, AutoLeft { 264.f }, AutoStep { 30.f }; // The Automation pane's longer labels
 static constexpr int MaxDelay { 2000 }; // Samples, either way
 
-SettingsView::SettingsView(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+SettingsView::SettingsView(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     layout().setFlex(1.f);
     QuickHelp::Set(this, "Settings", "General: what the right mouse button does in the Tracks area, and when Catch turns on. Audio: the devices Levels Pro plays and records through, and how inputs are monitored. Recording: the files recordings are saved as, the count-in, and what recording over audio does (take folders). MIDI: the keyboards and controllers that play the selected track. Automation: what happens to track automation when regions move, how points snap, and what Touch, Latch and Write record.");
@@ -499,7 +499,7 @@ void SettingsView::draw(SkCanvas &c, const SkSize &s)
 
 void SettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -958,7 +958,7 @@ bool SettingsView::pressAutomation(const SkPoint &p, const Rects &r)
 
 void SettingsView::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_draggingDelay)
         dragDelay();

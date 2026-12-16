@@ -20,7 +20,7 @@ namespace LV
  * A click on a step undoes or redoes every step up to it, so it's the last one done. The first row,
  * the project as it was opened, undoes them all.
  */
-class UndoHistoryView final : public Canvas
+class UndoHistoryView final : public CZ::AKCanvas
 {
 public:
     static constexpr float RowHeight { 22.f };

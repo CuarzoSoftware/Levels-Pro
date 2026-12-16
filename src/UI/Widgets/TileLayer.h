@@ -40,7 +40,7 @@ public:
     /// The node's size, in points.
     SkSize size() const noexcept { return SkSize::Make(SkIntToScalar(worldRect().width()), SkIntToScalar(worldRect().height())); }
 
-    /* As Canvas's */
+    /* As AKCanvas's */
     SkPoint pointerPos() const noexcept;
     void grabPointer(bool grab) noexcept;
     bool doubleClick() noexcept;

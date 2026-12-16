@@ -1,7 +1,7 @@
 #ifndef LV_CONTROLS_H
 #define LV_CONTROLS_H
 
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <CZ/AK/Nodes/AKRoundSolidColor.h>
 #include <CZ/AK/Nodes/AKText.h>
 #include <UI/Theme.h>
@@ -57,7 +57,7 @@ protected:
 
 private:
     /// The icon, drawn once into a texture (redrawn only when its color changes).
-    class Glyph final : public Canvas
+    class Glyph final : public CZ::AKCanvas
     {
     public:
         Glyph(Button &button) noexcept;
@@ -91,7 +91,7 @@ void DrawFlexIcon(SkCanvas &c, float cx, float cy, SkColor color);
  *
  * Dragged up and down (Shift: finer). A double click or an Alt click centers it.
  */
-class Knob final : public Canvas
+class Knob final : public CZ::AKCanvas
 {
 public:
     explicit Knob(float diameter, CZ::AKNode *parent = nullptr) noexcept;
@@ -116,7 +116,7 @@ private:
  * Its value is the cap's travel (0 bottom, 1 top), see DbToFader(). Dragged from anywhere on it,
  * without jumping (Shift: finer). A double click or an Alt click emits onReset (0 dB).
  */
-class Fader final : public Canvas
+class Fader final : public CZ::AKCanvas
 {
 public:
     static constexpr float CapWidth { 18.f }, CapHeight { 37.f }, Width { 30.f };
@@ -144,7 +144,7 @@ private:
 /**
  * @brief The stereo level meter of a channel strip, with its dB scale on the left.
  */
-class Meter final : public Canvas
+class Meter final : public CZ::AKCanvas
 {
 public:
     static constexpr float BarsWidth { 12.f }, ScaleWidth { 16.f };
@@ -160,7 +160,7 @@ protected:
 
 private:
     /// The bars, over the scale's right side: what's redrawn while the levels move
-    class Bars final : public Canvas
+    class Bars final : public CZ::AKCanvas
     {
     public:
         explicit Bars(Meter &meter) noexcept;
@@ -178,7 +178,7 @@ private:
  * @brief The volume slider of a track header: a dark pill with the track's level inside and a
  *        round knob. Same value and gestures as Fader.
  */
-class VolumeSlider final : public Canvas
+class VolumeSlider final : public CZ::AKCanvas
 {
 public:
     explicit VolumeSlider(CZ::AKNode *parent = nullptr) noexcept;
@@ -207,7 +207,7 @@ private:
  * the pointer is from where it was pressed, along the axis the panel resizes in. A double click
  * calls onReset.
  */
-class EdgeGrip final : public Canvas
+class EdgeGrip final : public CZ::AKCanvas
 {
 public:
     enum Axis { Horizontal, Vertical };
@@ -239,7 +239,7 @@ struct Track;
  * click on the icon in the Inspector's strip): a microphone, a guitar, a bass, a synth, strings,
  * brass or a speaker. Stored by name in Track::icon.
  */
-class TrackIcon final : public Canvas
+class TrackIcon final : public CZ::AKCanvas
 {
 public:
     enum class Kind { Audio, Keyboard, Drums, Stack, Microphone, Guitar, Bass, Synth, Strings, Brass, Speaker, Count };
@@ -276,7 +276,7 @@ private:
  * Doesn't take input. Its owner places it over the area (absolute, the area's size) and sets what
  * to draw in its own coordinates; empty rects aren't drawn.
  */
-class ReorderOverlay final : public Canvas
+class ReorderOverlay final : public CZ::AKCanvas
 {
 public:
     explicit ReorderOverlay(CZ::AKNode *parent = nullptr) noexcept;

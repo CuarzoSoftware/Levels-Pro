@@ -24,7 +24,7 @@ static constexpr SkColor DefaultButton { 0xFF2F7BEA };
 
 static constexpr float CardHeight { 168.f }, DetailsTop { 214.f }, FooterHeight { 50.f };
 
-NewTrackView::NewTrackView(AKNode *parent) noexcept : Canvas(parent)
+NewTrackView::NewTrackView(AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setFlex(1.f);
     QuickHelp::Set(this, "Create New Track", "Choose the kind of track, its details and how many to create.");
@@ -187,7 +187,7 @@ void NewTrackView::draw(SkCanvas &c, const SkSize &s)
 
 void NewTrackView::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (!e.pressed || e.button != BTN_LEFT)
         return;

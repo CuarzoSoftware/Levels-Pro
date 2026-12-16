@@ -1,6 +1,7 @@
 #ifndef LV_MIXERVIEW_H
 #define LV_MIXERVIEW_H
 
+#include <CZ/Core/CZDoubleClick.h>
 #include <UI/Session.h>
 #include <UI/Widgets/Controls.h>
 #include <UI/Widgets/Plate.h>
@@ -15,7 +16,7 @@ namespace LV
 {
 
 /// A small dark box with a value in it (a strip's fader gain and its peak level).
-class ValueBox final : public Canvas
+class ValueBox final : public CZ::AKCanvas
 {
 public:
     explicit ValueBox(CZ::AKNode *parent = nullptr) noexcept;
@@ -33,7 +34,7 @@ private:
 
 /// The colored label with the channel's name at the bottom of a strip. A double click on it edits
 /// the name (Return applies it, Escape leaves it as it was).
-class StripLabel final : public Canvas
+class StripLabel final : public CZ::AKCanvas
 {
 public:
     StripLabel(Session &session, uint64_t trackId, CZ::AKNode *parent) noexcept;
@@ -87,7 +88,6 @@ private:
     Part partAt(SkPoint p, int *row) const noexcept;
     /// Shows the plug-ins (a SlotPlate each, and the empty one) and the hovered one's buttons.
     void updateRows() noexcept;
-    SkPoint pointerPos() const noexcept { return PointerPos(*this); }
     SkSize size() const noexcept { return SkSize::Make(worldRect().width(), worldRect().height()); }
 
     Session &m_session;
@@ -138,7 +138,6 @@ private:
 
     /// Shows the sends (a Row each, and the empty one), their levels and the hovered one's arrow.
     void updateRows() noexcept;
-    SkPoint pointerPos() const noexcept { return PointerPos(*this); }
     const std::vector<Send> *sends() noexcept;
     bool onKnob(float x) const noexcept;
     bool onArrow(float x) const noexcept;
@@ -152,7 +151,7 @@ private:
     float m_dragStartY { 0.f }, m_dragStartPos { 0.f };
     std::vector<float> m_shownLevels; // The knobs as drawn (automation moves them)
     std::vector<std::unique_ptr<Row>> m_rows;
-    DoubleClick m_doubleClick;
+    CZ::CZDoubleClick m_doubleClick;
 public:
     /// Redraws if automation moved a knob.
     void update() noexcept;
@@ -297,7 +296,7 @@ private:
  *
  * It reads where the rows are from a strip (Stereo Out's, always there), each time it's drawn.
  */
-class MixerLabels final : public Canvas
+class MixerLabels final : public CZ::AKCanvas
 {
 public:
     static constexpr float Width { 74.f };

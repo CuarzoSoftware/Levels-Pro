@@ -62,7 +62,7 @@ public:
 
 private:
     /// The browser's two columns: categories on the left, the sounds of the chosen one on the right
-    class Browser final : public Canvas
+    class Browser final : public CZ::AKCanvas
     {
     public:
         static constexpr float RowHeight { 24.f };
@@ -127,7 +127,7 @@ private:
 };
 
 /// Quick Help's box: the name of what's under the pointer, and what it does.
-class QuickHelpView final : public Canvas
+class QuickHelpView final : public CZ::AKCanvas
 {
 public:
     explicit QuickHelpView(CZ::AKNode *parent) noexcept;

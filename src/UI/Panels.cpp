@@ -17,8 +17,6 @@ using namespace LV::Theme;
 namespace LV
 {
 
-static const SkRegion NoInput;
-
 /// @p text broken into lines no wider than @p width (words longer than that are elided).
 static std::vector<std::string> Wrap(const std::string &text, const SkFont &font, float width)
 {
@@ -138,7 +136,7 @@ LibraryView::LibraryView(Session &session, AKNode *parent) noexcept : AKSolidCol
     QuickHelp::Set(&m_grip, "Library Width", "Drag to make the Library wider or narrower. Double-click: its usual width.");
 
     for (AKNode *node : std::initializer_list<AKNode*> { &m_title, &m_scope, &m_trackName })
-        node->setInputRegion(&NoInput);
+        node->setPassive();
 
     QuickHelp::Set(this, "Library", "The sounds for the selected track: for a software instrument track, click a category, then a sound to load it. Drummer: click a drummer (or drag one onto the Tracks area) to make a Drummer track.");
     QuickHelp::Set(&m_search, "Search Sounds", "Type to find a sound by its name.");
@@ -262,7 +260,7 @@ void LibraryView::remove() noexcept
     sync();
 }
 
-LibraryView::Browser::Browser(LibraryView &library, Session &session, AKNode *parent) noexcept : Canvas(parent), m_library(library), m_session(session)
+LibraryView::Browser::Browser(LibraryView &library, Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_library(library), m_session(session)
 {
     QuickHelp::SetDynamic(this, [this]() -> HelpText {
         if (!emptyText.empty())
@@ -595,7 +593,7 @@ void LibraryView::Browser::draw(SkCanvas &c, const SkSize &s)
 
 void LibraryView::Browser::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT || !emptyText.empty())
         return;
@@ -678,7 +676,7 @@ void LibraryView::Browser::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void LibraryView::Browser::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_pressDrummer.empty() || m_dragging)
         return;
@@ -694,7 +692,7 @@ void LibraryView::Browser::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 void LibraryView::Browser::pointerScrollEvent(const CZPointerScrollEvent &e)
 {
-    Canvas::pointerScrollEvent(e);
+    AKCanvas::pointerScrollEvent(e);
     const float speed { e.source == CZPointerScrollEvent::Wheel || e.source == CZPointerScrollEvent::WheelLegacy ? 4.f : 1.5f };
     m_scroll = std::max(0.f, m_scroll + (e.hasY ? e.axes.y() * speed : 0.f));
     redraw();
@@ -702,7 +700,7 @@ void LibraryView::Browser::pointerScrollEvent(const CZPointerScrollEvent &e)
 
 /* ----------------------------------------- QuickHelpView --------------------------------------- */
 
-QuickHelpView::QuickHelpView(AKNode *parent) noexcept : Canvas(parent)
+QuickHelpView::QuickHelpView(AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setHeight(QuickHelpHeight);
     layout().setFlexShrink(0.f);
@@ -777,7 +775,7 @@ InspectorView::InspectorView(Session &session, AKNode *parent) noexcept : AKSoli
     m_trackTitle.setTextColor(Text);
     m_trackTitle.setTruncates(true);
     m_trackTitle.layout().setFlexShrink(1.f);
-    m_trackTitle.setInputRegion(&NoInput);
+    m_trackTitle.setPassive();
     m_headerLine.layout().setHeight(1.f);
     m_headerLine.layout().setFlexShrink(0.f);
     m_strips.layout().setFlex(1.f);
@@ -917,7 +915,7 @@ Toolbar::Toolbar(std::vector<Item> items, std::function<void(const std::string&)
         m_buttons.emplace_back(std::move(b));
     }
 
-    m_line.setInputRegion(&NoInput);
+    m_line.setPassive();
     m_line.layout().setPositionType(YGPositionTypeAbsolute);
     m_line.layout().setPosition(YGEdgeLeft, 0.f);
     m_line.layout().setPosition(YGEdgeBottom, 0.f);

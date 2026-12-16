@@ -61,14 +61,13 @@ void Button::init() noexcept
     layout().setAlignItems(YGAlignCenter);
     setStrokeWidth(0);
 
-    SkRegion empty;
-    m_text.setInputRegion(&empty);
+    m_text.setPassive();
     m_text.enableReplaceImageColor(true);
     m_text.setVisible(m_icon == Icon::None);
     setFont(11.f, Weight::Medium);
 
     // The icon covers the button (its drawing is centered in it)
-    m_glyph.setInputRegion(&empty);
+    m_glyph.setPassive();
     m_glyph.layout().setPositionType(YGPositionTypeAbsolute);
     m_glyph.layout().setWidthPercent(100.f);
     m_glyph.layout().setHeightPercent(100.f);
@@ -77,7 +76,7 @@ void Button::init() noexcept
     update();
 }
 
-Button::Glyph::Glyph(Button &button) noexcept : Canvas(&button), m_button(button) {}
+Button::Glyph::Glyph(Button &button) noexcept : AKCanvas(&button), m_button(button) {}
 
 void Button::setFont(float size, Theme::Weight weight) noexcept
 {
@@ -479,7 +478,7 @@ void Button::pointerButtonEvent(const CZPointerButtonEvent &e)
     }
 
     // The caret: its menu
-    if (e.button == BTN_LEFT && e.pressed && m_enabled && m_menu && PointerPos(*this).x() >= float(worldRect().width()) - CaretWidth - 2.f)
+    if (e.button == BTN_LEFT && e.pressed && m_enabled && m_menu && pointerPos().x() >= float(worldRect().width()) - CaretWidth - 2.f)
     {
         m_pressed = false;
         update();
@@ -500,7 +499,7 @@ void Button::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 /* --------------------------------------------- Knob -------------------------------------------- */
 
-Knob::Knob(float diameter, AKNode *parent) noexcept : Canvas(parent)
+Knob::Knob(float diameter, AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setWidth(diameter);
     layout().setHeight(diameter);
@@ -558,7 +557,7 @@ void Knob::draw(SkCanvas &c, const SkSize &s)
 
 void Knob::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -588,7 +587,7 @@ void Knob::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void Knob::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (!m_dragging)
         return;
@@ -610,7 +609,7 @@ void Knob::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 /* -------------------------------------------- Fader -------------------------------------------- */
 
-Fader::Fader(AKNode *parent) noexcept : Canvas(parent)
+Fader::Fader(AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setWidth(Width);
     layout().setFlexShrink(0.f);
@@ -661,7 +660,7 @@ void Fader::draw(SkCanvas &c, const SkSize &s)
 
 void Fader::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -690,7 +689,7 @@ void Fader::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void Fader::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (!m_dragging)
         return;
@@ -709,23 +708,21 @@ void Fader::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 /* -------------------------------------------- Meter -------------------------------------------- */
 
-Meter::Meter(AKNode *parent) noexcept : Canvas(parent)
+Meter::Meter(AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setWidth(ScaleWidth + BarsWidth);
     layout().setFlexShrink(0.f);
-    const SkRegion empty;
-    setInputRegion(&empty);
+    setPassive();
 }
 
-Meter::Bars::Bars(Meter &meter) noexcept : Canvas(&meter), m_meter(meter)
+Meter::Bars::Bars(Meter &meter) noexcept : AKCanvas(&meter), m_meter(meter)
 {
     layout().setPositionType(YGPositionTypeAbsolute);
     layout().setPosition(YGEdgeRight, 0.f);
     layout().setPosition(YGEdgeTop, 0.f);
     layout().setWidth(BarsWidth);
     layout().setHeightPercent(100.f);
-    const SkRegion empty;
-    setInputRegion(&empty);
+    setPassive();
 }
 
 void Meter::setLevels(float left, float right, float holdLeft, float holdRight) noexcept
@@ -804,7 +801,7 @@ void Meter::Bars::draw(SkCanvas &c, const SkSize &s)
 
 /* ----------------------------------------- VolumeSlider ---------------------------------------- */
 
-VolumeSlider::VolumeSlider(AKNode *parent) noexcept : Canvas(parent)
+VolumeSlider::VolumeSlider(AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setHeight(18.f);
     layout().setMinWidth(40.f);
@@ -868,7 +865,7 @@ void VolumeSlider::draw(SkCanvas &c, const SkSize &s)
 
 void VolumeSlider::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -897,7 +894,7 @@ void VolumeSlider::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void VolumeSlider::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (!m_dragging)
         return;
@@ -916,11 +913,10 @@ void VolumeSlider::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 /* ------------------------------------------ TrackIcon ------------------------------------------ */
 
-TrackIcon::TrackIcon(AKNode *parent) noexcept : Canvas(parent)
+TrackIcon::TrackIcon(AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setFlexShrink(0.f);
-    const SkRegion empty;
-    setInputRegion(&empty);
+    setPassive();
 }
 
 void TrackIcon::setColor(SkColor color) noexcept
@@ -1231,7 +1227,7 @@ void TrackIcon::Draw(SkCanvas &c, const SkSize &s, Kind kind, SkColor color) noe
 
 /* ------------------------------------------- EdgeGrip ------------------------------------------ */
 
-EdgeGrip::EdgeGrip(Axis axis, AKNode *parent) noexcept : Canvas(parent), m_axis(axis)
+EdgeGrip::EdgeGrip(Axis axis, AKNode *parent) noexcept : AKCanvas(parent), m_axis(axis)
 {
     layout().setPositionType(YGPositionTypeAbsolute);
     setCursor(axis == Horizontal ? CZCursorShape::ResizeColumn : CZCursorShape::ResizeRow);
@@ -1245,7 +1241,7 @@ float EdgeGrip::axisPos() const noexcept
 
 void EdgeGrip::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -1273,7 +1269,7 @@ void EdgeGrip::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void EdgeGrip::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_dragging && onDrag)
         onDrag(axisPos() - m_start);
@@ -1282,15 +1278,14 @@ void EdgeGrip::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 /* ---------------------------------------- ReorderOverlay --------------------------------------- */
 
-ReorderOverlay::ReorderOverlay(AKNode *parent) noexcept : Canvas(parent)
+ReorderOverlay::ReorderOverlay(AKNode *parent) noexcept : AKCanvas(parent)
 {
-    static const SkRegion NoInput;
     layout().setPositionType(YGPositionTypeAbsolute);
     layout().setPosition(YGEdgeLeft, 0.f);
     layout().setPosition(YGEdgeTop, 0.f);
     layout().setWidthPercent(100.f);
     layout().setHeightPercent(100.f);
-    setInputRegion(&NoInput);
+    setPassive();
     setVisible(false);
 }
 

@@ -13,7 +13,6 @@ using namespace LV::Theme;
 namespace LV
 {
 
-static const SkRegion NoInput;
 static constexpr float PadX { 12.f }, PadY { 10.f }, NotePadWidth { 260.f }, NotePadMinWidth { 200.f }, NotePadMaxWidth { 520.f };
 
 /* --------------------------------------------- Page -------------------------------------------- */
@@ -36,7 +35,7 @@ NotePadView::Page::Page(NotePadView &pad, AKNode *parent) noexcept : AKContainer
     editor.setTextColor(CZAdaptiveColor(Text));
     placeholder.setFontSize(12.5f);
     placeholder.setTextColor(CZAdaptiveColor(TextTertiary));
-    placeholder.setInputRegion(&NoInput);
+    placeholder.setPassive();
 
     editor.onTextChanged.subscribe(this, [this, &pad]{
         pad.edited();
@@ -151,7 +150,7 @@ NotePadView::NotePadView(Session &session, AKNode *parent) noexcept : AKSolidCol
     m_title.setTextColor(CZAdaptiveColor(TextSecondary));
     m_title.setTruncates(true);
     m_title.layout().setFlexShrink(1.f);
-    m_title.setInputRegion(&NoInput);
+    m_title.setPassive();
 
     // Its left edge: the width
     m_grip.layout().setPosition(YGEdgeLeft, 0.f);

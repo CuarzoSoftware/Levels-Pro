@@ -2,14 +2,13 @@
 #define LV_MAINWINDOW_H
 
 #include <UI/ControlBar.h>
-#include <UI/FileDialog.h>
+#include <CZ/Marco/MFileChooser.h>
 #include <UI/MenuGuard.h>
 #include <UI/MixerView.h>
 #include <UI/MusicalTyping.h>
 #include <UI/NewTrackDialog.h>
 #include <UI/Panels.h>
 #include <UI/PianoRoll.h>
-#include <UI/WindowExport.h>
 #include <UI/PluginWindows.h>
 #include <UI/Session.h>
 #include <UI/SettingsWindow.h>
@@ -43,7 +42,7 @@ namespace LV
 {
 
 /// The bar between the Tracks area and the Mixer: dragged up and down, it resizes the Mixer.
-class Splitter final : public Canvas
+class Splitter final : public CZ::AKCanvas
 {
 public:
     explicit Splitter(CZ::AKNode *parent) noexcept;
@@ -274,8 +273,7 @@ private:
     ToolMenu m_menu; ///< Every menu the window shows (a ToolMenu: the Tool menu's keys)
     MenuGuard m_menuGuard { m_menu };
     std::unique_ptr<CZ::MDialog> m_dialog;
-    FileDialog m_fileDialog;
-    WindowExport m_export;
+    CZ::MFileChooser m_fileChooser;
     Worker m_worker;
 
     Worker m_scanner;                   ///< Looks for the plug-ins installed, at startup

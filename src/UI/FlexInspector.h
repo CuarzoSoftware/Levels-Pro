@@ -2,7 +2,7 @@
 #define LV_FLEXINSPECTOR_H
 
 #include <UI/Session.h>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <functional>
 #include <string>
 #include <vector>
@@ -19,7 +19,7 @@ namespace LV
  * Formant Shift. Speed has none. Values are dragged up and down (a double click resets them).
  * Hidden unless an audio track is selected.
  */
-class FlexInspector final : public Canvas
+class FlexInspector final : public CZ::AKCanvas
 {
 public:
     FlexInspector(Session &session, CZ::AKNode *parent) noexcept;

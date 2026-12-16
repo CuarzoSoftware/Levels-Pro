@@ -19,8 +19,6 @@ namespace LV
 
 using namespace Theme;
 
-static const SkRegion NoInput;
-
 /* The Piano Roll's colors (measured from Logic's, dark appearance) */
 static constexpr SkColor RowWhite      { 0xFF2A2A2A };
 static constexpr SkColor RowBlack      { 0xFF1D1D1D };
@@ -102,7 +100,7 @@ static void DrawSlider(SkCanvas &c, const SkRect &rect, float value, bool enable
 
 /* ---------------------------------------- NoteInspector ---------------------------------------- */
 
-NoteInspector::NoteInspector(PianoRoll &roll, AKNode *parent) noexcept : Canvas(parent), m_roll(roll)
+NoteInspector::NoteInspector(PianoRoll &roll, AKNode *parent) noexcept : AKCanvas(parent), m_roll(roll)
 {
     layout().setWidth(Width);
     layout().setFlexShrink(0.f);
@@ -231,7 +229,7 @@ void NoteInspector::draw(SkCanvas &c, const SkSize &s)
 
 void NoteInspector::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
     m_roll.session.focus = Session::Focus::PianoRoll;
 
     if (e.button != BTN_LEFT)
@@ -305,7 +303,7 @@ void NoteInspector::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void NoteInspector::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_dragging != Part::None)
         setFromPointer();
@@ -347,7 +345,7 @@ void NoteInspector::setFromPointer() noexcept
 
 /* ------------------------------------------ PianoKeys ------------------------------------------ */
 
-PianoKeys::PianoKeys(PianoRoll &roll, AKNode *parent) noexcept : Canvas(parent), m_roll(roll)
+PianoKeys::PianoKeys(PianoRoll &roll, AKNode *parent) noexcept : AKCanvas(parent), m_roll(roll)
 {
     layout().setFlex(1.f);
     layout().setMinHeight(0.f);
@@ -463,7 +461,7 @@ void PianoKeys::draw(SkCanvas &c, const SkSize &s)
 
 void PianoKeys::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
     m_roll.session.focus = Session::Focus::PianoRoll;
 
     if (e.button != BTN_LEFT)
@@ -500,19 +498,19 @@ void PianoKeys::pointerButtonEvent(const CZPointerButtonEvent &e)
                 const bool match { n.pitch == key };
                 any |= match;
 
-                if (!Canvas::Shift())
+                if (!AKCanvas::Shift())
                     n.selected = match;
                 else if (match)
                     n.selected = true;
             }
 
-    if (any || !Canvas::Shift())
+    if (any || !AKCanvas::Shift())
         project.commitNotes(true);
 }
 
 void PianoKeys::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
     const SkPoint p { pointerPos() };
     const int key { keyAt(p) };
     m_roll.setPointerInfo(key, -1.0);
@@ -528,7 +526,7 @@ void PianoKeys::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 /* ------------------------------------------ PianoRuler ----------------------------------------- */
 
-PianoRuler::PianoRuler(PianoRoll &roll, AKNode *parent) noexcept : Canvas(parent), m_roll(roll)
+PianoRuler::PianoRuler(PianoRoll &roll, AKNode *parent) noexcept : AKCanvas(parent), m_roll(roll)
 {
     layout().setHeight(Height);
     layout().setFlexShrink(0.f);
@@ -618,7 +616,7 @@ void PianoRuler::draw(SkCanvas &c, const SkSize &s)
 
 void PianoRuler::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -632,7 +630,7 @@ void PianoRuler::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void PianoRuler::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_dragging)
         locate();
@@ -646,7 +644,7 @@ void PianoRuler::locate() noexcept
 
 /* ------------------------------------------- NoteGrid ------------------------------------------ */
 
-NoteGrid::NoteGrid(PianoRoll &roll, AKNode *parent) noexcept : Canvas(parent), m_roll(roll)
+NoteGrid::NoteGrid(PianoRoll &roll, AKNode *parent) noexcept : AKCanvas(parent), m_roll(roll)
 {
     layout().setFlex(1.f);
     layout().setMinHeight(0.f);
@@ -939,7 +937,7 @@ void NoteGrid::drawHelpTag(SkCanvas &c, const SkSize &s)
 
 void NoteGrid::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
     Session &session { m_roll.session };
     Project &project { session.project };
     const SkPoint p { pointerPos() };
@@ -1176,7 +1174,7 @@ void NoteGrid::updateDrag() noexcept
         return;
 
     const double dTick { double(p.x() - m_press.x()) / m_roll.pxPerTick };
-    const bool snapping { session.snap && !Canvas::Ctrl() };
+    const bool snapping { session.snap && !AKCanvas::Ctrl() };
     const int64_t minLength { snapping ? std::max<int64_t>(10, m_roll.gridStep()) : 10 };
 
     if (m_drag == Drag::Move)
@@ -1286,7 +1284,7 @@ void NoteGrid::endDrag() noexcept
 
 void NoteGrid::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
     const SkPoint p { pointerPos() };
     m_pointer = p;
     m_roll.setPointerInfo(m_roll.yToPitch(p.y()), m_roll.xToTick(p.x()));
@@ -1312,7 +1310,7 @@ void NoteGrid::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 void NoteGrid::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
-    Canvas::pointerLeaveEvent(e);
+    AKCanvas::pointerLeaveEvent(e);
 
     if (m_drag == Drag::None)
     {
@@ -1372,7 +1370,7 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     CZ::MHelpTag::Set(&m_catch, "Catch Playhead Position", "`");
     m_barRight.layout().setFlex(1.f);
     m_barRight.layout().setJustifyContent(YGJustifyFlexEnd);
-    m_barRight.setInputRegion(&NoInput);
+    m_barRight.setPassive();
     m_tabs.layout().setGap(YGGutterColumn, 4.f);
 
     for (Button *b : { &m_tab, &m_tempoTab, &m_drummerTab })
@@ -1389,7 +1387,7 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     m_drummerTab.setVisible(false);
     m_info.setFontSize(11.5f);
     m_info.setTextColor(CZAdaptiveColor(TextSecondary));
-    m_info.setInputRegion(&NoInput);
+    m_info.setPassive();
     m_barLine.layout().setHeight(1.f);
     m_barLine.layout().setFlexShrink(0.f);
 
@@ -1406,7 +1404,7 @@ PianoRoll::PianoRoll(Session &s, AKNode *parent) noexcept :
     m_right.layout().setFlex(1.f);
     m_right.layout().setMinWidth(0.f);
 
-    m_playhead.setInputRegion(&NoInput);
+    m_playhead.setPassive();
     m_playhead.layout().setPositionType(YGPositionTypeAbsolute);
     m_playhead.layout().setPosition(YGEdgeTop, 0.f);
     m_playhead.layout().setWidth(1.f);
@@ -1610,7 +1608,7 @@ int64_t PianoRoll::gridStep() const noexcept
 
 int64_t PianoRoll::snap(double tick, bool floor) const noexcept
 {
-    if (!session.snap || Canvas::Ctrl())
+    if (!session.snap || AKCanvas::Ctrl())
         return int64_t(floor ? std::floor(tick) : std::llround(tick));
 
     // From the start of the bar it's in (bars where the time map puts them)
@@ -2097,7 +2095,7 @@ void PianoRoll::pointerScrollEvent(const CZPointerScrollEvent &e)
 
     if (m_tabShown == Tab::SmartTempo)
     {
-        m_smartTempo.scroll(dx, dy, Canvas::Ctrl());
+        m_smartTempo.scroll(dx, dy, AKCanvas::Ctrl());
         return;
     }
 
@@ -2106,7 +2104,7 @@ void PianoRoll::pointerScrollEvent(const CZPointerScrollEvent &e)
     const double pointerX { double(AKApp::Get()->pointer().pos().x() - SkIntToScalar(m_grid.worldRect().x())) };
 
     // Control: zoom in time around the pointer. Option: taller or shorter rows
-    if (Canvas::Ctrl())
+    if (AKCanvas::Ctrl())
     {
         if (dy != 0.0)
             setZoom(pxPerTick * std::exp(-dy * 0.01), std::max(0.0, pointerX));
@@ -2114,7 +2112,7 @@ void PianoRoll::pointerScrollEvent(const CZPointerScrollEvent &e)
         return;
     }
 
-    if (Canvas::Alt())
+    if (AKCanvas::Alt())
     {
         if (dy != 0.0)
         {
@@ -2128,10 +2126,10 @@ void PianoRoll::pointerScrollEvent(const CZPointerScrollEvent &e)
     }
 
     // Scrolled along the timeline by hand while playing: the view stops following the playhead
-    if (session.playing() && (dx != 0.0 || (wheel && Canvas::Shift() && dy != 0.0)))
+    if (session.playing() && (dx != 0.0 || (wheel && AKCanvas::Shift() && dy != 0.0)))
         session.setCatch(true, false);
 
-    if (wheel && Canvas::Shift() && !e.hasX)
+    if (wheel && AKCanvas::Shift() && !e.hasX)
     {
         setScroll(scrollX + dy, scrollY);
         return;

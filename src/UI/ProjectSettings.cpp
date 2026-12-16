@@ -95,7 +95,7 @@ static void DrawMetronome(SkCanvas &c, float cx, float cy, SkColor color)
     c.drawLine(cx, cy + 6.f, cx + 7.f, cy - 9.f, pen);
 }
 
-ProjectSettingsView::ProjectSettingsView(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+ProjectSettingsView::ProjectSettingsView(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     layout().setFlex(1.f);
     QuickHelp::Set(this, "Project Settings", "Saved with the project. General: the tempo, the time signature, the key, and Project End, where playback stops. "
@@ -341,7 +341,7 @@ void ProjectSettingsView::dragClickVolume() noexcept
 
 void ProjectSettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -510,7 +510,7 @@ void ProjectSettingsView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void ProjectSettingsView::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_draggingVolume)
         dragVolume();

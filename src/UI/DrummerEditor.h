@@ -2,7 +2,7 @@
 #define LV_DRUMMEREDITOR_H
 
 #include <UI/Session.h>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 
 namespace LV
 {
@@ -29,7 +29,7 @@ namespace LV
  *
  * A drag is one undo step; the region's notes are generated again as it goes.
  */
-class DrummerEditor final : public Canvas
+class DrummerEditor final : public CZ::AKCanvas
 {
 public:
     DrummerEditor(Session &session, CZ::AKNode *parent) noexcept;

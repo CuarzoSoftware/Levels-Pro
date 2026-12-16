@@ -2,7 +2,7 @@
 #define LV_REGIONINSPECTOR_H
 
 #include <UI/Session.h>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <functional>
 #include <string>
 #include <vector>
@@ -25,7 +25,7 @@ namespace LV
  * Correction, Scale Quantize and Key. Audio regions also show their Tempo (Smart Tempo's, set by
  * dragging) and, with Flex, Flex & Follow. Then for both Color, Position, Length and Lock Time Position.
  */
-class RegionInspector final : public Canvas
+class RegionInspector final : public CZ::AKCanvas
 {
 public:
     RegionInspector(Session &session, CZ::AKNode *parent) noexcept;

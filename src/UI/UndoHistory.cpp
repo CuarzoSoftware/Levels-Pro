@@ -14,7 +14,6 @@ using namespace LV::Theme;
 namespace LV
 {
 
-static const SkRegion NoInput;
 static constexpr SkColor ListBackground { 0xFF2C2C2C }, RowHover { 0xFF3A3A3A }, RowDone { 0xFF2E5C8A };
 
 // "10:41:02", in the local time
@@ -30,7 +29,7 @@ static std::string TimeText(std::chrono::system_clock::time_point time)
 
 /* ---------------------------------------- UndoHistoryView -------------------------------------- */
 
-UndoHistoryView::UndoHistoryView(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+UndoHistoryView::UndoHistoryView(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     layout().setFlex(1.f);
     layout().setMinHeight(0.f);
@@ -111,7 +110,7 @@ void UndoHistoryView::draw(SkCanvas &c, const SkSize &s)
 
 void UndoHistoryView::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT || !e.pressed)
         return;
@@ -122,7 +121,7 @@ void UndoHistoryView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void UndoHistoryView::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (const int row { rowAt(pointerPos().y()) }; row != m_hover)
     {
@@ -133,14 +132,14 @@ void UndoHistoryView::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 void UndoHistoryView::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
-    Canvas::pointerLeaveEvent(e);
+    AKCanvas::pointerLeaveEvent(e);
     m_hover = -1;
     redraw();
 }
 
 void UndoHistoryView::pointerScrollEvent(const CZPointerScrollEvent &e)
 {
-    Canvas::pointerScrollEvent(e);
+    AKCanvas::pointerScrollEvent(e);
     const float speed { e.source == CZPointerScrollEvent::Wheel || e.source == CZPointerScrollEvent::WheelLegacy ? 4.f : 1.5f };
 
     if (e.hasY)
@@ -168,7 +167,7 @@ UndoHistoryWindow::UndoHistoryWindow(Session &session) noexcept :
     m_bottom.layout().setFlexShrink(0.f);
     m_bottom.layout().setPadding(YGEdgeHorizontal, 10.f);
     m_spacer.layout().setFlex(1.f);
-    m_spacer.setInputRegion(&NoInput);
+    m_spacer.setPassive();
     m_delete.layout().setWidth(140.f);
     m_delete.layout().setHeight(22.f);
     m_delete.setColors(PaneBarButton, Accent);

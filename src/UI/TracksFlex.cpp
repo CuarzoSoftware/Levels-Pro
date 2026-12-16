@@ -1029,7 +1029,7 @@ void LV::ShowFlexModeMenu(Session &session, const std::vector<uint64_t> &ids, Fl
 }
 
 FlexMenu::FlexMenu(Session &session, uint64_t trackId, AKNode *parent) noexcept :
-    Canvas(parent),
+    AKCanvas(parent),
     m_session(session),
     m_id(trackId)
 {
@@ -1075,7 +1075,7 @@ void FlexMenu::draw(SkCanvas &c, const SkSize &s)
 
 void FlexMenu::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (!e.pressed || e.button != BTN_LEFT)
         return;

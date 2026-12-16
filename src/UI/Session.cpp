@@ -1,6 +1,6 @@
 #include <UI/Session.h>
 #include <map>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <Audio/AudioFile.h>
 #include <CZ/Core/CZTime.h>
 #include <algorithm>
@@ -991,7 +991,7 @@ void Session::setTool(ToolSlot slot, Tool tool) noexcept
 
 int64_t Session::snapFrame(int64_t frame) const noexcept
 {
-    if (!snap || Canvas::Ctrl())
+    if (!snap || AKCanvas::Ctrl())
         return frame;
 
     return snapTicks(frame, gridTicks());
@@ -1529,7 +1529,7 @@ int64_t Session::autoGridTicks() const noexcept
 
 int64_t Session::snapAutoFrame(int64_t frame) const noexcept
 {
-    if (!settings.snapAutomation || Canvas::Ctrl())
+    if (!settings.snapAutomation || AKCanvas::Ctrl())
         return frame;
 
     const int64_t snapped { snapTicks(frame, autoGridTicks()) };

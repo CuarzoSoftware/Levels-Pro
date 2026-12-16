@@ -50,7 +50,7 @@ static int WhitesBelow(int note) noexcept
     return whites;
 }
 
-TypingView::TypingView(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+TypingView::TypingView(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     layout().setFlex(1.f);
     QuickHelp::Set(this, "Musical Typing", "Plays the selected software instrument track (and records it while recording), as a MIDI keyboard would. "
@@ -547,7 +547,7 @@ void TypingView::setMode(Mode mode) noexcept
 
 void TypingView::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -656,7 +656,7 @@ void TypingView::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void TypingView::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
     const SkPoint p { pointerPos() };
 
     if (m_draggingRange)

@@ -10,8 +10,6 @@ using namespace LV::Theme;
 namespace LV
 {
 
-static const SkRegion NoInput;
-
 MixerWindow::MixerWindow(Session &session) noexcept :
     ToolWindow("Mixer", 1100, 640),
     mixer(session, &body),
@@ -25,7 +23,7 @@ MixerWindow::MixerWindow(Session &session) noexcept :
     menuAnchor.layout().setPositionType(YGPositionTypeAbsolute);
     menuAnchor.layout().setWidth(1.f);
     menuAnchor.layout().setHeight(1.f);
-    menuAnchor.setInputRegion(&NoInput);
+    menuAnchor.setPassive();
 
     // Its meters aren't updated while it's closed
     mixer.setVisible(false);

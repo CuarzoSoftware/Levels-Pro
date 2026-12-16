@@ -23,7 +23,7 @@ class PianoRoll;
  * Choosing a Time Quantize value quantizes the selected notes (all of the region's if none is
  * selected), as Q does; Velocity changes the selected notes' velocities, keeping their differences.
  */
-class NoteInspector final : public Canvas
+class NoteInspector final : public CZ::AKCanvas
 {
 public:
     static constexpr float Width { 182.f };
@@ -52,7 +52,7 @@ private:
  * A press plays the key (louder towards the right, as on Logic's) and selects the notes of its
  * pitch; dragging plays the keys passed over. A drum kit shows its sounds' names instead of keys.
  */
-class PianoKeys final : public Canvas
+class PianoKeys final : public CZ::AKCanvas
 {
 public:
     static constexpr float Width { 64.f }, NamesWidth { 112.f };
@@ -73,7 +73,7 @@ private:
  * @brief The Piano Roll's ruler: bar numbers and ticks on top, and below them the strip of each
  *        region shown, in its color, with its name. A click or drag moves the playhead.
  */
-class PianoRuler final : public Canvas
+class PianoRuler final : public CZ::AKCanvas
 {
 public:
     static constexpr float Height { 40.f }, StripHeight { 16.f };
@@ -99,7 +99,7 @@ private:
  * edges change where it starts and ends. A double click or a ⌃ click on an empty place adds a
  * note (drag to set its length). Everything snaps to the grid unless Control is held.
  */
-class NoteGrid final : public Canvas
+class NoteGrid final : public CZ::AKCanvas
 {
 public:
     NoteGrid(PianoRoll &roll, CZ::AKNode *parent) noexcept;

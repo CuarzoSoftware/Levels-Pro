@@ -165,7 +165,7 @@ void ShowAutoParamMenu(Session &session, uint64_t trackId, const AutoTarget &cur
 /* ------------------------------------------- AutoRow ------------------------------------------- */
 
 AutoRow::AutoRow(Session &session, uint64_t trackId, int sub, AKNode *parent) noexcept :
-    Canvas(parent),
+    AKCanvas(parent),
     m_session(session),
     m_id(trackId),
     m_sub(sub)
@@ -398,14 +398,14 @@ void AutoRow::draw(SkCanvas &c, const SkSize &s)
 
 void AutoRow::pointerEnterEvent(const CZPointerEnterEvent &e)
 {
-    Canvas::pointerEnterEvent(e);
+    AKCanvas::pointerEnterEvent(e);
     m_hover = true;
     redraw();
 }
 
 void AutoRow::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
-    Canvas::pointerLeaveEvent(e);
+    AKCanvas::pointerLeaveEvent(e);
     m_hover = false;
     m_hoverParam = false;
     redraw();
@@ -413,7 +413,7 @@ void AutoRow::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 
 void AutoRow::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
     Project &project { m_session.project };
 
     if (!e.pressed)
@@ -574,7 +574,7 @@ void AutoRow::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void AutoRow::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     // The On/Off button shows while the pointer is over the parameter (of a lane with points)
     {

@@ -28,7 +28,7 @@ namespace LV
  * the selected instrument track (and those with I on) and is recorded while recording. The
  * computer's keys play in both modes; clicks lower on a key play it louder, as in Logic.
  */
-class TypingView final : public Canvas
+class TypingView final : public CZ::AKCanvas
 {
 public:
     enum class Mode { Keyboard, Typing };

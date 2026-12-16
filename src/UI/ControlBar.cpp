@@ -18,14 +18,12 @@ namespace LV
 
 using namespace Theme;
 
-static const SkRegion NoInput;
-
 /* --------------------------------------------- LCD --------------------------------------------- */
 
 static constexpr float LcdWidth { 270.f }, LcdHeight { 40.f };
 static constexpr float PositionWidth { 150.f }, TempoWidth { 66.f };
 
-LCD::LCD(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+LCD::LCD(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     layout().setWidth(LcdWidth);
     layout().setHeight(LcdHeight);
@@ -116,14 +114,14 @@ static void DrawDigits(SkCanvas &c, const std::string &text, float right, float 
 
 static SkFont BigFont() { return Font(19.f, Weight::Light); }
 
-LCD::Digits::Digits(LCD &lcd) noexcept : Canvas(&lcd), m_lcd(lcd)
+LCD::Digits::Digits(LCD &lcd) noexcept : AKCanvas(&lcd), m_lcd(lcd)
 {
     layout().setPositionType(YGPositionTypeAbsolute);
     layout().setPosition(YGEdgeLeft, 0.f);
     layout().setPosition(YGEdgeTop, 0.f);
     layout().setWidth(PositionWidth);
     layout().setHeight(CaptionY - 8.f);
-    setInputRegion(&NoInput);
+    setPassive();
 }
 
 void LCD::Digits::draw(SkCanvas &c, const SkSize &)
@@ -205,7 +203,7 @@ LCD::Field LCD::fieldAt(float x) const noexcept
 
 void LCD::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -295,7 +293,7 @@ void LCD::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void LCD::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (!m_draggingTempo)
     {
@@ -313,7 +311,7 @@ void LCD::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 void LCD::pointerScrollEvent(const CZPointerScrollEvent &e)
 {
-    Canvas::pointerScrollEvent(e);
+    AKCanvas::pointerScrollEvent(e);
 
     if (fieldAt(pointerPos().x()) != Field::Tempo || !e.hasY || e.axes.y() == 0.f)
         return;
@@ -324,7 +322,7 @@ void LCD::pointerScrollEvent(const CZPointerScrollEvent &e)
 
 /* ------------------------------------------ Varispeed ------------------------------------------ */
 
-VarispeedControl::VarispeedControl(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+VarispeedControl::VarispeedControl(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     layout().setWidth(76.f);
     layout().setHeight(PlateHeight);
@@ -379,7 +377,7 @@ void VarispeedControl::showMenu(const CZInputEvent *event)
 
 void VarispeedControl::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
     Project &p { m_session.project };
 
     if (e.button == BTN_RIGHT && e.pressed)
@@ -428,7 +426,7 @@ void VarispeedControl::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void VarispeedControl::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (!m_pressed)
         return;
@@ -519,7 +517,7 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     m_master.layout().setHeight(20.f);
     m_master.layout().setFlexShrink(1.f);
 
-    m_line.setInputRegion(&NoInput);
+    m_line.setPassive();
     m_line.layout().setPositionType(YGPositionTypeAbsolute);
     m_line.layout().setPosition(YGEdgeLeft, 0.f);
     m_line.layout().setPosition(YGEdgeBottom, 0.f);

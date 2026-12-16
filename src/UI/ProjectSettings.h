@@ -3,7 +3,7 @@
 
 #include <UI/PluginWindows.h>
 #include <UI/Session.h>
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <CZ/Marco/Roles/MMenu.h>
 #include <UI/MenuGuard.h>
 #include <CZ/Core/CZTimer.h>
@@ -28,7 +28,7 @@ namespace LV
  * The sample rate converts the project (see Project::setSampleRate()); Playback Volume is the
  * Stereo Out's fader.
  */
-class ProjectSettingsView final : public Canvas
+class ProjectSettingsView final : public CZ::AKCanvas
 {
 public:
     enum class Pane { General, SmartTempo, Metronome, Audio };

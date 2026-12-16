@@ -23,7 +23,7 @@ static constexpr float Pad { 14.f };
 // The kit as Logic lists it, top to bottom
 static constexpr KitPiece PieceOrder[] { KitPiece::Cymbals, KitPiece::HiHat, KitPiece::Ride, KitPiece::KickSnare, KitPiece::Toms };
 
-DrummerEditor::DrummerEditor(Session &s, AKNode *parent) noexcept : Canvas(parent), session(s)
+DrummerEditor::DrummerEditor(Session &s, AKNode *parent) noexcept : AKCanvas(parent), session(s)
 {
     layout().setFlex(1.f);
     layout().setMinHeight(0.f);
@@ -461,7 +461,7 @@ void DrummerEditor::dragTo(const SkPoint &pt) noexcept
 
 void DrummerEditor::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -522,7 +522,7 @@ void DrummerEditor::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void DrummerEditor::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_drag != Part::None)
         dragTo(pointerPos());
@@ -530,7 +530,7 @@ void DrummerEditor::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 void DrummerEditor::pointerScrollEvent(const CZPointerScrollEvent &e)
 {
-    Canvas::pointerScrollEvent(e);
+    AKCanvas::pointerScrollEvent(e);
     const float speed { e.source == CZPointerScrollEvent::Wheel || e.source == CZPointerScrollEvent::WheelLegacy ? 4.f : 1.5f };
     const float d { (e.hasX ? e.axes.x() : 0.f) + (e.hasY ? e.axes.y() : 0.f) };
     m_scrollX = std::max(0.f, m_scrollX + d * speed);

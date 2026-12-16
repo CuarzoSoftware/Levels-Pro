@@ -86,7 +86,7 @@ void ShowGlobalTracksMenu(Session &s, const CZInputEvent *event)
 
 /* ------------------------------------------ Headers ------------------------------------------ */
 
-GlobalHeaders::GlobalHeaders(Session &s, AKNode *parent) noexcept : Canvas(parent), m_session(s)
+GlobalHeaders::GlobalHeaders(Session &s, AKNode *parent) noexcept : AKCanvas(parent), m_session(s)
 {
     layout().setFlexShrink(0.f);
     s.project.onChanged.subscribe(this, [this](uint32_t changes){
@@ -159,7 +159,7 @@ void GlobalHeaders::draw(SkCanvas &c, const SkSize &s)
 
 void GlobalHeaders::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (!e.pressed)
         return;
@@ -198,7 +198,7 @@ void GlobalHeaders::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 /* ------------------------------------------- Lanes ------------------------------------------- */
 
-GlobalLanes::GlobalLanes(Session &s, AKNode *parent) noexcept : Canvas(parent), m_session(s)
+GlobalLanes::GlobalLanes(Session &s, AKNode *parent) noexcept : AKCanvas(parent), m_session(s)
 {
     layout().setFlexShrink(0.f);
     s.project.onChanged.subscribe(this, [this](uint32_t changes){
@@ -509,7 +509,7 @@ int64_t GlobalLanes::sectionDrop(float x) const noexcept
 
 void GlobalLanes::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
     Project &p { m_session.project };
 
     if (!e.pressed)
@@ -831,7 +831,7 @@ void GlobalLanes::tempoPress(const CZPointerButtonEvent &e, const SkPoint &pt, c
 
 void GlobalLanes::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_drag == Drag::None)
         return;

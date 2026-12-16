@@ -1,3 +1,5 @@
+#include <CZ/Core/Events/CZPointerPinchBeginEvent.h>
+#include <CZ/Core/Events/CZPointerPinchUpdateEvent.h>
 #include <CZ/Marco/Roles/MHelpTag.h>
 #include <UI/QuickHelp.h>
 #include <CZ/skia/core/SkBitmap.h>
@@ -26,26 +28,25 @@ namespace LV
 
 using namespace Theme;
 
-static const SkRegion NoInput;
 
 static void StyleText(AKText &text, float size, SkColor color, Weight weight = Weight::Regular) noexcept
 {
     text.setFontSize(size);
     text.setTextColor(CZAdaptiveColor(color));
     text.setFontStyle(SkFontStyle(int(weight), SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
-    text.setInputRegion(&NoInput);
+    text.setPassive();
 }
 
 /* ------------------------------------------ ResizeGrip ----------------------------------------- */
 
-ResizeGrip::ResizeGrip(AKNode *parent) noexcept : Canvas(parent)
+ResizeGrip::ResizeGrip(AKNode *parent) noexcept : AKCanvas(parent)
 {
     setCursor(CZCursorShape::ResizeRow);
 }
 
 void ResizeGrip::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -74,7 +75,7 @@ void ResizeGrip::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void ResizeGrip::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_dragging && onDrag)
         onDrag(AKApp::Get()->pointer().pos().y() - m_startY);
@@ -83,7 +84,7 @@ void ResizeGrip::pointerMoveEvent(const CZPointerMoveEvent &e)
 /* ------------------------------------------ StackArrow ----------------------------------------- */
 
 StackArrow::StackArrow(Session &session, uint64_t trackId, AKNode *parent) noexcept :
-    Canvas(parent), m_session(session), m_id(trackId)
+    AKCanvas(parent), m_session(session), m_id(trackId)
 {
     layout().setFlexShrink(0.f);
     layout().setHeightPercent(100.f);
@@ -109,7 +110,10 @@ void StackArrow::sync() noexcept
     if (layout().width().value != width)
         layout().setWidth(width);
 
-    setInputRegion(t && p.stackMain(*t) ? nullptr : &NoInput);
+    if (t && p.stackMain(*t))
+        setInputRegion(nullptr);
+    else
+        setPassive();
     redraw();
 }
 
@@ -153,7 +157,7 @@ void StackArrow::draw(SkCanvas &c, const SkSize &s)
 
 void StackArrow::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (!e.pressed || e.button != BTN_LEFT)
         return;
@@ -165,7 +169,7 @@ void StackArrow::pointerButtonEvent(const CZPointerButtonEvent &e)
 
     const bool open { !t->stackOpen };
     const uint64_t id { m_id };
-    const bool all { Canvas::Alt() };
+    const bool all { AKCanvas::Alt() };
     Session *s { &m_session };
     // Later: the headers are rebuilt (this one too)
     m_session.later([s, id, open, all]{ s->project.setStackOpen(id, open, all); });
@@ -187,7 +191,7 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     m_numberBox.layout().setWidth(24.f);
     m_numberBox.layout().setFlexShrink(0.f);
     m_numberBox.layout().setJustifyContent(YGJustifyCenter);
-    m_numberBox.setInputRegion(&NoInput);
+    m_numberBox.setPassive();
     StyleText(m_number, 11.f, Text);
 
     m_icon.layout().setWidth(40.f);
@@ -257,7 +261,7 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
 
         std::vector<uint64_t> ids { m_id };
 
-        if (Canvas::Shift())
+        if (AKCanvas::Shift())
         {
             ids.clear();
 
@@ -271,7 +275,7 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
     QuickHelp::Set(&m_flex, "Track Flex", "Turns Flex on or off for the track: its audio is stretched with the Flex mode beside its name (or its notes' "
                                           "pitch edited, with Flex Pitch). Shift-click: every audio track.");
 
-    m_separator.setInputRegion(&NoInput);
+    m_separator.setPassive();
     m_separator.layout().setPositionType(YGPositionTypeAbsolute);
     m_separator.layout().setPosition(YGEdgeLeft, 0.f);
     m_separator.layout().setPosition(YGEdgeBottom, 0.f);
@@ -307,7 +311,7 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
         if (const Track *t { m_session.project.track(m_id) })
             m_gripStartHeight = t->height;
     };
-    m_grip.onDrag = [this](float dy){ m_session.project.setTrackHeight(m_id, m_gripStartHeight + dy, Canvas::Shift()); };
+    m_grip.onDrag = [this](float dy){ m_session.project.setTrackHeight(m_id, m_gripStartHeight + dy, AKCanvas::Shift()); };
     m_grip.onDoubleClick = [this]{
         Project &p { m_session.project };
 
@@ -336,12 +340,12 @@ TrackHeader::TrackHeader(Session &session, uint64_t trackId, AKNode *parent) noe
             return;
 
         // Option-click: only this track (as in Logic)
-        if (Canvas::Alt())
+        if (AKCanvas::Alt())
             for (const uint64_t other : p.recordEnabledTracks())
                 if (other != m_id)
                     p.setTrackRecordEnabled(other, false);
 
-        p.setTrackRecordEnabled(m_id, Canvas::Alt() ? true : !t->recordEnabled);
+        p.setTrackRecordEnabled(m_id, AKCanvas::Alt() ? true : !t->recordEnabled);
     });
 
     m_monitor.onClick.subscribe(this, [this]{
@@ -504,13 +508,13 @@ void TrackHeader::pointerButtonEvent(const CZPointerButtonEvent &e)
     }
 
     // Shift: the tracks from the selected one to this one; ⌃: this one in or out of the selection
-    if (e.button == BTN_LEFT && Canvas::Shift())
+    if (e.button == BTN_LEFT && AKCanvas::Shift())
     {
         m_session.project.selectTrackRange(m_id);
         return;
     }
 
-    if (e.button == BTN_LEFT && Canvas::Ctrl())
+    if (e.button == BTN_LEFT && AKCanvas::Ctrl())
     {
         m_session.project.toggleTrackSelected(m_id);
         return;
@@ -582,7 +586,7 @@ void TrackHeader::pointerMoveEvent(const CZPointerMoveEvent &e)
 
 /* -------------------------------------------- Ruler -------------------------------------------- */
 
-Ruler::Ruler(Session &session, AKNode *parent) noexcept : Canvas(parent), m_session(session)
+Ruler::Ruler(Session &session, AKNode *parent) noexcept : AKCanvas(parent), m_session(session)
 {
     QuickHelp::SetDynamic(this, [this]() -> HelpText {
         if (pointerPos().y() < RulerUpperHeight)
@@ -671,7 +675,7 @@ void Ruler::draw(SkCanvas &c, const SkSize &s)
 
 void Ruler::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.pressed)
         m_session.onGrab.notify();
@@ -727,7 +731,7 @@ void Ruler::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void Ruler::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
     const SkPoint p { pointerPos() };
     Project &project { m_session.project };
     const auto &st { project.state() };
@@ -813,10 +817,9 @@ static void DrawLoopPointer(SkCanvas &c, float size)
     c.drawCircle(center.x() + radius * std::cos(start), center.y() + radius * std::sin(start), 0.9f, dot);
 }
 
-Workspace::Overlay::Overlay(Workspace &workspace) noexcept : Canvas(&workspace), workspace(workspace)
+Workspace::Overlay::Overlay(Workspace &workspace) noexcept : AKCanvas(&workspace), workspace(workspace)
 {
-    static const SkRegion noInput;
-    setInputRegion(&noInput); // The workspace gets the pointer
+    setPassive(); // The workspace gets the pointer
     layout().setPositionType(YGPositionTypeAbsolute);
     layout().setPosition(YGEdgeLeft, 0.f);
     layout().setPosition(YGEdgeTop, 0.f);
@@ -2162,7 +2165,7 @@ void Workspace::showLoopPointer(bool show) noexcept
 /* ----------------------------------------- GrooveStrip ----------------------------------------- */
 
 GrooveStrip::GrooveStrip(Session &session, uint64_t trackId, AKNode *parent) noexcept :
-    Canvas(parent), m_session(session), m_id(trackId)
+    AKCanvas(parent), m_session(session), m_id(trackId)
 {
     layout().setPositionType(YGPositionTypeAbsolute);
     layout().setPosition(YGEdgeLeft, 0.f);
@@ -2259,7 +2262,7 @@ void GrooveStrip::draw(SkCanvas &c, const SkSize &s)
 
 void GrooveStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (!e.pressed || e.button != BTN_LEFT)
         return;
@@ -2282,14 +2285,14 @@ void GrooveStrip::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void GrooveStrip::pointerEnterEvent(const CZPointerEnterEvent &e)
 {
-    Canvas::pointerEnterEvent(e);
+    AKCanvas::pointerEnterEvent(e);
     m_hover = true;
     redraw();
 }
 
 void GrooveStrip::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
-    Canvas::pointerLeaveEvent(e);
+    AKCanvas::pointerLeaveEvent(e);
     m_hover = false;
     redraw();
 }
@@ -2297,7 +2300,7 @@ void GrooveStrip::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 /* ------------------------------------------ ToolButton ----------------------------------------- */
 
 ToolButton::ToolButton(Session &session, ToolSlot slot, AKNode *parent) noexcept :
-    Canvas(parent), m_session(session), m_slot(slot)
+    AKCanvas(parent), m_session(session), m_slot(slot)
 {
     layout().setWidth(38.f);
     layout().setHeight(20.f);
@@ -2339,7 +2342,7 @@ void ToolButton::draw(SkCanvas &c, const SkSize &s)
 
 void ToolButton::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (!e.pressed || e.button != BTN_LEFT)
         return;
@@ -2350,23 +2353,23 @@ void ToolButton::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void ToolButton::pointerEnterEvent(const CZPointerEnterEvent &e)
 {
-    Canvas::pointerEnterEvent(e);
+    AKCanvas::pointerEnterEvent(e);
     m_hover = true;
     redraw();
 }
 
 void ToolButton::pointerLeaveEvent(const CZPointerLeaveEvent &e)
 {
-    Canvas::pointerLeaveEvent(e);
+    AKCanvas::pointerLeaveEvent(e);
     m_hover = false;
     redraw();
 }
 
 /* ---------------------------------------- PlayheadMarker --------------------------------------- */
 
-PlayheadMarker::PlayheadMarker(AKNode *parent) noexcept : Canvas(parent)
+PlayheadMarker::PlayheadMarker(AKNode *parent) noexcept : AKCanvas(parent)
 {
-    setInputRegion(&NoInput);
+    setPassive();
     layout().setPositionType(YGPositionTypeAbsolute);
     layout().setPosition(YGEdgeTop, 0.f);
     layout().setWidth(Width);
@@ -2416,7 +2419,7 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     m_bar.layout().setGap(YGGutterColumn, 6.f);
     m_barSpacer.layout().setFlex(1.f);
     m_headersParked.setVisible(false);
-    m_barSpacer.setInputRegion(&NoInput);
+    m_barSpacer.setPassive();
     StyleText(m_zoomLabel, 11.5f, TextSecondary);
 
     // Show/Hide Automation (A), like the button in Logic's Tracks area menu bar
@@ -2621,15 +2624,6 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
         m_regionName.editor.selectAll();
         m_regionName.focus();
     };
-
-    m_pinch.onBegin.subscribe(this, [this]{
-        if (pointerInside())
-            stopGliding();
-    });
-    m_pinch.onUpdate.subscribe(this, [this](double factor){
-        if (pointerInside())
-            m_session.setZoom(m_session.pxPerSecond * factor, pointerX());
-    });
 
     QuickHelp::Set(&m_autoButton, "Show/Hide Automation", "Shows the tracks' automation: curves on their lanes, a mode and a parameter in each header. (A)");
     QuickHelp::Set(&m_snap, "Snap", "When on, regions and the playhead snap to the grid: bars, beats or divisions, depending on the zoom. Hold Control while dragging to move freely. (⌃G)");
@@ -3218,6 +3212,34 @@ void TracksArea::glide() noexcept
         m_glider.pause();
 }
 
+bool TracksArea::event(const CZEvent &e) noexcept
+{
+    switch (e.type())
+    {
+    case CZEvent::Type::PointerPinchBegin:
+        // More fingers are the desktop's gestures
+        m_pinchScale = static_cast<const CZPointerPinchBeginEvent&>(e).fingers == 2 && pointerInside() ? 1.0 : 0.0;
+
+        if (m_pinchScale > 0.0)
+            stopGliding();
+
+        return true;
+    case CZEvent::Type::PointerPinchUpdate:
+        if (const double scale { static_cast<const CZPointerPinchUpdateEvent&>(e).scale }; m_pinchScale > 0.0 && scale > 0.0)
+        {
+            m_session.setZoom(m_session.pxPerSecond * scale / m_pinchScale, pointerX());
+            m_pinchScale = scale;
+        }
+
+        return true;
+    case CZEvent::Type::PointerPinchEnd:
+        m_pinchScale = 0.0;
+        return true;
+    default:
+        return AKContainer::event(e);
+    }
+}
+
 void TracksArea::pointerScrollEvent(const CZPointerScrollEvent &e)
 {
     AKContainer::pointerScrollEvent(e);
@@ -3227,7 +3249,7 @@ void TracksArea::pointerScrollEvent(const CZPointerScrollEvent &e)
     const double dx { e.hasX ? double(e.axes.x()) * speed : 0.0 }, dy { e.hasY ? double(e.axes.y()) * speed : 0.0 };
 
     // Ctrl: scrolling vertically makes every track taller or shorter, horizontally zooms around the pointer
-    if (Canvas::Ctrl())
+    if (AKCanvas::Ctrl())
     {
         stopGliding();
 
@@ -3240,7 +3262,7 @@ void TracksArea::pointerScrollEvent(const CZPointerScrollEvent &e)
     }
 
     // Alt: a mouse wheel zooms around the pointer
-    if (wheel && Canvas::Alt())
+    if (wheel && AKCanvas::Alt())
     {
         stopGliding();
 
@@ -3251,7 +3273,7 @@ void TracksArea::pointerScrollEvent(const CZPointerScrollEvent &e)
     }
 
     // Shift: a mouse wheel scrolls along the timeline
-    if (wheel && Canvas::Shift() && !e.hasX)
+    if (wheel && AKCanvas::Shift() && !e.hasX)
     {
         if (dy != 0.0 && m_session.playing())
             m_session.setCatch(false, false);

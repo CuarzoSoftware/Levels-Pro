@@ -78,7 +78,7 @@ private:
 
 /// The rows of the plug-in picker: name on the left, vendor on the right. Drawn and scrolled by
 /// itself (hundreds of plug-ins are common: a node for each would be a waste).
-class PickerList final : public Canvas
+class PickerList final : public CZ::AKCanvas
 {
 public:
     static constexpr float RowHeight { 26.f };
@@ -137,7 +137,7 @@ private:
 
 /// The parameters of a plug-in or an instrument as rows of sliders: name, slider, value. Like the
 /// picker's list, one node draws and scrolls them all.
-class ParamList final : public Canvas
+class ParamList final : public CZ::AKCanvas
 {
 public:
     static constexpr float RowHeight { 26.f }, HeaderHeight { 28.f };

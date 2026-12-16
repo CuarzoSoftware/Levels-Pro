@@ -1,7 +1,7 @@
 #ifndef LV_PLATE_H
 #define LV_PLATE_H
 
-#include <UI/Widgets/Canvas.h>
+#include <CZ/AK/Nodes/AKCanvas.h>
 #include <CZ/AK/Nodes/AKRoundSolidColor.h>
 #include <CZ/AK/Nodes/AKText.h>
 #include <functional>
@@ -14,7 +14,7 @@ namespace LV
  * @brief A small drawing (an icon, a knob) in a node of its own, baked: drawn again only when
  *        setDraw() gives it another drawing. It takes no input (its owner handles the pointer).
  */
-class Icon final : public Canvas
+class Icon final : public CZ::AKCanvas
 {
 public:
     using Draw = std::function<void(SkCanvas &c, const SkSize &size)>;
@@ -49,7 +49,6 @@ public:
     Icon &left() noexcept { return m_left; }
     Icon &right() noexcept { return m_right; }
 
-    SkPoint pointerPos() const noexcept { return PointerPos(*this); }
     SkSize size() const noexcept { return SkSize::Make(worldRect().width(), worldRect().height()); }
 
 private:

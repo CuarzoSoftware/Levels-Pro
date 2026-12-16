@@ -28,13 +28,13 @@ namespace LV
 
 enum Mods { None = 0, Cmd = 1, ShiftKey = 2, AltKey = 4 };
 
-static const std::vector<FileDialog::Filter> ProjectFilters { { "Levels Pro Projects", { "*.levels" } } };
-static const std::vector<FileDialog::Filter> AudioFilters {
-    { "Audio Files", { "*.wav", "*.wave", "*.aif", "*.aiff", "*.aifc", "*.flac", "*.mp3", "*.ogg", "*.oga", "*.opus", "*.m4a", "*.aac", "*.wma", "*.caf" } },
-    { "All Files", { "*" } } };
-static const std::vector<FileDialog::Filter> MidiFilters {
-    { "MIDI Files", { "*.mid", "*.midi", "*.smf", "*.kar" } },
-    { "All Files", { "*" } } };
+static const std::vector<MFileChooser::Filter> ProjectFilters { { "Levels Pro Projects", { "*.levels" }, {} } };
+static const std::vector<MFileChooser::Filter> AudioFilters {
+    { "Audio Files", { "*.wav", "*.wave", "*.aif", "*.aiff", "*.aifc", "*.flac", "*.mp3", "*.ogg", "*.oga", "*.opus", "*.m4a", "*.aac", "*.wma", "*.caf" }, {} },
+    { "All Files", { "*" }, {} } };
+static const std::vector<MFileChooser::Filter> MidiFilters {
+    { "MIDI Files", { "*.mid", "*.midi", "*.smf", "*.kar" }, {} },
+    { "All Files", { "*" }, {} } };
 
 static bool IsMidiFile(const fs::path &path)
 {
@@ -45,7 +45,7 @@ static bool IsMidiFile(const fs::path &path)
 
 /* ------------------------------------------- Splitter ------------------------------------------ */
 
-Splitter::Splitter(AKNode *parent) noexcept : Canvas(parent)
+Splitter::Splitter(AKNode *parent) noexcept : AKCanvas(parent)
 {
     layout().setHeight(7.f);
     layout().setFlexShrink(0.f);
@@ -65,7 +65,7 @@ void Splitter::draw(SkCanvas &c, const SkSize &size)
 
 void Splitter::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
-    Canvas::pointerButtonEvent(e);
+    AKCanvas::pointerButtonEvent(e);
 
     if (e.button != BTN_LEFT)
         return;
@@ -84,7 +84,7 @@ void Splitter::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 void Splitter::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
-    Canvas::pointerMoveEvent(e);
+    AKCanvas::pointerMoveEvent(e);
 
     if (m_dragging && onDrag)
         onDrag(AKApp::Get()->pointer().pos().y() - m_startY);
@@ -167,10 +167,9 @@ MainWindow::MainWindow() noexcept :
     m_titleRight.layout().setWidth(3 * AKTheme::WindowButtonSize.width() + 2 * AKTheme::WindowButtonGap);
 
     // The title and the spaces around it take no input: a drag anywhere on the bar moves the window
-    static const SkRegion NoTitleInput;
-    m_titleBox.setInputRegion(&NoTitleInput);
-    m_title.setInputRegion(&NoTitleInput);
-    m_titleRight.setInputRegion(&NoTitleInput);
+    m_titleBox.setPassive();
+    m_title.setPassive();
+    m_titleRight.setPassive();
 
     m_main.layout().setFlex(1.f);
     m_main.layout().setMinHeight(0.f);
@@ -294,10 +293,6 @@ MainWindow::MainWindow() noexcept :
 
         if (m_quickHelpShown)
             m_inspector.setHelp(QuickHelp::UnderPointer());
-
-        // Once mapped, the window is exported for the file chooser (a child of it)
-        if (mapped())
-            m_export.exportSurface(wlSurface());
 
         // The keyboard is the window's whenever no text field has it
         if (!scene().keyboardFocus())
@@ -1114,7 +1109,7 @@ void MainWindow::shortcut(const CZKeyboardKeyEvent &e)
     else if (code == KEY_KPENTER)
         code = KEY_ENTER;
 
-    const bool ctrl { Canvas::Ctrl() }, shift { Canvas::Shift() }, alt { Canvas::Alt() };
+    const bool ctrl { AKCanvas::Ctrl() }, shift { AKCanvas::Shift() }, alt { AKCanvas::Alt() };
 
     // The Tool menu is open: its keys choose a tool (if the keyboard stayed with the window)
     if (m_menu.mapped() && m_menu.onKey && m_menu.onKey(code, shift))
@@ -2365,8 +2360,7 @@ void MainWindow::newProject()
 
 void MainWindow::chooseProject()
 {
-    m_fileDialog.parentWindow = m_export.parentWindow();
-    m_fileDialog.open("Open Project", "Open", ProjectFilters, false, [this](const std::vector<fs::path> &files){
+    m_fileChooser.open(this, { .title = "Open Project", .acceptLabel = "Open", .filters = ProjectFilters }, [this](const std::vector<fs::path> &files, size_t){
         if (!files.empty())
             openProject(files.front());
     });
@@ -2487,8 +2481,7 @@ void MainWindow::save(std::function<void()> then)
 
 void MainWindow::saveAs(std::function<void()> then)
 {
-    m_fileDialog.parentWindow = m_export.parentWindow();
-    m_fileDialog.save("Save Project", session.project.name(), ProjectFilters, [this, then](const std::vector<fs::path> &files){
+    m_fileChooser.save(this, { .title = "Save Project", .acceptLabel = "Save", .filters = ProjectFilters, .name = session.project.name() }, [this, then](const std::vector<fs::path> &files, size_t){
         if (files.empty())
             return;
 
@@ -2524,8 +2517,7 @@ void MainWindow::saveAs(std::function<void()> then)
 
 void MainWindow::chooseImport()
 {
-    m_fileDialog.parentWindow = m_export.parentWindow();
-    m_fileDialog.open("Import Audio File", "Import", AudioFilters, true, [this](const std::vector<fs::path> &files){
+    m_fileChooser.open(this, { .title = "Import Audio File", .acceptLabel = "Import", .filters = AudioFilters, .multiple = true }, [this](const std::vector<fs::path> &files, size_t){
         auto audio { files };
         importMidiFiles(audio, session.playhead());
 
@@ -2542,8 +2534,7 @@ void MainWindow::chooseImport()
 
 void MainWindow::chooseMidiImport()
 {
-    m_fileDialog.parentWindow = m_export.parentWindow();
-    m_fileDialog.open("Import MIDI File", "Import", MidiFilters, true, [this](const std::vector<fs::path> &files){
+    m_fileChooser.open(this, { .title = "Import MIDI File", .acceptLabel = "Import", .filters = MidiFilters, .multiple = true }, [this](const std::vector<fs::path> &files, size_t){
         // Whatever the extension: a file chosen here is read as MIDI
         auto midi { files };
         importMidiFiles(midi, session.playhead(), true);
@@ -2656,8 +2647,7 @@ void MainWindow::bounce()
     if (end <= start)
         return;
 
-    m_fileDialog.parentWindow = m_export.parentWindow();
-    m_fileDialog.save("Bounce", p.name() + ".wav", { { "WAVE Audio", { "*.wav" } } }, [this, start, end](const std::vector<fs::path> &files){
+    m_fileChooser.save(this, { .title = "Bounce", .acceptLabel = "Save", .filters = { { "WAVE Audio", { "*.wav" }, {} } }, .folder = p.path().empty() ? fs::path() : p.path().parent_path() / Project::BouncesFolder, .name = p.name() + ".wav" }, [this, start, end](const std::vector<fs::path> &files, size_t){
         if (files.empty())
             return;
 
@@ -2685,7 +2675,7 @@ void MainWindow::bounce()
             if (!result->ok)
                 alert("The project couldn’t be bounced.", result->error);
         });
-    }, p.path().empty() ? fs::path() : p.path().parent_path() / Project::BouncesFolder); // The project's Bounces folder
+    }); // The project's Bounces folder
 }
 
 /* ------------------------------------------- Plug-ins ------------------------------------------ */
@@ -2855,7 +2845,7 @@ static std::vector<fs::path> ParseUriList(const std::string &list)
         if (line.empty() || line.front() == '#')
             continue;
 
-        if (auto path { UriToPath(line) }; !path.empty())
+        if (auto path { MFileChooser::UriToPath(line) }; !path.empty())
             files.emplace_back(std::move(path));
     }
 
