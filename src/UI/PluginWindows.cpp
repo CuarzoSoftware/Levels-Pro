@@ -617,8 +617,8 @@ PluginWindow::PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) 
     }
 
     m_prev.layout().setMargin(YGEdgeLeft, 10.f);
-    m_prev.setJoin(true, false);
-    m_next.setJoin(false, true);
+    m_prev.setJoin(false, true);
+    m_next.setJoin(true, false);
     m_prev.onClick.subscribe(this, [this]{ stepSetting(-1); });
     m_next.onClick.subscribe(this, [this]{ stepSetting(1); });
     m_setting.layout().setWidth(160.f);

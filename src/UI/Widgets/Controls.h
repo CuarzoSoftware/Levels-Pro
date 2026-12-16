@@ -41,7 +41,7 @@ public:
     void setRadius(float radius) noexcept { m_radius = radius; updateRadius(); }
     void setFont(float size, Theme::Weight weight) noexcept;
 
-    /// Which corners are rounded (pairs of joined buttons round only their outer ones).
+    /// Sides joined to another button: their corners are square (a pair rounds only its outer ones).
     void setJoin(bool left, bool right) noexcept { m_joinLeft = left; m_joinRight = right; updateRadius(); }
 
     CZ::CZSignal<> onClick;
