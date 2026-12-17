@@ -119,7 +119,8 @@ const clap_host_params_t Params {
     .request_flush = [](const clap_host_t *) {} // The engine always processes: events are never left waiting
 };
 
-const clap_host_state_t State { .mark_dirty = [](const clap_host_t *) {} };
+// Its state changed in a way the parameters don't tell (the project then asks to be saved)
+const clap_host_state_t State { .mark_dirty = [](const clap_host_t *host) { Self(host)->stateChanged.store(true); } };
 // Called while it's being activated (the only time CLAP lets it change): read again right after
 const clap_host_latency_t Latency { .changed = [](const clap_host_t *host) { Self(host)->latencyChanged.store(true); } };
 
@@ -734,7 +735,9 @@ bool PluginInstance::loadState(const std::vector<uint8_t> &state)
         return int64_t(n);
     };
 
-    return m_stateExt->load(m_plugin, &stream);
+    const bool loaded { m_stateExt->load(m_plugin, &stream) };
+    stateChanged.store(false); // Some plug-ins mark it while it's loaded: it's what the project has
+    return loaded;
 }
 
 const void *PluginInstance::extension(const char *id) const noexcept

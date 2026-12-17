@@ -1252,6 +1252,10 @@ void Session::controlChanged(uint64_t trackId, const AutoTarget &target, float v
     if (!t)
         return;
 
+    // A plug-in's parameter isn't in the model, but it's saved with the project
+    if (target.kind == AutoTarget::Kind::Plugin)
+        project.markDirty();
+
     // Not held (a click, the wheel, a switch): it's chosen as it's changed
     if (!pass(trackId, target))
         autoselect(*t, target);
@@ -1555,6 +1559,10 @@ void Session::drainPluginEdits() noexcept
 
             m_edits.clear();
             source->takeEdits(m_edits);
+
+            // A value set in its interface, or a state it says changed: saved with the project
+            if (source->takeStateChanged() || std::any_of(m_edits.begin(), m_edits.end(), [](const auto &e){ return e.type == ParamSource::Edit::Value; }))
+                project.markDirty();
 
             for (const auto &e : m_edits)
             {

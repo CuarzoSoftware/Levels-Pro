@@ -1528,6 +1528,9 @@ public:
     std::string name() const;
     bool dirty() const noexcept { return m_dirty; }
 
+    /// Something that isn't in the model changed (a plug-in's parameter or state): saving it is asked for.
+    void markDirty() noexcept;
+
     /**
      * @brief Writes the project file at @p path, inside its project folder (the folder @p path is
      *        in), like Logic's: the audio it uses goes in the folder's Audio Files (copied from

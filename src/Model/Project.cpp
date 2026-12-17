@@ -3647,6 +3647,15 @@ std::string Project::name() const
     return m_path.empty() ? "Untitled" : m_path.stem().string();
 }
 
+void Project::markDirty() noexcept
+{
+    if (m_dirty)
+        return;
+
+    m_dirty = true;
+    onChanged.notify(Meta);
+}
+
 void Project::changed(uint32_t changes) noexcept
 {
     // Drummer regions follow their settings, length, place and the signature

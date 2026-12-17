@@ -90,6 +90,9 @@ public:
 
     /// Main thread: the edits the plug-in reported since the last call, appended to @p out.
     virtual void takeEdits(std::vector<Edit> &) {}
+
+    /// Main thread: whether the plug-in said its state changed since the last call (CLAP's state.mark_dirty).
+    virtual bool takeStateChanged() noexcept { return false; }
 };
 
 /// The plug-ins in a .clap file. Loads it in this process: a broken one can take the process down
@@ -148,6 +151,7 @@ public:
     void setParam(size_t index, double value) noexcept override;
     void automateParam(size_t index, uint32_t id, void *cookie, double value) noexcept override;
     void takeEdits(std::vector<Edit> &out) override;
+    bool takeStateChanged() noexcept override { return stateChanged.exchange(false); }
 
     /// Whether it has a note input (an instrument).
     bool takesNotes() const noexcept { return m_noteInput; }
@@ -195,6 +199,7 @@ public:
 
     /* Used by the host callbacks */
     std::atomic<bool> callbackRequested { false }, rescanRequested { false }, restartRequested { false }, latencyChanged { false };
+    std::atomic<bool> stateChanged { false }; ///< state.mark_dirty (see takeStateChanged())
 
 private:
     PluginInstance() = default;
