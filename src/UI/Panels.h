@@ -76,11 +76,11 @@ private:
         /// A row of the right column.
         struct Entry
         {
-            std::string name, detail;   ///< Its name, and what's after it (a drummer's genre)
-            std::function<void()> run;  ///< Clicked
+            std::string name {}, detail {}; ///< Its name, and what's after it (a drummer's genre)
+            std::function<void()> run {};   ///< Clicked
             bool chosen { false };      ///< What the track (or region) has
-            std::string drummer;        ///< A drummer: it can be dragged
-            std::filesystem::path file; ///< The user's: Delete deletes it
+            std::string drummer {};     ///< A drummer: it can be dragged
+            std::filesystem::path file {}; ///< The user's: Delete deletes it
             bool header { false };      ///< A title between groups ("User Presets")
         };
 

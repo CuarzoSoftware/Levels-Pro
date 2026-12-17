@@ -448,7 +448,6 @@ private:
     std::unordered_map<ChannelParams*, Level> m_levels;
     uint64_t m_lastTickUs { 0 };
     int m_projectRate { 0 }; // The project's sample rate the last time it changed (see the constructor)
-    bool m_wasPlaying { false };
     bool m_bouncing { false };
 };
 

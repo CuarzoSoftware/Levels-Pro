@@ -636,7 +636,7 @@ void MainWindow::addCommands()
     }, canArm);
     setChecked("input-monitoring", [&p]{ const Track *t { p.selectedTrack() }; return t && t->inputMonitoring; });
     // Not in the menus: the bar has its own, in the menu with the app's name (see HNClient::onSettings)
-    m_commands.add("about", "About Levels Pro…", "", [this]{ later([this]{ MApp::Get()->showAbout(); }); });
+    m_commands.add("about", "About Levels Pro…", "", [this]{ later([]{ MApp::Get()->showAbout(); }); });
     m_commands.add("settings", "Settings…", "⌃,", [this]{ openSettings(SettingsView::Pane::Audio); });
     m_commands.add("project-settings", "Project Settings…", "⌥P", [this]{ openProjectSettings(ProjectSettingsView::Pane::General); });
     m_commands.add("audio-settings", "Audio Settings…", "", [this]{ openSettings(SettingsView::Pane::Audio); });

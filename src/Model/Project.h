@@ -904,16 +904,16 @@ public:
     struct Recording
     {
         uint64_t trackId { 0 };
-        std::shared_ptr<const Source> source;
+        std::shared_ptr<const Source> source {};
         int64_t position { 0 };
         bool midi { false };
-        std::vector<Note> notes; ///< MIDI: ticks from the region's start
+        std::vector<Note> notes {}; ///< MIDI: ticks from the region's start
         int64_t length { 0 };    ///< MIDI: the region's
 
         /// Audio recorded in cycle mode: each pass (a piece of the source, where it plays). Empty:
         /// the whole source at @p position.
         struct Pass { int64_t position, offset, length; };
-        std::vector<Pass> passes;
+        std::vector<Pass> passes {};
         /// Over audio regions already there (or with several passes): a take folder, each pass a
         /// take (Logic's Create Take Folders). Else what it covers is cut away.
         bool takeFolder { true };

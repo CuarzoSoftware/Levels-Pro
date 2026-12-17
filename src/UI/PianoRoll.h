@@ -43,7 +43,6 @@ private:
 
     PianoRoll &m_roll;
     Part m_dragging { Part::None };
-    int m_dragStart { 0 };
 };
 
 /**

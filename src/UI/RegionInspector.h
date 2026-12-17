@@ -46,14 +46,14 @@ private:
     {
         enum class Kind { Check, Number, Menu, More, Swatch } kind;
         std::string label;
-        std::function<int64_t(const Region &)> get;          ///< Its value (checks: 0 or 1; menus: the index)
-        std::function<void(Region &, int64_t)> set;
-        std::function<std::string(const Region &)> text;      ///< How the value reads
+        std::function<int64_t(const Region &)> get {};       ///< Its value (checks: 0 or 1; menus: the index)
+        std::function<void(Region &, int64_t)> set {};
+        std::function<std::string(const Region &)> text {};   ///< How the value reads
         int64_t min { 0 }, max { 0 }, reset { 0 };
         double perPoint { 1.0 };                               ///< Numbers: how much a point of dragging changes them
-        std::vector<std::string> items;                        ///< Menus
+        std::vector<std::string> items {};                     ///< Menus
         /// Set through the project (instead of set): the regions, the value, whether it's an undo step
-        std::function<void(const std::vector<uint64_t> &, int64_t, bool)> apply;
+        std::function<void(const std::vector<uint64_t> &, int64_t, bool)> apply {};
     };
 
     void rebuild() noexcept;

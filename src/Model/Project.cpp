@@ -138,7 +138,7 @@ void Project::retime(const TimeMap &before) noexcept
         m_state.cycleEnd = convert(m_state.cycleEnd);
     }
 
-    changed(Tempo | (moved ? Regions | Automation : 0) | (cycle ? Cycle : 0));
+    changed(Tempo | (moved ? Regions | Automation : 0) | (cycle ? uint32_t(Cycle) : 0u));
 }
 
 void Project::setSignature(int num, int den) noexcept
@@ -5188,7 +5188,7 @@ std::unique_ptr<MixSnapshot> Project::makeSnapshot(bool complete) const
 
     for (size_t i : order)
     {
-        const Track &aux { auxes[i] };
+        const Track &aux { auxes[i].get() };
         MixTrack mt { channel(aux) };
 
         if (aux.input.kind == Route::Bus)

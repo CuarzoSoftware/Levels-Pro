@@ -331,7 +331,7 @@ VarispeedControl::VarispeedControl(Session &session, AKNode *parent) noexcept : 
         if (changes & Project::Flex)
             redraw();
     });
-    QuickHelp::SetDynamic(this, [this]() -> HelpText {
+    QuickHelp::SetDynamic(this, []() -> HelpText {
         return { "Varispeed", "Plays the whole project faster or slower, from −50 % to +100 %. Click to turn it on or off; drag up or down to set "
                               "the speed (Shift: finer); double-click: back to 0. Right-click for its mode: Speed Only keeps the pitch, Varispeed "
                               "changes it with the speed, like a tape." };
@@ -590,7 +590,7 @@ ControlBar::ControlBar(Session &session, AKNode *parent) noexcept :
     m_forward.onClick.subscribe(this, [this, &project]{
         m_session.locate(project.barFrame(project.barAtFrame(m_session.playhead()) + 1));
     });
-    m_cycle.onClick.subscribe(this, [this, &project]{
+    m_cycle.onClick.subscribe(this, [&project]{
         const auto &st { project.state() };
 
         // Nothing set yet: the first four bars

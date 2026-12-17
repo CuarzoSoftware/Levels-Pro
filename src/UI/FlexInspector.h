@@ -34,9 +34,9 @@ private:
     {
         std::string label;
         bool check { false };                              ///< A checkbox (else a value; the first row: the mode's menu)
-        std::function<float(const FlexParams &)> get;
-        std::function<void(FlexParams &, float)> set;
-        std::function<std::string(float)> text;
+        std::function<float(const FlexParams &)> get {};
+        std::function<void(FlexParams &, float)> set {};
+        std::function<std::string(float)> text {};
         float min { 0.f }, max { 1.f }, reset { 0.f }, perPoint { 0.01f };
     };
 
