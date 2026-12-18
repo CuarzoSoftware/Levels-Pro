@@ -62,15 +62,21 @@ private:
  * @brief The Audio FX slots of a channel strip: a button per plug-in (blue; gray if bypassed), and
  *        an empty one below them to add another.
  *
- * Like Logic's, a plug-in's slot under the pointer shows a power button at its left (bypass) and
- * an arrow at its right (its menu, as a right click shows it). A click elsewhere on it opens its window,
- * a right click its menu; a click on the empty slot opens the plug-in picker.
+ * Like Logic's, a plug-in's slot under the pointer shows a power button at its left (bypass), an
+ * arrow at its right (its menu, as a right click shows it) and, in place of its name, faders: a
+ * click there opens its window, a right click its menu; a click on the empty slot opens the plug-in
+ * picker. Dragging a plug-in moves it (a blue line shows where it goes). With the pointer on the
+ * edge between two slots (or atop the first), a faint white line shows there: a click on it opens
+ * the picker to add one right there.
  */
 class InsertSlots final : public CZ::AKContainer
 {
 public:
     static constexpr float RowHeight { 17.f }, Gap { 2.f };
-    InsertSlots(Session &session, uint64_t trackId, CZ::AKNode *parent, float width = Theme::StripWidth - 10.f) noexcept;
+    /// @param placeholderText "Audio FX" in the empty slot while there are none (where no label
+    ///        column names the row: the Inspector).
+    InsertSlots(Session &session, uint64_t trackId, CZ::AKNode *parent, bool placeholderText,
+                float width = Theme::StripWidth - 10.f) noexcept;
 
     /// How many rows every strip shows, so they line up: one more than the channel with most plug-ins.
     static int Rows(Project &project) noexcept;
@@ -82,19 +88,32 @@ protected:
     void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
 
 private:
-    /// Where the pointer is on a plug-in's slot: its power button, its arrow or the rest.
-    enum class Part { None, Bypass, Replace, Body };
+    /// Where the pointer is on a plug-in's slot: its power button, its arrow or the rest, or on the
+    /// edge between two slots (Insert: the row is then the index a plug-in added there gets).
+    enum class Part { None, Bypass, Replace, Body, Insert };
     static constexpr float ButtonWidth { 15.f };
+    static constexpr float InsertReach { 3.f };   ///< How far from an edge between slots its line shows
+    static constexpr float DragDistance { 3.f };  ///< How far a pressed plug-in moves before it's dragged
     Part partAt(SkPoint p, int *row) const noexcept;
-    /// Shows the plug-ins (a SlotPlate each, and the empty one) and the hovered one's buttons.
+    /// Where a plug-in dragged to @p y goes: the index it's put before (past the end: last).
+    size_t dropIndexAt(float y) const noexcept;
+    /// Shows the plug-ins (a SlotPlate each, and the empty one), the hovered one's buttons and the
+    /// line: an insert point (faint white), or where a dragged plug-in goes (blue).
     void updateRows() noexcept;
+    void endDrag() noexcept;
     SkSize size() const noexcept { return SkSize::Make(worldRect().width(), worldRect().height()); }
 
     Session &m_session;
     uint64_t m_id;
     int m_hoverRow { -1 };
     Part m_hoverPart { Part::None };
+    uint64_t m_pressed { 0 };          ///< The plug-in pressed (dragged once it moves, opened if it doesn't)
+    SkPoint m_pressPos {};
+    bool m_dragging { false };
+    int m_line { -1 };                 ///< The edge a dragged plug-in goes to (an index into the slots), -1: none
+    bool m_placeholderText;
     std::vector<std::unique_ptr<SlotPlate>> m_rows;
+    Icon m_overlay { this };           ///< Over the slots: the insert point or the drop line
 };
 
 /**
@@ -265,7 +284,7 @@ private:
     float m_pressX { 0.f };
 
     IOSlot m_inputSlot { m_session, m_id, true, this };
-    InsertSlots m_inserts { m_session, m_id, this };
+    InsertSlots m_inserts { m_session, m_id, this, m_inInspector };
     SendSlots m_sends { m_session, m_id, this, m_inInspector };
     IOSlot m_outputSlot { m_session, m_id, false, this };
     GroupSlot m_groupSlot { m_session, m_id, this };

@@ -636,6 +636,14 @@ public:
     void play() noexcept { m_playing.store(true); }
     void pause() noexcept { m_playing.store(false); }
     bool playing() const noexcept { return m_playing.load(); }
+
+    /// Stopped with nothing to be heard: no plug-ins running (asleep, or none) nor inputs monitored.
+    /// The interface may update less often meanwhile.
+    bool quiet() const noexcept { return m_quiet.load(std::memory_order_relaxed); }
+
+    /// While true the plug-ins never go to sleep when quiet (e.g. a plug-in window is shown: its
+    /// meters and animations follow what the plug-in processes).
+    void setKeepAwake(bool keepAwake) noexcept { m_keepAwake.store(keepAwake, std::memory_order_relaxed); }
     void locate(int64_t frame) noexcept { m_position.store(frame < 0 ? 0 : frame); m_seek.store(frame < 0 ? 0 : frame); }
     int64_t position() const noexcept { return m_position.load(std::memory_order_relaxed); }
 
@@ -673,8 +681,16 @@ private:
     void click(int64_t pos, int frames, int64_t origin) noexcept;
 
     /// Plays what came from the MIDI input since the last buffer, at timeline frame @p pos
-    /// (audio thread). @p record: recording, past the count-in.
-    void routeMidi(int64_t pos, bool record) noexcept;
+    /// (audio thread). @p record: recording, past the count-in. Returns whether anything came.
+    bool routeMidi(int64_t pos, bool record) noexcept;
+
+    // Stopped, the plug-ins sleep once nothing has been heard for a while (see process())
+    static constexpr float QuietLevel { 1e-5f }; // -100 dBFS
+    static constexpr int QuietSeconds { 2 };
+    int64_t m_quietFrames { 0 };
+    uint32_t m_seenActivity { 0 };
+    std::atomic<bool> m_quiet { false };
+    std::atomic<bool> m_keepAwake { false };
 
     /**
      * Pre-roll: before playing from @p pos, the plug-ins with latency are given what comes just

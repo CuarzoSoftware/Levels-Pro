@@ -132,6 +132,8 @@ inline constexpr SkColor InsertOn           { 0xFF3A6FB5 }; // An insert slot wi
 inline constexpr SkColor InsertBypassed     { 0xFF646464 };
 inline constexpr SkColor InsertMissing      { 0xFF7A4038 };
 inline constexpr SkColor InsertEmpty        { 0xFF454545 };
+inline constexpr SkColor InsertPointLine    { 0x55FFFFFF }; // On the edge between inserts: a click adds a plug-in there
+inline constexpr SkColor InsertDropLine     { 0xFF5AC8FA }; // Where a dragged plug-in goes
 inline constexpr SkColor LabelText          { 0xFFCFCFCF }; // The Mixer's label column
 inline constexpr SkColor PlaceholderText    { 0xFF1E1E1E }; // "Sends" on an empty slot, like Logic's
 

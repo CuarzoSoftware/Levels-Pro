@@ -12,6 +12,7 @@
 #include <CZ/Core/CZSignal.h>
 #include <filesystem>
 #include <algorithm>
+#include <cstdint>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -974,14 +975,19 @@ public:
     std::vector<PluginSlot> *plugins(uint64_t trackId) noexcept;
     PluginSlot *plugin(uint64_t trackId, uint64_t slotId) noexcept;
 
-    /// Loads a plug-in and adds it after the channel's other inserts. 0 (and @p error) if it can't be loaded.
-    uint64_t addPlugin(uint64_t trackId, const PluginInfo &info, std::string &error);
+    /// Loads a plug-in and adds it at @p index of the channel's inserts (past the end: after the
+    /// others). 0 (and @p error) if it can't be loaded.
+    uint64_t addPlugin(uint64_t trackId, const PluginInfo &info, std::string &error, size_t index = SIZE_MAX);
     void removePlugin(uint64_t trackId, uint64_t slotId);
 
     /// Loads a plug-in in place of the insert @p slotId (same position, same bypass). The new
     /// slot's id (another one: its window is another), 0 (and @p error) if it can't be loaded.
     uint64_t replacePlugin(uint64_t trackId, uint64_t slotId, const PluginInfo &info, std::string &error);
     void setPluginBypass(uint64_t trackId, uint64_t slotId, bool bypass) noexcept;
+
+    /// Moves the insert @p slotId so it's before the one now at @p index (past the end: last), like
+    /// dragging it in Logic's channel strip. An undo step. False if it stays where it was.
+    bool movePlugin(uint64_t trackId, uint64_t slotId, size_t index);
 
     /// What the plug-ins asked to be done on the main thread. Call it often. True if a plug-in's
     /// latency changed (the snapshot must be made again: it compensates them).

@@ -551,7 +551,8 @@ void Project::loadInstrument(Track &t)
 
     slot.state.clear();
 
-    if (slot.name.empty())
+    // A CLAP plug-in: as it calls itself now (it may have been renamed since the project was saved)
+    if (slot.name.empty() || slot.type == Instrument::Type::Clap)
         slot.name = slot.instance->name();
 }
 
@@ -1246,7 +1247,7 @@ PluginSlot *Project::plugin(uint64_t trackId, uint64_t slotId) noexcept
     return nullptr;
 }
 
-uint64_t Project::addPlugin(uint64_t trackId, const PluginInfo &info, std::string &error)
+uint64_t Project::addPlugin(uint64_t trackId, const PluginInfo &info, std::string &error, size_t index)
 {
     if (!plugins(trackId))
     {
@@ -1270,7 +1271,8 @@ uint64_t Project::addPlugin(uint64_t trackId, const PluginInfo &info, std::strin
     slot.name = info.name;
     slot.instance = std::move(instance);
     const uint64_t id { slot.id };
-    plugins(trackId)->emplace_back(std::move(slot));
+    auto *slots { plugins(trackId) };
+    slots->insert(slots->begin() + std::ptrdiff_t(std::min(index, slots->size())), std::move(slot));
     changed(Plugins);
     return id;
 }
@@ -1328,6 +1330,34 @@ void Project::removePlugin(uint64_t trackId, uint64_t slotId)
         dropAutomation(*t, { AutoTarget::Kind::Plugin, slotId });
 
     changed(Plugins | Automation);
+}
+
+bool Project::movePlugin(uint64_t trackId, uint64_t slotId, size_t index)
+{
+    auto *slots { plugins(trackId) };
+
+    if (!slots)
+        return false;
+
+    const auto it { std::find_if(slots->begin(), slots->end(), [slotId](const PluginSlot &s){ return s.id == slotId; }) };
+
+    if (it == slots->end())
+        return false;
+
+    const size_t from { size_t(it - slots->begin()) };
+    index = std::min(index, slots->size());
+
+    // Before itself or the one after it: where it is
+    if (index == from || index == from + 1)
+        return false;
+
+    pushUndo();
+    slots = plugins(trackId);
+    PluginSlot slot { std::move((*slots)[from]) };
+    slots->erase(slots->begin() + std::ptrdiff_t(from));
+    slots->insert(slots->begin() + std::ptrdiff_t(index > from ? index - 1 : index), std::move(slot));
+    changed(Plugins);
+    return true;
 }
 
 void Project::setPluginBypass(uint64_t trackId, uint64_t slotId, bool bypass) noexcept
@@ -1393,6 +1423,10 @@ void Project::loadPlugins(std::vector<PluginSlot> &slots)
         slot.instance->loadState(slot.state);
         slot.instance->bypass.store(slot.bypass);
         slot.state.clear();
+
+        // As the plug-in calls itself now (it may have been renamed since the project was saved)
+        if (!slot.instance->name().empty())
+            slot.name = slot.instance->name();
     }
 }
 
@@ -3583,6 +3617,12 @@ std::string Project::DescribeChange(const ProjectState &a, const ProjectState &b
             if (u->plugins.size() != t.plugins.size())
                 return u->plugins.size() > t.plugins.size() ? "Insert Plug-in" : "Remove Plug-in";
 
+            // The same plug-ins in another order: one was dragged
+            if (const auto sameId { [](const PluginSlot &a, const PluginSlot &b){ return a.id == b.id; } };
+                !std::equal(t.plugins.begin(), t.plugins.end(), u->plugins.begin(), sameId) &&
+                std::is_permutation(t.plugins.begin(), t.plugins.end(), u->plugins.begin(), sameId))
+                return "Move Plug-in";
+
             for (size_t i = 0; i < t.plugins.size(); i++)
             {
                 if (t.plugins[i].id != u->plugins[i].id || t.plugins[i].clapId != u->plugins[i].clapId)
@@ -3614,6 +3654,10 @@ std::string Project::DescribeChange(const ProjectState &a, const ProjectState &b
 
     if (a.masterPlugins.size() != b.masterPlugins.size())
         return b.masterPlugins.size() > a.masterPlugins.size() ? "Insert Plug-in" : "Remove Plug-in";
+
+    if (const auto sameId { [](const PluginSlot &x, const PluginSlot &y){ return x.id == y.id; } };
+        !std::equal(a.masterPlugins.begin(), a.masterPlugins.end(), b.masterPlugins.begin(), sameId))
+        return std::is_permutation(a.masterPlugins.begin(), a.masterPlugins.end(), b.masterPlugins.begin(), sameId) ? "Move Plug-in" : "Change Plug-in";
 
     return "Edit";
 }

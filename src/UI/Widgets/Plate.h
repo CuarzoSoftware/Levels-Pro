@@ -31,6 +31,7 @@ private:
 /**
  * @brief A flat slot of the mixer (an insert, a send, an input…): a rounded rect with a label,
  *        centered and cut with an ellipsis, and room at its ends for an icon each (left(), right()).
+ *        An icon can take the label's place, between them (center(), see setCenterShown()).
  *
  * It takes no input by default: the slots handle the pointer for their rows.
  */
@@ -49,12 +50,17 @@ public:
     Icon &left() noexcept { return m_left; }
     Icon &right() noexcept { return m_right; }
 
+    /// Shows center() instead of the label (between the insets), or the label back.
+    void setCenterShown(bool shown) noexcept;
+    Icon &center() noexcept { return m_center; }
+
     SkSize size() const noexcept { return SkSize::Make(worldRect().width(), worldRect().height()); }
 
 private:
     CZ::AKText m_label;
-    Icon m_left, m_right;
+    Icon m_left, m_right, m_center;
     float m_insetLeft { -1.f }, m_insetRight { -1.f };
+    bool m_centerShown { false };
 };
 
 }

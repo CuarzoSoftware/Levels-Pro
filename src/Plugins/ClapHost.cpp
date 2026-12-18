@@ -116,7 +116,8 @@ const clap_host_log_t Log {
 const clap_host_params_t Params {
     .rescan = [](const clap_host_t *host, clap_param_rescan_flags) { Self(host)->rescanRequested.store(true); },
     .clear = [](const clap_host_t *, clap_id, clap_param_clear_flags) {},
-    .request_flush = [](const clap_host_t *) {} // The engine always processes: events are never left waiting
+    // E.g. a parameter edited in its window while the engine sleeps: it processes again
+    .request_flush = [](const clap_host_t *) { PluginInstance::Activity().fetch_add(1, std::memory_order_release); }
 };
 
 // Its state changed in a way the parameters don't tell (the project then asks to be saved)
@@ -156,6 +157,43 @@ const void *GetExtension(const clap_host_t *, const char *id)
 bool PluginInfo::instrument() const noexcept
 {
     return std::find(features.begin(), features.end(), std::string(CLAP_PLUGIN_FEATURE_INSTRUMENT)) != features.end();
+}
+
+std::string PluginInfo::category() const
+{
+    // The first group one of its features belongs to (a limiter for mastering: Dynamics)
+    static const std::vector<std::pair<std::string, std::vector<const char*>>> Groups {
+        { "EQ",            { CLAP_PLUGIN_FEATURE_EQUALIZER } },
+        { "Dynamics",      { CLAP_PLUGIN_FEATURE_COMPRESSOR, CLAP_PLUGIN_FEATURE_LIMITER, CLAP_PLUGIN_FEATURE_EXPANDER,
+                             CLAP_PLUGIN_FEATURE_GATE, CLAP_PLUGIN_FEATURE_TRANSIENT_SHAPER, CLAP_PLUGIN_FEATURE_DEESSER } },
+        { "Reverb",        { CLAP_PLUGIN_FEATURE_REVERB } },
+        { "Delay",         { CLAP_PLUGIN_FEATURE_DELAY } },
+        { "Distortion",    { CLAP_PLUGIN_FEATURE_DISTORTION } },
+        { "Filter",        { CLAP_PLUGIN_FEATURE_FILTER } },
+        { "Modulation",    { CLAP_PLUGIN_FEATURE_PHASER, CLAP_PLUGIN_FEATURE_FLANGER, CLAP_PLUGIN_FEATURE_CHORUS,
+                             CLAP_PLUGIN_FEATURE_TREMOLO } },
+        { "Pitch",         { CLAP_PLUGIN_FEATURE_PITCH_SHIFTER, CLAP_PLUGIN_FEATURE_PITCH_CORRECTION,
+                             CLAP_PLUGIN_FEATURE_FREQUENCY_SHIFTER } },
+        { "Metering",      { CLAP_PLUGIN_FEATURE_ANALYZER } },
+        { "Multi Effects", { CLAP_PLUGIN_FEATURE_MULTI_EFFECTS } },
+        { "Specialized",   { CLAP_PLUGIN_FEATURE_RESTORATION, CLAP_PLUGIN_FEATURE_GLITCH, CLAP_PLUGIN_FEATURE_GRANULAR,
+                             CLAP_PLUGIN_FEATURE_PHASE_VOCODER } },
+        { "Utility",       { CLAP_PLUGIN_FEATURE_UTILITY, CLAP_PLUGIN_FEATURE_MIXING, CLAP_PLUGIN_FEATURE_MASTERING } },
+    };
+
+    for (const auto &[group, tags] : Groups)
+        for (const char *tag : tags)
+            if (std::find(features.begin(), features.end(), tag) != features.end())
+                return group;
+
+    return "Other";
+}
+
+const std::vector<std::string> &PluginInfo::Categories()
+{
+    static const std::vector<std::string> List { "Delay", "Distortion", "Dynamics", "EQ", "Filter", "Metering", "Modulation",
+                                                 "Multi Effects", "Pitch", "Reverb", "Specialized", "Utility", "Other" };
+    return List;
 }
 
 bool PluginInfo::effect() const noexcept
@@ -493,7 +531,7 @@ std::shared_ptr<PluginInstance> PluginInstance::Create(const std::string &path, 
     host.version = "0.1.0";
     host.get_extension = &GetExtension;
     host.request_restart = [](const clap_host_t *h) { Self(h)->restartRequested.store(true); };
-    host.request_process = [](const clap_host_t *) {};
+    host.request_process = [](const clap_host_t *) { PluginInstance::Activity().fetch_add(1, std::memory_order_release); };
     host.request_callback = [](const clap_host_t *h) { Self(h)->callbackRequested.store(true); };
 
     const clap_plugin *plugin { lib->factory->create_plugin(lib->factory, &host, id.c_str()) };
@@ -655,6 +693,13 @@ void PluginInstance::setParam(size_t index, double value) noexcept
 
     m_queue[head] = { p.id, p.cookie, std::clamp(value, p.min, p.max) };
     m_queueHead.store(next, std::memory_order_release);
+    Activity().fetch_add(1, std::memory_order_release);
+}
+
+std::atomic<uint32_t> &PluginInstance::Activity() noexcept
+{
+    static std::atomic<uint32_t> activity { 0 };
+    return activity;
 }
 
 void PluginInstance::automateParam(size_t, uint32_t id, void *cookie, double value) noexcept

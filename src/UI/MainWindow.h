@@ -30,6 +30,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -114,6 +115,12 @@ private:
 
     /// A menu of anything (MenuItem, Session.h). At the pointer, or below session.menuBelow (then cleared).
     void showItems(const std::vector<MenuItem> &items, const CZ::CZInputEvent *event);
+
+    /// The window's menu emptied for another one, false if the click that asked for it only closes
+    /// the one open (see MenuGuard). Then fill m_menu and openMenu().
+    bool beginMenu() noexcept;
+    /// Opens m_menu where it was asked for: at the pointer, or below session.menuBelow (then cleared).
+    void openMenu(const CZ::CZInputEvent *event);
 
     /// The input or output menu of session.ioTarget's slot.
     void showIOMenu(const CZ::CZInputEvent *event);
@@ -216,8 +223,15 @@ private:
 
     /* Plug-ins */
     void scanPlugins();
-    /// The plug-in picker, to add an insert to a channel, or put another in place of @p replaceSlot.
-    void pickPlugin(uint64_t trackId, uint64_t replaceSlot = 0);
+    /**
+     * @brief The plug-in menu (Logic's Audio FX menu), to add an insert to a channel (at @p index:
+     *        past the end, after the others), or put another in place of @p replaceSlot.
+     *
+     * The CLAP effects grouped by type (PluginInfo::category()), each type by vendor when there are
+     * several, with a search field on top: typing lists the ones whose name or vendor match
+     * instead (Return picks the first one). At the pointer, or below session.menuBelow.
+     */
+    void pickPlugin(uint64_t trackId, uint64_t replaceSlot = 0, size_t index = SIZE_MAX, const CZ::CZInputEvent *event = nullptr);
     void openPluginWindow(uint64_t trackId, uint64_t slotId);
     void togglePluginWindows();
     void closeOrphanPluginWindows();
@@ -250,13 +264,19 @@ private:
     CZ::MCommands m_commands { this };
     ToolMenu m_menu; ///< Every menu the window shows (a ToolMenu: the Tool menu's keys)
     MenuGuard m_menuGuard { m_menu };
+
+    // Where the last menu opened (screen coordinates, see openMenu()) and in which window: a menu
+    // opened from one of its items opens there too (e.g. Replace…, by its plug-in)
+    SkIRect m_lastMenuRect { SkIRect::MakeEmpty() };
+    bool m_lastMenuInMixer { false };
+    std::optional<bool> m_menuInMixer;  // The next one's window, when it's known
+    void reopenWhereLast() noexcept;
     CZ::MFileChooser m_fileChooser;
     Worker m_worker;
 
     Worker m_scanner;                   ///< Looks for the plug-ins installed, at startup
     std::vector<PluginInfo> m_plugins;  ///< What it found
     bool m_scanning { true };
-    std::unique_ptr<PluginPicker> m_picker;
     std::map<uint64_t, std::unique_ptr<PluginWindow>> m_pluginWindows; ///< By slot
     std::map<uint64_t, std::unique_ptr<PluginWindow>> m_instrumentWindows; ///< By track
     std::unique_ptr<NewTrackDialog> m_newTrack;

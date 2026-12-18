@@ -472,6 +472,41 @@ int main()
             auto plugin { p.plugin(tid, slot)->instance };
             CHECK(plugin && !plugin->params().empty());
 
+            // Added at a position (an insert point between slots), and moved by dragging
+            {
+                Project q;
+                const uint64_t t { q.addTrack().id };
+                const uint64_t a { q.addPlugin(t, info, error) };
+                const uint64_t c { q.addPlugin(t, info, error) };
+                const uint64_t b { q.addPlugin(t, info, error, 1) };  // Between a and c
+                const uint64_t z { q.addPlugin(t, info, error, 0) };  // First
+                const auto order { [&q, t]{ std::vector<uint64_t> ids; for (const auto &s : *q.plugins(t)) ids.push_back(s.id); return ids; } };
+                CHECK(order() == (std::vector<uint64_t>{ z, a, b, c }));
+                CHECK(q.undoName() == "Insert Plug-in");
+
+                CHECK(!q.movePlugin(t, a, 1));                        // Before itself
+                CHECK(!q.movePlugin(t, a, 2));                        // Before the one after it
+                CHECK(q.movePlugin(t, z, 99));                        // Last
+                CHECK(order() == (std::vector<uint64_t>{ a, b, c, z }));
+                CHECK(q.undoName() == "Move Plug-in");
+                CHECK(q.movePlugin(t, c, 0));                         // First
+                CHECK(order() == (std::vector<uint64_t>{ c, a, b, z }));
+                CHECK(q.movePlugin(t, c, 2));                         // Before b
+                CHECK(order() == (std::vector<uint64_t>{ a, c, b, z }));
+                q.undo();
+                CHECK(order() == (std::vector<uint64_t>{ c, a, b, z }));
+                q.undo();
+                CHECK(order() == (std::vector<uint64_t>{ a, b, c, z }));
+
+                // The output's inserts too
+                const uint64_t m1 { q.addPlugin(0, info, error) };
+                const uint64_t m2 { q.addPlugin(0, info, error, 0) };
+                CHECK(q.plugins(0)->front().id == m2);
+                CHECK(q.movePlugin(0, m2, 2));
+                CHECK(q.plugins(0)->front().id == m1);
+                CHECK(q.undoName() == "Move Plug-in");
+            }
+
             // An impulse through it: something comes out, and it's finite
             std::vector<float> l(4096, 0.f), r(4096, 0.f);
             l[0] = r[0] = 1.f;

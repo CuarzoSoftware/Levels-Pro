@@ -28,6 +28,14 @@ struct PluginInfo
     /// An audio effect (not an instrument or a note effect): what can be inserted on a channel.
     bool effect() const noexcept;
 
+    /// The group of Logic's Audio FX menu its features put it in: "Delay", "Distortion",
+    /// "Dynamics", "EQ", "Filter", "Metering", "Modulation", "Multi Effects", "Pitch", "Reverb",
+    /// "Specialized", "Utility", or "Other" if they say none of these.
+    std::string category() const;
+
+    /// The groups of category(), in the order the menu lists them ("Other" last).
+    static const std::vector<std::string> &Categories();
+
     /// An instrument: what plays a software instrument track.
     bool instrument() const noexcept;
 };
@@ -128,6 +136,13 @@ class PluginInstance final : public ParamSource
 {
 public:
     static constexpr int MaxBlock { 4096 };
+
+    /**
+     * Changes whenever a plug-in may have something to process while the engine is stopped and
+     * they sleep (see Engine::process()): a parameter set from Levels Pro, or a plug-in asking to
+     * process or to flush its parameters (e.g. edited in its own window). Any thread.
+     */
+    static std::atomic<uint32_t> &Activity() noexcept;
 
     /// Main thread. Null (and @p error) if the file or the plug-in can't be loaded, or has no audio output.
     static std::shared_ptr<PluginInstance> Create(const std::string &path, const std::string &id, int sampleRate, std::string &error);

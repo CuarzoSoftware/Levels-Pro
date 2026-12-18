@@ -265,8 +265,9 @@ public:
     /// and about the insert pluginTarget: "plugin-add", "plugin-open", "plugin-menu".
     std::function<void(const std::string &command, const CZ::CZInputEvent *event)> request;
 
-    /// The insert a plug-in request is about: a channel (0: the output) and one of its slots (0: a new one).
-    struct { uint64_t trackId { 0 }, slotId { 0 }; } pluginTarget;
+    /// The insert a plug-in request is about: a channel (0: the output) and one of its slots (0: a
+    /// new one, added at index: past the end, after the others).
+    struct { uint64_t trackId { 0 }, slotId { 0 }; size_t index { SIZE_MAX }; } pluginTarget;
 
     /// The slot an "io-menu" request is about: a channel's input or output.
     struct { uint64_t trackId { 0 }; bool input { false }; } ioTarget;
@@ -445,6 +446,12 @@ private:
     std::array<std::weak_ptr<Instrument>, 128> m_liveTargets;
     std::bitset<128> m_liveKeys, m_midiKeys, m_shownKeys;
     CZ::CZTimer m_timer;
+
+public:
+    /// Plug-in windows shown (see PluginWindow): their interfaces want the main thread often, so
+    /// the interface keeps updating every frame while there's one.
+    int pluginWindowsShown { 0 };
+private:
     std::unordered_map<ChannelParams*, Level> m_levels;
     uint64_t m_lastTickUs { 0 };
     int m_projectRate { 0 }; // The project's sample rate the last time it changed (see the constructor)

@@ -734,20 +734,31 @@ void IOSlot::pointerButtonEvent(const CZPointerButtonEvent &e)
 
 /* ----------------------------------------- InsertSlots ----------------------------------------- */
 
-InsertSlots::InsertSlots(Session &session, uint64_t trackId, AKNode *parent, float width) noexcept :
-    AKContainer(YGFlexDirectionColumn, false, parent), m_session(session), m_id(trackId)
+InsertSlots::InsertSlots(Session &session, uint64_t trackId, AKNode *parent, bool placeholderText, float width) noexcept :
+    AKContainer(YGFlexDirectionColumn, false, parent), m_session(session), m_id(trackId), m_placeholderText(placeholderText)
 {
     layout().setGap(YGGutterRow, Gap);
     layout().setWidth(width);
     layout().setFlexShrink(0.f);
     layout().setMargin(YGEdgeBottom, 8.f);
 
+    // Over the slots (put back on top as slots are added, see updateRows())
+    m_overlay.layout().setPositionType(YGPositionTypeAbsolute);
+    m_overlay.layout().setPosition(YGEdgeLeft, 0.f);
+    m_overlay.layout().setPosition(YGEdgeTop, 0.f);
+    m_overlay.layout().setWidthPercent(100.f);
+    m_overlay.layout().setHeightPercent(100.f);
+
     QuickHelp::SetDynamic(this, [this]() -> HelpText {
         const auto *slots { m_session.project.plugins(m_id) };
         const int row { int(pointerPos().y() / (RowHeight + Gap)) };
 
+        if (m_hoverPart == Part::Insert)
+            return { "Insert Audio FX", "Click the line to add a CLAP effect right there, between the others." };
+
         if (!slots || row >= int(slots->size()))
-            return { "Audio FX", "Click the empty slot to add a CLAP effect. Effects process the audio in order, before the fader." };
+            return { "Audio FX", "Click the empty slot to add a CLAP effect. Effects process the audio in order, before the fader. "
+                                 "Drag an effect up or down to change the order." };
 
         const PluginSlot &slot { (*slots)[size_t(row)] };
 
@@ -756,7 +767,7 @@ InsertSlots::InsertSlots(Session &session, uint64_t trackId, AKNode *parent, flo
 
         return { slot.name, std::string(slot.bypass ? "Bypassed. " : "") +
                             "Click to open its controls. The power button at its left bypasses it; the arrow at its right (or a right click) shows its menu, "
-                            "to replace or remove it." };
+                            "to replace or remove it. Drag it up or down to change the order: effects process the audio from top to bottom." };
     });
 
     sync();
@@ -790,8 +801,13 @@ void InsertSlots::updateRows() noexcept
     while (m_rows.size() > count)
         m_rows.pop_back();
 
-    while (m_rows.size() < count)
-        m_rows.push_back(std::make_unique<SlotPlate>(RowHeight, this));
+    if (m_rows.size() < count)
+    {
+        while (m_rows.size() < count)
+            m_rows.push_back(std::make_unique<SlotPlate>(RowHeight, this));
+
+        m_overlay.insertAfter(m_rows.back().get());
+    }
 
     for (size_t i = 0; i < count; i++)
     {
@@ -801,8 +817,10 @@ void InsertSlots::updateRows() noexcept
         if (i == slots->size())
         {
             plate.setFill(InsertEmpty);
-            plate.setText("", 0);
+            plate.setText(m_placeholderText && slots->empty() ? "Audio FX" : "", PlaceholderText);
             plate.setInsets(0.f, 0.f);
+            plate.setCenterShown(false);
+            plate.setOpacity(1.f);
             break;
         }
 
@@ -811,15 +829,43 @@ void InsertSlots::updateRows() noexcept
         plate.setFill(!slot.instance ? InsertMissing : slot.bypass ? InsertBypassed : InsertOn);
         plate.setText(slot.name, on ? Text : TextSecondary);
 
-        if (int(i) != m_hoverRow)
+        // The one dragged stays where it was, faded, until it's dropped
+        plate.setOpacity(m_dragging && slot.id == m_pressed ? 0.45f : 1.f);
+
+        if (int(i) != m_hoverRow || m_hoverPart == Part::Insert || m_dragging)
         {
             plate.setInsets(0.f, 0.f);
+            plate.setCenterShown(false);
             continue;
         }
 
-        // Hovered: the power button and the arrow, each lit under the pointer, the name between them
+        // Hovered: the power button and the arrow, each lit under the pointer, faders between them
+        // in place of the name (a click there opens it)
         plate.setInsets(ButtonWidth + 1.f, ButtonWidth + 1.f);
-        const bool litPower { m_hoverPart == Part::Bypass }, litArrow { m_hoverPart == Part::Replace };
+        plate.setCenterShown(true);
+        const bool litPower { m_hoverPart == Part::Bypass }, litArrow { m_hoverPart == Part::Replace },
+                   litBody { m_hoverPart == Part::Body };
+
+        plate.center().setDraw([litBody, on](SkCanvas &c, const SkSize &s) {
+            if (litBody)
+                FillRect(c, SkRect::MakeLTRB(0.f, 1.f, s.width(), s.height() - 1.f), 0x26FFFFFF);
+
+            // Three faders, their caps at different heights (a mixer's: "settings")
+            const SkColor color { on ? Text : TextSecondary };
+            const float cx { s.width() * 0.5f }, cy { s.height() * 0.5f };
+            const float caps[3] { 2.f, -2.5f, 0.5f };
+            SkPaint paint;
+            paint.setAntiAlias(true);
+
+            for (int k = 0; k < 3; k++)
+            {
+                const float x { cx + float(k - 1) * 5.f };
+                paint.setColor(SkColorSetA(color, 0x99));
+                c.drawRect(SkRect::MakeLTRB(x - 0.5f, cy - 5.f, x + 0.5f, cy + 5.f), paint);
+                paint.setColor(color);
+                c.drawRoundRect(SkRect::MakeLTRB(x - 2.f, cy + caps[k] - 1.25f, x + 2.f, cy + caps[k] + 1.25f), 0.8f, 0.8f, paint);
+            }
+        });
 
         plate.left().setDraw([litPower, on](SkCanvas &c, const SkSize &s) {
             if (litPower)
@@ -847,15 +893,65 @@ void InsertSlots::updateRows() noexcept
             DrawChevron(c, 1.f + ButtonWidth * 0.5f, s.height() * 0.5f, Text, 3.f, 1.5f, 1.3f);
         });
     }
+
+    // The line (Logic's): where the plug-in dragged goes (blue, with a dot), or a faint one on the
+    // edge hovered, where a click adds one
+    const bool drop { m_dragging };
+    const int line { count == 0 ? -1 : drop ? m_line : m_hoverPart == Part::Insert ? m_hoverRow : -1 };
+    m_overlay.setVisible(line >= 0);
+
+    if (line >= 0)
+        m_overlay.setDraw([line, drop](SkCanvas &c, const SkSize &s) {
+            // In the gap between the slots; atop the first one, inside the box (a dot whole)
+            const float y { line == 0 ? (drop ? 2.5f : 1.f) : float(line) * (RowHeight + Gap) - Gap * 0.5f };
+            SkPaint paint;
+            paint.setAntiAlias(true);
+            paint.setColor(drop ? InsertDropLine : InsertPointLine);
+            c.drawRoundRect(SkRect::MakeLTRB(drop ? 1.f : 3.f, y - 1.f, s.width() - (drop ? 1.f : 3.f), y + 1.f), 1.f, 1.f, paint);
+
+            if (drop)
+                c.drawCircle(3.f, y, 2.5f, paint);
+        });
+}
+
+size_t InsertSlots::dropIndexAt(float y) const noexcept
+{
+    const auto *slots { m_session.project.plugins(m_id) };
+
+    if (!slots)
+        return 0;
+
+    // The nearest edge between slots
+    const float edge { std::round((y + Gap * 0.5f) / (RowHeight + Gap)) };
+    return size_t(std::clamp(edge, 0.f, float(slots->size())));
 }
 
 InsertSlots::Part InsertSlots::partAt(SkPoint p, int *row) const noexcept
 {
     const auto *slots { m_session.project.plugins(m_id) };
-    *row = p.y() < 0.f ? -1 : int(p.y() / (RowHeight + Gap));
 
-    if (!slots || *row < 0 || *row >= int(slots->size()) || p.x() < 0.f || p.x() >= size().width() ||
-        p.y() - float(*row) * (RowHeight + Gap) > RowHeight)
+    if (!slots || p.x() < 0.f || p.x() >= size().width() || p.y() < 0.f)
+    {
+        *row = -1;
+        return Part::None;
+    }
+
+    // Near an edge between slots (or atop the first plug-in): a plug-in can be added there
+    if (!slots->empty())
+    {
+        const size_t edge { dropIndexAt(p.y()) };
+        const float y { edge == 0 ? 0.f : float(edge) * (RowHeight + Gap) - Gap * 0.5f };
+
+        if (std::abs(p.y() - y) <= InsertReach)
+        {
+            *row = int(edge);
+            return Part::Insert;
+        }
+    }
+
+    *row = int(p.y() / (RowHeight + Gap));
+
+    if (*row >= int(slots->size()) || p.y() - float(*row) * (RowHeight + Gap) > RowHeight)
         return Part::None;
 
     if (p.x() < ButtonWidth)
@@ -870,8 +966,40 @@ InsertSlots::Part InsertSlots::partAt(SkPoint p, int *row) const noexcept
 void InsertSlots::pointerMoveEvent(const CZPointerMoveEvent &e)
 {
     AKContainer::pointerMoveEvent(e);
+    const SkPoint p { pointerPos() };
+
+    // A plug-in pressed: dragged once it moves a little
+    if (m_pressed)
+    {
+        if (!m_dragging && SkPoint::Distance(p, m_pressPos) < DragDistance)
+            return;
+
+        if (!m_dragging)
+        {
+            m_dragging = true;
+            setCursor(CZCursorShape::Grabbing);
+        }
+
+        // No line where it already is (before itself or the one after it)
+        const auto *slots { m_session.project.plugins(m_id) };
+        int line { int(dropIndexAt(p.y())) };
+
+        if (slots)
+            for (size_t i = 0; i < slots->size(); i++)
+                if ((*slots)[i].id == m_pressed && (line == int(i) || line == int(i) + 1))
+                    line = -1;
+
+        if (line != m_line)
+        {
+            m_line = line;
+            updateRows();
+        }
+
+        return;
+    }
+
     int row;
-    const Part part { partAt(pointerPos(), &row) };
+    const Part part { partAt(p, &row) };
 
     if (part == Part::None)
         row = -1;
@@ -896,20 +1024,72 @@ void InsertSlots::pointerLeaveEvent(const CZPointerLeaveEvent &e)
     }
 }
 
+void InsertSlots::endDrag() noexcept
+{
+    if (m_pressed)
+        grabPointer(false);
+
+    const bool wasDragging { m_dragging };
+    m_pressed = 0;
+    m_dragging = false;
+    m_line = -1;
+
+    if (wasDragging)
+        setCursor(CZCursorShape::Default);
+
+    updateRows();
+}
+
 void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
 {
     AKContainer::pointerButtonEvent(e);
+
+    // A plug-in pressed: released where it was, it opens; dragged, it moves where the line is
+    if (!e.pressed)
+    {
+        if (e.button != BTN_LEFT || !m_pressed)
+            return;
+
+        const uint64_t slotId { m_pressed };
+        const bool dragged { m_dragging };
+        const int line { m_line };
+        endDrag();
+
+        if (!dragged)
+        {
+            m_session.pluginTarget = { m_id, slotId };
+            m_session.ask("plugin-open", &e);
+        }
+        else if (line >= 0)
+            m_session.project.movePlugin(m_id, slotId, size_t(line)); // Remakes the rows
+
+        return;
+    }
+
+    if (m_pressed)
+        return; // Another button while one is dragged
 
     if (const Track *ft { m_session.project.track(m_id) }; ft && ft->folder())
         return; // A folder stack's main track: a VCA, no audio of its own
 
     const auto *slots { m_session.project.plugins(m_id) };
 
-    if (!slots || !e.pressed || (e.button != BTN_LEFT && e.button != BTN_RIGHT))
+    if (!slots || (e.button != BTN_LEFT && e.button != BTN_RIGHT))
         return;
 
     if (m_id != 0)
         SelectFromStrip(this, m_session, m_id);
+
+    int at;
+    const Part part { partAt(pointerPos(), &at) };
+
+    // The green line between two slots: one added there
+    if (part == Part::Insert && e.button == BTN_LEFT)
+    {
+        m_session.pluginTarget = { m_id, 0, size_t(at) };
+        m_session.ask("plugin-add", &e);
+        return;
+    }
 
     const int row { int(pointerPos().y() / (RowHeight + Gap)) };
 
@@ -919,8 +1099,18 @@ void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
     const bool empty { row == int(slots->size()) };
     m_session.pluginTarget = { m_id, empty ? 0 : (*slots)[size_t(row)].id };
 
+    // Menus of a row's left click open under it, like a popup button's
+    const auto below { [this](int row){
+        const SkIRect all { worldRect() };
+        const int top { all.top() + int(std::round(float(row) * (RowHeight + Gap))) };
+        m_session.menuBelow = SkIRect::MakeLTRB(all.left(), top, all.right(), top + int(RowHeight));
+    } };
+
     if (empty)
     {
+        if (e.button == BTN_LEFT)
+            below(row);
+
         m_session.ask("plugin-add", &e);
         return;
     }
@@ -931,25 +1121,21 @@ void InsertSlots::pointerButtonEvent(const CZPointerButtonEvent &e)
         return;
     }
 
-    int at;
-
-    switch (partAt(pointerPos(), &at))
+    switch (part)
     {
     case Part::Bypass:
         m_session.ask("plugin-bypass", &e);
         break;
     case Part::Replace:
-    {
-        // Under the slot, like a popup button's
-        const SkIRect all { worldRect() };
-        const int top { all.top() + int(std::round(float(at) * (RowHeight + Gap))) };
-        m_session.menuBelow = SkIRect::MakeLTRB(all.left(), top, all.right(), top + int(RowHeight));
+        below(at);
         m_session.ask("plugin-menu", &e);
         break;
-    }
     default:
-        m_session.ask("plugin-open", &e);
-        break;
+        // Opened when it's released without moving, else dragged (see pointerMoveEvent())
+        m_pressed = m_session.pluginTarget.slotId;
+        m_pressPos = pointerPos();
+        grabPointer(true);
+        return;
     }
 
     updateRows();

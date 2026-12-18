@@ -17,6 +17,9 @@
 #include <CZ/Marco/MAppRequest.h>
 #include <linux/input-event-codes.h>
 #include <algorithm>
+#include <cctype>
+#include <map>
+#include <set>
 #include <chrono>
 #include <poll.h>
 #include <unistd.h>
@@ -231,6 +234,8 @@ MainWindow::MainWindow() noexcept :
             openInstrumentWindow(session.instrumentTarget.trackId);
         else if (what == "plugin-menu")
             showMenu({ "plugin-open", "plugin-bypass", "plugin-replace", "-", "plugin-remove" }, event);
+        else if (what == "plugin-add")
+            pickPlugin(session.pluginTarget.trackId, 0, session.pluginTarget.index, event);
         else if (what == "io-menu")
             showIOMenu(event);
         else if (what == "send-menu")
@@ -658,13 +663,16 @@ void MainWindow::addCommands()
 
     /* Plug-ins: the ones with a slot act on the insert last clicked (Session::pluginTarget) */
     const auto hasPlugin { [this]{ return session.project.plugin(session.pluginTarget.trackId, session.pluginTarget.slotId) != nullptr; } };
-    m_commands.add("plugin-add", "Add Audio FX…", "", [this]{ pickPlugin(session.pluginTarget.trackId); });
+    m_commands.add("plugin-add", "Add Audio FX…", "", [this]{ pickPlugin(session.pluginTarget.trackId, 0, session.pluginTarget.index); });
     m_commands.add("plugin-open", "Open", "", [this]{ openPluginWindow(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
     m_commands.add("plugin-bypass", "Bypass", "", [this]{
         if (const PluginSlot *slot { session.project.plugin(session.pluginTarget.trackId, session.pluginTarget.slotId) })
             session.project.setPluginBypass(session.pluginTarget.trackId, session.pluginTarget.slotId, !slot->bypass);
     }, hasPlugin);
-    m_commands.add("plugin-replace", "Replace…", "", [this]{ pickPlugin(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
+    m_commands.add("plugin-replace", "Replace…", "", [this]{
+        reopenWhereLast(); // By the plug-in, as its menu was
+        pickPlugin(session.pluginTarget.trackId, session.pluginTarget.slotId);
+    }, hasPlugin);
     m_commands.add("plugin-remove", "Remove Plug-in", "", [this]{ session.project.removePlugin(session.pluginTarget.trackId, session.pluginTarget.slotId); }, hasPlugin);
     m_commands.add("track-plugin", "Add Audio FX to Track…", "", [this]{
         setMixerShown(true);
@@ -1464,17 +1472,24 @@ void MainWindow::showMenu(const std::vector<std::string> &ids, const CZInputEven
 
 /* ------------------------------------------- Window -------------------------------------------- */
 
-void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEvent *event)
+bool MainWindow::beginMenu() noexcept
 {
     // What opened it pressed again: the press only closes it. Menus at the pointer always open
     if (!m_menuGuard.open(session.menuBelow))
     {
         session.menuBelow.setEmpty();
-        return;
+        return false;
     }
 
     m_menu.clear();
     m_menu.onKey = std::exchange(m_menuKeys, {});
+    return true;
+}
+
+void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEvent *event)
+{
+    if (!beginMenu())
+        return;
 
     // Submenus nested in it (MMenu::addMenu()), as deep as they go
     const std::function<void(MMenu &, const std::vector<MenuItem> &)> fill { [this, &fill](MMenu &menu, const std::vector<MenuItem> &list){
@@ -1505,7 +1520,11 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
     } };
 
     fill(m_menu, items);
+    openMenu(event);
+}
 
+void MainWindow::openMenu(const CZInputEvent *event)
+{
     // Where: a point at the pointer, or the node's rect (it opens below it). In the window's
     // coordinates, set directly: a node moved now isn't laid out until the next frame
     SkIRect rect;
@@ -1523,8 +1542,13 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
 
     // Asked from the Mixer's window (one of its strips): opened there, in its coordinates
     const AKNode *anchor { &m_menuAnchor };
+    const bool inMixer { m_mixerWindow && m_mixerWindow->mapped() &&
+                         m_menuInMixer.value_or(AKApp::Get()->pointer().focus() == &m_mixerWindow->scene()) };
+    m_menuInMixer.reset();
+    m_lastMenuRect = rect;
+    m_lastMenuInMixer = inMixer;
 
-    if (m_mixerWindow && m_mixerWindow->mapped() && AKApp::Get()->pointer().focus() == &m_mixerWindow->scene())
+    if (inMixer)
     {
         anchor = &m_mixerWindow->menuAnchor;
         rect.offset(-m_mixerWindow->worldRect().x(), -m_mixerWindow->worldRect().y());
@@ -1543,6 +1567,16 @@ void MainWindow::showItems(const std::vector<MenuItem> &items, const CZInputEven
         m_menu.popup(*anchor, grab.get());
         m_menu.setAnchorRect(rect);
     });
+}
+
+void MainWindow::reopenWhereLast() noexcept
+{
+    if (m_lastMenuRect.isEmpty())
+        return;
+
+    session.menuBelow = m_lastMenuRect;
+    m_menuInMixer = m_lastMenuInMixer;
+    m_menuGuard.forget();
 }
 
 void MainWindow::showTrackColorMenu(const CZInputEvent *event)
@@ -2476,36 +2510,122 @@ void MainWindow::scanPlugins()
     }, [this, found]{
         m_plugins = std::move(*found);
         m_scanning = false;
-
-        if (m_picker)
-            m_picker->setPlugins(&m_plugins, false);
     });
 }
 
-void MainWindow::pickPlugin(uint64_t trackId, uint64_t replaceSlot)
+// For the plug-in menu's search (names compared without case, the query without the spaces around it)
+static std::string Lowercase(std::string text)
 {
-    if (!session.project.plugins(trackId))
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c){ return char(std::tolower(c)); });
+    return text;
+}
+
+static std::string Trim(const std::string &text)
+{
+    const size_t begin { text.find_first_not_of(" \t") };
+    return begin == std::string::npos ? std::string() : text.substr(begin, text.find_last_not_of(" \t") - begin + 1);
+}
+
+void MainWindow::pickPlugin(uint64_t trackId, uint64_t replaceSlot, size_t index, const CZInputEvent *event)
+{
+    if (!session.project.plugins(trackId) || !beginMenu())
         return;
 
-    if (!m_picker)
-        m_picker = std::make_unique<PluginPicker>();
-
-    m_picker->setParentToplevel(this);
-
-    m_picker->setPlugins(&m_plugins, m_scanning);
-    m_picker->open([this, trackId, replaceSlot](const PluginInfo &info){
-        // Not from inside the picker's own click
-        later([this, trackId, replaceSlot, info]{
+    // Added (or put in place of replaceSlot) and its window opened
+    const auto pick { [this, trackId, replaceSlot, index](const PluginInfo &info){
+        later([this, trackId, replaceSlot, index, info]{
             std::string error;
             const uint64_t slot { replaceSlot ? session.project.replacePlugin(trackId, replaceSlot, info, error)
-                                              : session.project.addPlugin(trackId, info, error) };
+                                              : session.project.addPlugin(trackId, info, error, index) };
 
             if (!slot)
                 alert("“" + info.name + "” couldn’t be loaded.", error);
             else
                 openPluginWindow(trackId, slot);
         });
+    } };
+
+    // Each once (the same plug-in may be installed in more than one folder)
+    std::vector<const PluginInfo*> effects;
+    std::set<std::string> ids;
+
+    for (const PluginInfo &p : m_plugins)
+        if (p.effect() && ids.insert(p.id).second)
+            effects.push_back(&p);
+
+    std::sort(effects.begin(), effects.end(), [](const PluginInfo *a, const PluginInfo *b){
+        return Lowercase(a->name) < Lowercase(b->name);
     });
+
+    if (effects.empty())
+    {
+        m_menu.addAction(m_scanning ? "Looking for plug-ins…" : "No CLAP audio effects are installed", {}, false);
+        openMenu(event);
+        return;
+    }
+
+    m_menu.addSearchField("Search Plug-ins");
+
+    // What's typed: the matches by name or vendor, in a submenu beside the field
+    std::vector<PluginInfo> all;
+
+    for (const PluginInfo *p : effects)
+        all.push_back(*p);
+
+    m_menu.setSearchResults([pick, all = std::move(all)](MMenu &results, const std::string &text){
+        const std::string query { Lowercase(Trim(text)) };
+
+        if (query.empty())
+            return;
+
+        size_t matches { 0 };
+
+        for (const PluginInfo &info : all)
+            if (Lowercase(info.name).find(query) != std::string::npos || Lowercase(info.vendor).find(query) != std::string::npos)
+            {
+                results.addAction(info.name, [pick, info]{ pick(info); }).setShortcut(info.vendor);
+                matches++;
+            }
+
+        // Still shown, saying so
+        if (!matches)
+            results.addAction("No Plug-in Matches", {}, false);
+    });
+
+    // By type (Logic's groups), then all of them by vendor in one submenu (like Logic's "Audio Units")
+    for (const std::string &category : PluginInfo::Categories())
+    {
+        MMenu *menu { nullptr };
+
+        for (const PluginInfo *p : effects)
+        {
+            if (p->category() != category)
+                continue;
+
+            if (!menu)
+                menu = &m_menu.addMenu(category);
+
+            menu->addAction(p->name, [pick, info = *p]{ pick(info); });
+        }
+    }
+
+    std::map<std::string, std::vector<const PluginInfo*>> vendors;
+
+    for (const PluginInfo *p : effects)
+        vendors[p->vendor.empty() ? "Unknown Vendor" : p->vendor].push_back(p);
+
+    m_menu.addDivider();
+    MMenu &byVendor { m_menu.addMenu("Vendors") };
+
+    for (const auto &[vendor, list] : vendors)
+    {
+        MMenu &menu { byVendor.addMenu(vendor) };
+
+        for (const PluginInfo *p : list)
+            menu.addAction(p->name, [pick, info = *p]{ pick(info); });
+    }
+
+    openMenu(event);
 }
 
 void MainWindow::openPluginWindow(uint64_t trackId, uint64_t slotId)

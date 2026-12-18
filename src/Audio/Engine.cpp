@@ -1318,7 +1318,7 @@ void Engine::sendMidi(const MidiMessage &message) noexcept
     m_sentWrite.store(write + 1, std::memory_order_release);
 }
 
-void Engine::routeMidi(int64_t pos, bool record) noexcept
+bool Engine::routeMidi(int64_t pos, bool record) noexcept
 {
     // The MIDI keyboards', then what the app played
     MidiMessage messages[384];
@@ -1336,7 +1336,7 @@ void Engine::routeMidi(int64_t pos, bool record) noexcept
     }
 
     if (count == 0)
-        return;
+        return false;
 
     // What plays: the selected track's instrument, and those of the tracks monitored
     Instrument *targets[MaxMidiTargets];
@@ -1447,6 +1447,7 @@ void Engine::routeMidi(int64_t pos, bool record) noexcept
 
     m_midiDown[0].store(down[0], std::memory_order_relaxed);
     m_midiDown[1].store(down[1], std::memory_order_relaxed);
+    return true;
 }
 
 void Engine::midiNoteOff(int key) noexcept
@@ -1624,6 +1625,7 @@ void Engine::processDirect(float *out, int frames) noexcept
         }
 
         m_current = next;
+        m_quietFrames = 0; // E.g. a plug-in added: it runs
 
         // The notes may have changed: those the regions were holding stop
         Mixer::ReleaseNotes(*m_current);
@@ -1657,13 +1659,25 @@ void Engine::processDirect(float *out, int frames) noexcept
             Mixer::ReleaseNotes(*m_current);
     }
 
-    routeMidi(pos, playing && m_recording.load(std::memory_order_relaxed) && m_countIn.load(std::memory_order_relaxed) <= 0);
+    const bool midi { routeMidi(pos, playing && m_recording.load(std::memory_order_relaxed) && m_countIn.load(std::memory_order_relaxed) <= 0) };
+
+    // Something that may make the plug-ins sound: they're awake (see below)
+    const uint32_t activity { PluginInstance::Activity().load(std::memory_order_acquire) };
+
+    if (playing || midi || activity != m_seenActivity || m_keepAwake.load(std::memory_order_relaxed) || (m_current && m_current->live))
+        m_quietFrames = 0;
+
+    m_seenActivity = activity;
 
     if (!m_current || (!playing && !m_wasPlaying))
     {
         // Stopped. Plug-ins keep running on silence (tails ring out, parameter changes arrive) and
-        // monitored inputs are heard
-        const bool run { m_current && (m_current->hasPlugins || m_current->live) };
+        // monitored inputs are heard. Like Logic's, they sleep once nothing has been heard for a
+        // while (tails over): they cost nothing then. Woken by playing, MIDI, a monitored input, a
+        // parameter change, a plug-in asking for it, or a change in the mix.
+        const bool asleep { m_quietFrames >= int64_t(QuietSeconds) * int64_t(m_rate) };
+        const bool run { m_current && (m_current->hasPlugins || m_current->live) && !asleep };
+        m_quiet.store(!run, std::memory_order_relaxed);
 
         for (int done = 0; done < frames; )
         {
@@ -1675,7 +1689,16 @@ void Engine::processDirect(float *out, int frames) noexcept
                 m_mixer.setCycle(false);
                 m_mixer.setInputs(m_inBufs, m_inputs);
                 m_mixer.process(*m_current, pos, n, m_bufs, m_channels, 1.f, 1.f, false);
-                interleave(out + size_t(done) * size_t(m_channels), n);
+                float *chunk { out + size_t(done) * size_t(m_channels) };
+                interleave(chunk, n);
+
+                // Heard: still awake
+                bool quiet { true };
+
+                for (size_t i = 0; i < size_t(n) * size_t(m_channels) && quiet; i++)
+                    quiet = std::fabs(chunk[i]) < QuietLevel;
+
+                m_quietFrames = quiet ? m_quietFrames + n : 0;
             }
             else
                 std::memset(out + size_t(done) * size_t(m_channels), 0, sizeof(float) * size_t(m_channels) * size_t(n));
@@ -1689,6 +1712,8 @@ void Engine::processDirect(float *out, int frames) noexcept
         m_wasPlaying = false;
         return;
     }
+
+    m_quiet.store(false, std::memory_order_relaxed);
 
     if (playing && !m_wasPlaying)
     {

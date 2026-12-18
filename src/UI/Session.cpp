@@ -81,7 +81,11 @@ Session::Session() noexcept
 
     m_timer.setCallback([this](CZTimer *timer){
         tick();
-        timer->start(16);
+
+        // Every frame, unless nothing can move: stopped, nothing heard (the meters are down) and no
+        // plug-in window shown. Then a few times a second (it'd keep the CPU busy for nothing)
+        const bool idle { !playing() && !m_recording && engine.quiet() && pluginWindowsShown == 0 && m_midiKeys.none() };
+        timer->start(idle ? 100 : 16);
     });
     m_timer.start(16);
 

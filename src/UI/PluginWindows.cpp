@@ -21,20 +21,12 @@ using namespace LV::Theme;
 namespace LV
 {
 
-static constexpr SkColor WindowBackground { 0xFF3C3C3C }, RowHover { 0xFF4C4C4C }, SliderGroove { 0xFF272727 }, SliderFill { 0xFF3F8AE0 };
+static constexpr SkColor WindowBackground { 0xFF3C3C3C }, SliderGroove { 0xFF272727 }, SliderFill { 0xFF3F8AE0 };
 
 static float ScrollDelta(const CZPointerScrollEvent &e) noexcept
 {
     const float speed { e.source == CZPointerScrollEvent::Wheel || e.source == CZPointerScrollEvent::WheelLegacy ? 4.f : 1.5f };
     return e.hasY ? e.axes.y() * speed : 0.f;
-}
-
-static std::string Lower(std::string s)
-{
-    for (char &c : s)
-        c = char(std::tolower(static_cast<unsigned char>(c)));
-
-    return s;
 }
 
 /* ------------------------------------------ NameDialog ----------------------------------------- */
@@ -179,155 +171,6 @@ void ToolWindow::setWindowTitle(const std::string &title) noexcept
 {
     titleText.setText(title);
     setTitle(title);
-}
-
-/* ------------------------------------------ PickerList ----------------------------------------- */
-
-PickerList::PickerList(AKNode *parent) noexcept : AKCanvas(parent)
-{
-    layout().setFlex(1.f);
-    layout().setMinHeight(0.f);
-}
-
-void PickerList::setRows(std::vector<const PluginInfo*> rows, const std::string &emptyText) noexcept
-{
-    m_rows = std::move(rows);
-    m_emptyText = emptyText;
-    m_scroll = 0.f;
-    m_hover = -1;
-    redraw();
-}
-
-int PickerList::rowAt(float y) const noexcept
-{
-    const int row { int(std::floor((y + m_scroll) / RowHeight)) };
-    return row >= 0 && row < int(m_rows.size()) ? row : -1;
-}
-
-void PickerList::draw(SkCanvas &c, const SkSize &s)
-{
-    const SkFont font { Font(12.5f) }, small { Font(11.f) };
-
-    if (m_rows.empty())
-    {
-        DrawText(c, m_emptyText, s.width() * 0.5f, 40.f, font, TextTertiary, Align::Center);
-        return;
-    }
-
-    // The scroll is kept in range here: the size is only known now
-    m_scroll = std::clamp(m_scroll, 0.f, std::max(0.f, float(m_rows.size()) * RowHeight - s.height()));
-
-    for (int i = std::max(0, int(m_scroll / RowHeight)); i < int(m_rows.size()); i++)
-    {
-        const float y { float(i) * RowHeight - m_scroll };
-
-        if (y > s.height())
-            break;
-
-        if (i == m_hover)
-            FillRRect(c, SkRect::MakeXYWH(6.f, y + 1.f, s.width() - 12.f, RowHeight - 2.f), 5.f, RowHover);
-
-        const PluginInfo &p { *m_rows[size_t(i)] };
-        const float vendorWidth { std::min(TextWidth(p.vendor, small), s.width() * 0.4f) };
-        DrawText(c, Elide(p.name, font, s.width() - vendorWidth - 44.f), 16.f, CenterBaseline(font, y, RowHeight), font, Text);
-        DrawText(c, Elide(p.vendor, small, s.width() * 0.4f), s.width() - 16.f, CenterBaseline(small, y, RowHeight), small, TextTertiary, Align::Right);
-    }
-}
-
-void PickerList::pointerButtonEvent(const CZPointerButtonEvent &e)
-{
-    AKCanvas::pointerButtonEvent(e);
-
-    if (e.button != BTN_LEFT || e.pressed)
-        return;
-
-    // On release, so the window that closes doesn't leave a press without its release
-    if (const int row { rowAt(pointerPos().y()) }; row >= 0 && onPick)
-        onPick(*m_rows[size_t(row)]);
-}
-
-void PickerList::pointerMoveEvent(const CZPointerMoveEvent &e)
-{
-    AKCanvas::pointerMoveEvent(e);
-
-    if (const int row { rowAt(pointerPos().y()) }; row != m_hover)
-    {
-        m_hover = row;
-        redraw();
-    }
-}
-
-void PickerList::pointerLeaveEvent(const CZPointerLeaveEvent &e)
-{
-    AKCanvas::pointerLeaveEvent(e);
-
-    if (m_hover != -1)
-    {
-        m_hover = -1;
-        redraw();
-    }
-}
-
-void PickerList::pointerScrollEvent(const CZPointerScrollEvent &e)
-{
-    AKCanvas::pointerScrollEvent(e);
-    m_scroll = std::max(0.f, m_scroll + ScrollDelta(e));
-    m_hover = rowAt(pointerPos().y());
-    redraw();
-}
-
-/* ----------------------------------------- PluginPicker ---------------------------------------- */
-
-PluginPicker::PluginPicker() noexcept : ToolWindow("Audio FX", 440, 520)
-{
-    m_searchBox.layout().setPadding(YGEdgeAll, 10.f);
-    m_searchBox.layout().setFlexShrink(0.f);
-    m_search.layout().setFlex(1.f);
-    m_search.onTextChanged.subscribe(this, [this](const std::string &){ filter(); });
-    m_search.onCancel.subscribe(this, [this]{ setMapped(false); });
-    m_search.onSubmit.subscribe(this, [this](const std::string &){
-        if (const PluginInfo *first { m_list.first() }; first && m_list.onPick)
-            m_list.onPick(*first);
-    });
-
-    m_list.onPick = [this](const PluginInfo &info){
-        // A copy: the list may change while the plug-in loads
-        const PluginInfo picked { info };
-        const auto onPick { m_onPick };
-        setMapped(false);
-
-        if (onPick)
-            onPick(picked);
-    };
-}
-
-void PluginPicker::setPlugins(const std::vector<PluginInfo> *plugins, bool scanning) noexcept
-{
-    m_plugins = plugins;
-    m_scanning = scanning;
-    filter();
-}
-
-void PluginPicker::open(std::function<void(const PluginInfo&)> onPick) noexcept
-{
-    m_onPick = std::move(onPick);
-    m_search.setText("");
-    filter();
-    present();
-    m_search.focus();
-}
-
-void PluginPicker::filter() noexcept
-{
-    std::vector<const PluginInfo*> rows;
-    const std::string query { Lower(m_search.text()) };
-
-    if (m_plugins)
-        for (const PluginInfo &p : *m_plugins)
-            if (p.effect() && (query.empty() || Lower(p.name).find(query) != std::string::npos || Lower(p.vendor).find(query) != std::string::npos))
-                rows.emplace_back(&p);
-
-    m_list.setRows(std::move(rows), m_scanning ? "Looking for plug-ins…" : query.empty() ? "No CLAP audio effects are installed" : "No plug-in matches");
 }
 
 /* ------------------------------------------ ParamList ------------------------------------------ */
@@ -664,6 +507,16 @@ PluginWindow::PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) 
             sync();
     });
 
+    // Shown: the interface updates every frame (see Session::pluginWindowsShown)
+    onMappedChanged.subscribe(this, [this]{
+        if (mapped() == m_counted)
+            return;
+
+        m_counted = mapped();
+        m_session.pluginWindowsShown += m_counted ? 1 : -1;
+        m_session.engine.setKeepAwake(m_session.pluginWindowsShown > 0); // Its animations go on
+    });
+
     // A few times a second: the plug-in may move its own parameters, or change the list of them
     m_session.onTick.subscribe(this, [this]{
         // The keyboard is the window's whenever nothing in it has it (a plug-in without an
@@ -708,6 +561,13 @@ PluginWindow::PluginWindow(Session &session, uint64_t trackId, uint64_t slotId) 
 
 PluginWindow::~PluginWindow() noexcept
 {
+    if (m_counted)
+    {
+        m_counted = false;
+        m_session.pluginWindowsShown--;
+        m_session.engine.setKeepAwake(m_session.pluginWindowsShown > 0);
+    }
+
     destroyEditor();
 }
 

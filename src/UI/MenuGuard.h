@@ -42,6 +42,9 @@ public:
         return true;
     }
 
+    /// The next one opens wherever it is (e.g. a menu opened from another one, where that one was).
+    void forget() noexcept { m_rect.setEmpty(); }
+
 private:
     CZ::MMenu &m_menu;
     SkIRect m_rect { SkIRect::MakeEmpty() };

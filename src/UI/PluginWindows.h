@@ -82,67 +82,8 @@ private:
     std::function<std::string(const std::string &name)> m_onSave;
 };
 
-/// The rows of the plug-in picker: name on the left, vendor on the right. Drawn and scrolled by
-/// itself (hundreds of plug-ins are common: a node for each would be a waste).
-class PickerList final : public CZ::AKCanvas
-{
-public:
-    static constexpr float RowHeight { 26.f };
-    explicit PickerList(CZ::AKNode *parent) noexcept;
-
-    /// What to show, and what to say instead when there's nothing.
-    void setRows(std::vector<const PluginInfo*> rows, const std::string &emptyText) noexcept;
-    const PluginInfo *first() const noexcept { return m_rows.empty() ? nullptr : m_rows.front(); }
-    std::function<void(const PluginInfo&)> onPick;
-
-protected:
-    void draw(SkCanvas &c, const SkSize &size) override;
-    void pointerButtonEvent(const CZ::CZPointerButtonEvent &e) override;
-    void pointerMoveEvent(const CZ::CZPointerMoveEvent &e) override;
-    void pointerLeaveEvent(const CZ::CZPointerLeaveEvent &e) override;
-    void pointerScrollEvent(const CZ::CZPointerScrollEvent &e) override;
-
-private:
-    int rowAt(float y) const noexcept;
-    std::vector<const PluginInfo*> m_rows;
-    std::string m_emptyText;
-    float m_scroll { 0.f };
-    int m_hover { -1 };
-};
-
-/**
- * @brief The plug-in picker: a search field over the list of audio effects installed.
- *
- * [ Search                    ]
- * [ Dragonfly Hall Reverb   Michael Willis ]
- * [ …                                      ]
- *
- * Enter picks the first one listed, Escape closes it.
- */
-class PluginPicker final : public ToolWindow
-{
-public:
-    PluginPicker() noexcept;
-
-    /// The plug-ins to choose from (kept by the caller, which must outlive the window), or
-    /// @p scanning while they're still being looked for.
-    void setPlugins(const std::vector<PluginInfo> *plugins, bool scanning) noexcept;
-
-    /// Shows it, empty and ready to type. @p onPick is called with the plug-in chosen (the window closes itself).
-    void open(std::function<void(const PluginInfo&)> onPick) noexcept;
-
-private:
-    void filter() noexcept;
-    const std::vector<PluginInfo> *m_plugins { nullptr };
-    bool m_scanning { true };
-    std::function<void(const PluginInfo&)> m_onPick;
-    CZ::AKContainer m_searchBox { YGFlexDirectionRow, false, &body };
-    CZ::AKTextInput m_search { "Search", &m_searchBox };
-    PickerList m_list { &body };
-};
-
-/// The parameters of a plug-in or an instrument as rows of sliders: name, slider, value. Like the
-/// picker's list, one node draws and scrolls them all.
+/// The parameters of a plug-in or an instrument as rows of sliders: name, slider, value. One node
+/// draws and scrolls them all (hundreds of parameters are common: a node for each would be a waste).
 class ParamList final : public CZ::AKCanvas
 {
 public:
@@ -249,6 +190,7 @@ private:
     const clap_plugin_kay_ui *m_kayUi { nullptr };
     uint32_t m_generation { 0 };
     int m_ticks { 0 };
+    bool m_counted { false }; // Counted in Session::pluginWindowsShown
     CZ::AKSolidColor m_bar { Theme::PaneBar, &body };
     Button m_bypass { "Bypass", &m_bar };
     Button m_prev { "\u2039", &m_bar };
