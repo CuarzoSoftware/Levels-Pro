@@ -111,18 +111,9 @@ MainWindow::MainWindow() noexcept :
     setMinSize(SkISize::Make(760, 420));
     setKeyboardFocusable(true);
 
-    // Maximized when it opens. The compositor says it can maximize windows with its first
-    // configure (xdg-shell 5): asked then, before the first frame
-    if (wmCapabilities().has(MaximizeCap))
-        setMaximized(true);
-    else
-        onWMCapabilitiesChanged.subscribe(this, [this]{
-            if (m_maximizedOnOpen || !wmCapabilities().has(MaximizeCap))
-                return;
-
-            m_maximizedOnOpen = true;
-            setMaximized(true);
-        });
+    // Maximized when it opens: asked before it's mapped, so its first configure is already the
+    // maximized one and its first frame is drawn at that size (not at 1280x800, then maximized)
+    setMaximized(true);
 
     /* Title bar: window buttons | title | a spacer as wide as the buttons, so the title is centered */
 
@@ -396,7 +387,7 @@ void MainWindow::addCommands()
     const auto hasTrack { [this]{ return session.project.selectedTrack() != nullptr; } };
 
     /* File */
-    m_commands.add("new", "New", "⌃N", [this]{ confirmDiscard([this]{ newProject(); }); });
+    m_commands.add("new", "New…", "⌃N", [this]{ showProjectChooser(); });
     m_commands.add("open", "Open…", "⌃O", [this]{ confirmDiscard([this]{ chooseProject(); }); });
     m_commands.add("save", "Save", "⌃S", [this]{ save(); });
     m_commands.add("save-as", "Save As…", "⌃⇧S", [this]{ saveAs(); });
@@ -2148,6 +2139,139 @@ void MainWindow::newProject()
     updateTitle();
 }
 
+void MainWindow::newProject(const NewProjectChoice &choice)
+{
+    const ProjectTemplate *t { choice.projectTemplate };
+
+    // Its CLAP instruments: once the plug-ins are known (scanned when the app starts)
+    if (m_scanning && t && std::any_of(t->tracks.begin(), t->tracks.end(), [](const TemplateTrack &track){ return !track.clap.empty(); }))
+    {
+        m_status = "Looking for plug-ins…";
+        m_pendingNewProject = choice;
+        return;
+    }
+
+    session.stop();
+    session.locate(0);
+
+    ProjectState state;
+    state.tempo = choice.tempo;
+    state.sigNum = choice.sigNum;
+    state.sigDen = choice.sigDen;
+    state.keyRoot = choice.keyRoot;
+    state.keyMinor = choice.keyMinor;
+    session.project.reset(std::move(state), {});
+
+    // The template's tracks, top to bottom: each one at the end, none selected (else the next one
+    // would go in the stack of the one selected, e.g. the Drummer's)
+    auto &p { session.project };
+
+    if (t)
+        for (const TemplateTrack &track : t->tracks)
+        {
+            p.selectTrack(0);
+
+            if (track.kind == TemplateTrack::Kind::Drummer)
+            {
+                makeDrummer(0, track.patch);
+                continue;
+            }
+
+            const bool instrument { track.kind == TemplateTrack::Kind::Instrument };
+            const uint64_t id { p.addTrack(track.name, instrument ? Track::Kind::Instrument : Track::Kind::Audio, track.patch).id };
+
+            // Its CLAP instrument, if installed (else the built-in patch stays)
+            const auto clap { std::find_if(m_plugins.begin(), m_plugins.end(), [&track](const PluginInfo &info){ return info.id == track.clap; }) };
+
+            if (!instrument || track.clap.empty() || clap == m_plugins.end())
+                continue;
+
+            std::string error;
+
+            if (!p.setClapInstrument(id, *clap, error))
+                continue;
+
+            if (!track.name.empty())
+                p.renameTrack(id, track.name);
+
+            if (const Track *made { p.track(id) }; made && made->instrument.instance && !track.state.empty())
+                made->instrument.instance->loadState(std::vector<uint8_t>(track.state.begin(), track.state.end()));
+        }
+
+    p.selectTrack(p.state().tracks.empty() ? 0 : p.state().tracks.front().id);
+
+    // Made, not changed: nothing to undo nor to save yet. Its stacks (the Drummer's) closed: the
+    // whole song in view
+    if (!p.state().tracks.empty())
+    {
+        ProjectState made { p.state() };
+
+        for (Track &track : made.tracks)
+            track.stackOpen = false;
+
+        p.reset(std::move(made), {});
+    }
+
+    session.setScroll(0.0, 0.0);
+    showCurrentScreenset();
+    updateTitle();
+
+    // Empty Project: what its first tracks are, like Logic
+    if (!t || t->tracks.empty())
+        later([this]{ openNewTrackDialog(); });
+}
+
+void MainWindow::showWindow()
+{
+    if (mapped())
+        activate();
+    else
+        setMapped(true);
+}
+
+void MainWindow::showProjectChooser(ProjectChooser::Section section)
+{
+    if (!m_projectChooser)
+    {
+        m_projectChooser = std::make_unique<ProjectChooser>();
+
+        // Chosen: the project open now is replaced (its changes asked about first)
+        m_projectChooser->onNew = [this](const NewProjectChoice &choice){
+            later([this, choice]{
+                confirmDiscard([this, choice]{
+                    m_projectChooser->finish();
+                    showWindow();
+                    newProject(choice);
+                });
+            });
+        };
+        m_projectChooser->onOpen = [this](const fs::path &path){
+            later([this, path]{
+                confirmDiscard([this, path]{
+                    m_projectChooser->finish();
+                    showWindow();
+                    openProject(path);
+                });
+            });
+        };
+        m_projectChooser->onOpenOther = [this]{
+            m_fileChooser.open(m_projectChooser.get(), { .title = "Open Project", .acceptLabel = "Open", .filters = ProjectFilters }, [this](const std::vector<fs::path> &files, size_t){
+                if (!files.empty() && m_projectChooser->onOpen)
+                    m_projectChooser->onOpen(files.front());
+            });
+        };
+
+        // Cancelled at startup: nothing to show, the app quits
+        m_projectChooser->onCancel = [this]{
+            if (!mapped())
+                later([]{ if (auto app { MApp::Get() }) app->exit(); });
+        };
+    }
+
+    m_projectChooser->setParentToplevel(mapped() ? this : nullptr);
+    m_projectChooser->open(section);
+}
+
 void MainWindow::chooseProject()
 {
     m_fileChooser.open(this, { .title = "Open Project", .acceptLabel = "Open", .filters = ProjectFilters }, [this](const std::vector<fs::path> &files, size_t){
@@ -2219,8 +2343,25 @@ void MainWindow::handle(const MAppRequest &request)
     std::vector<fs::path> audio;
     std::error_code ec;
 
+    // Launched without files: the Project Chooser while there's no project shown, else this window
+    if (request.files.empty())
+    {
+        if (mapped())
+            activate(request.activationToken);
+        else
+            showProjectChooser();
+
+        return;
+    }
+
+    // Files to open: this window, instead of the Project Chooser
+    if (m_projectChooser)
+        m_projectChooser->finish();
+
     if (mapped())
         activate(request.activationToken);
+    else
+        setMapped(true);
 
     for (const std::string &file : request.files)
     {
@@ -2510,6 +2651,10 @@ void MainWindow::scanPlugins()
     }, [this, found]{
         m_plugins = std::move(*found);
         m_scanning = false;
+
+        // A template chosen meanwhile, with CLAP instruments
+        if (m_pendingNewProject)
+            newProject(*std::exchange(m_pendingNewProject, std::nullopt));
     });
 }
 

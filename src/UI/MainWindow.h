@@ -8,6 +8,7 @@
 #include <UI/MixerView.h>
 #include <UI/MusicalTyping.h>
 #include <UI/NewTrackDialog.h>
+#include <UI/ProjectChooser.h>
 #include <UI/Panels.h>
 #include <UI/PianoRoll.h>
 #include <UI/PluginWindows.h>
@@ -75,7 +76,8 @@ public:
     /**
      * @brief What the app is launched for, by this process or another: it opens a project in place
      *        of the one there is (asking about its changes first), or imports audio and MIDI files in
-     *        it, each on a track of its own. Without files it just comes forward.
+     *        it, each on a track of its own. Without files it just comes forward, or, while it isn't
+     *        shown (at startup), the Project Chooser is.
      */
     void handle(const CZ::MAppRequest &request);
 
@@ -88,6 +90,13 @@ public:
 
     /// Runs a command by its id ("save", "split"…). Returns false if there's no such command or it's disabled.
     bool command(const std::string &id);
+
+    /**
+     * @brief Shows the Project Chooser (what the app shows when it starts without a project to
+     *        open, and File › New…). This window is shown once a project is chosen; cancelled while
+     *        it isn't shown (at startup), the app quits.
+     */
+    void showProjectChooser(ProjectChooser::Section section = ProjectChooser::Section::NewProject);
 
 protected:
     void keyboardKeyEvent(const CZ::CZKeyboardKeyEvent &e) override;
@@ -187,7 +196,11 @@ private:
     /// Runs @p then right away, or after asking what to do with the unsaved changes (not if cancelled).
     void confirmDiscard(std::function<void()> then);
     void newProject();
+    /// A project from a template of the Project Chooser, with its Details (Empty Project: the Create New Track dialog opens).
+    void newProject(const NewProjectChoice &choice);
     void chooseProject();
+    /// This window shown (after the Project Chooser), or brought to the front.
+    void showWindow();
     void save(std::function<void()> then = {});
     void saveAs(std::function<void()> then = {});
     void chooseImport();
@@ -277,9 +290,11 @@ private:
     Worker m_scanner;                   ///< Looks for the plug-ins installed, at startup
     std::vector<PluginInfo> m_plugins;  ///< What it found
     bool m_scanning { true };
+    std::optional<NewProjectChoice> m_pendingNewProject; // Made once the plug-ins it needs are known
     std::map<uint64_t, std::unique_ptr<PluginWindow>> m_pluginWindows; ///< By slot
     std::map<uint64_t, std::unique_ptr<PluginWindow>> m_instrumentWindows; ///< By track
     std::unique_ptr<NewTrackDialog> m_newTrack;
+    std::unique_ptr<ProjectChooser> m_projectChooser;
     std::unique_ptr<SettingsWindow> m_settings;
     std::unique_ptr<ProjectSettingsWindow> m_projectSettings;
     std::unique_ptr<UndoHistoryWindow> m_undoHistory;
@@ -289,7 +304,6 @@ private:
     std::string m_status; ///< What the worker is doing, shown in the title
     float m_splitStartHeight { 0.f };
     bool m_closing { false };
-    bool m_maximizedOnOpen { false }; // Asked once, when the compositor said it can
 
     /* Global menu bar (Heaven) */
 };

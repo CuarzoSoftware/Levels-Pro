@@ -2365,6 +2365,12 @@ TracksArea::TracksArea(Session &session, AKNode *parent) noexcept :
     layout().setFlex(1.f);
     layout().setMinHeight(120.f);
 
+    // Its headers in view: again when its height changes (e.g. made before the window was mapped)
+    m_headersClip.onLayoutChanged.subscribe(this, [this](const CZLayoutEvent &e){
+        if (e.changes.has(CZLayoutChangeSize))
+            applyScroll();
+    });
+
     /* Bar */
 
     m_bar.layout().setFlexDirection(YGFlexDirectionRow);

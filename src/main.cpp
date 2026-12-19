@@ -42,7 +42,10 @@ int main(int argc, char **argv)
         if (!window.mapped())
             app->exit();
     });
-    window.setMapped(true);
+    // Shown with a project: the one given, else the one chosen in the Project Chooser (see
+    // handle()). Scripts and tests (LEVELS_PRO_COMMANDS) get an empty project right away
+    if (getenv("LEVELS_PRO_COMMANDS"))
+        window.setMapped(true);
 
     app->setRequestHandler([&window](const MAppRequest &request){ window.handle(request); });
     window.handle(request);
